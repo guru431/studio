@@ -62,7 +62,7 @@ pub(super) fn history_find<'py>(
 }
 
 #[pyfunction]
-fn project_history_read<'py>(
+pub(super) fn project_history_read<'py>(
     db: &Obj<'py>,
     uid: i64,
     pid: &Obj<'py>,
@@ -88,7 +88,7 @@ fn project_history_read<'py>(
 }
 
 #[pyfunction]
-fn project_history_preview<'py>(
+pub(super) fn project_history_preview<'py>(
     db: &Obj<'py>,
     uid: i64,
     pid: &Obj<'py>,

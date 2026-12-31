@@ -107,7 +107,7 @@ pub(super) fn audio_complete_job<'py>(
 }
 
 #[pyfunction]
-fn speech_post_failure<'py>(conn: &Obj<'py>, error: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn speech_post_failure<'py>(conn: &Obj<'py>, error: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = conn.py();
     let app = py.import("speech")?;
     let http = app.getattr("httpx")?;

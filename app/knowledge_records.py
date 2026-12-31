@@ -158,20 +158,11 @@ class Mark(BaseModel):
     done: bool
 
 
+def _verify_deadline(reader, doc, key):
+    with reader() as conn:
+        return core.knowledge_deadline_present(conn, doc, key, knowledge.OVERLAP)
+
+
 @router.put("/documents/{doc_id}/deadline")
 async def mark(doc_id: str, body: Mark, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    doc = document(uid, doc_id)
-    found = None
-    if (doc_id, body.key) not in _DEADLINES:
-        reader = db.reader(state.DB)
-
-        def verify():
-            with reader() as conn:
-                return core.knowledge_deadline_present(conn, doc, body.key, knowledge.OVERLAP)
-
-        async with SEARCH_SLOTS:
-            from async_file import file_io
-            found = await file_io(verify)
-    return core.knowledge_deadline_commit(state.DB, uid, doc_id, doc, body, request, found)
+    return await execute(core.knowledge_save_deadline(request.state.user.id, doc_id, body, request))

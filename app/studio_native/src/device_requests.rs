@@ -244,7 +244,7 @@ pub(super) fn device_software_request<'py>(
 }
 
 #[pyfunction]
-fn device_cli_install<'py>(
+pub(super) fn device_cli_install<'py>(
     request: &Obj<'py>,
     aid: i64,
     links: &Dict<'py>,

@@ -126,7 +126,7 @@ fn disk_account_auth<'py>(
 }
 
 #[pyfunction]
-fn disk_validate_payload<'py>(
+pub(super) fn disk_validate_payload<'py>(
     model: &V<'py>,
     raw: &V<'py>,
     invalid: &V<'py>,
@@ -144,7 +144,7 @@ fn disk_validate_payload<'py>(
 }
 
 #[pyfunction]
-fn disk_account_start<'py>(
+pub(super) fn disk_account_start<'py>(
     request: &V<'py>,
     saved: &V<'py>,
     id: &V<'py>,
@@ -175,7 +175,7 @@ fn disk_account_start<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn disk_account_finish<'py>(
+pub(super) fn disk_account_finish<'py>(
     db: &V<'py>,
     uid: i64,
     request: &V<'py>,
@@ -289,7 +289,7 @@ pub(super) fn disk_check_status(status: u16, expected: Vec<u16>, error: &V<'_>) 
 }
 
 #[pyfunction]
-fn disk_multistatus<'py>(
+pub(super) fn disk_multistatus<'py>(
     data: &V<'py>,
     xml: &V<'py>,
     target: &V<'py>,
@@ -320,7 +320,7 @@ fn disk_multistatus<'py>(
 }
 
 #[pyfunction]
-fn disk_listing<'py>(
+pub(super) fn disk_listing<'py>(
     status: u16,
     tree: &V<'py>,
     parent: &V<'py>,

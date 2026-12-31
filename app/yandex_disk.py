@@ -1,6 +1,5 @@
 """Personal Yandex Disk WebDAV connections and file export from Media."""
 import asyncio
-import async_file
 import secrets
 import shutil
 import tempfile
@@ -23,7 +22,6 @@ import forms
 import media
 import media_library
 import media_spool
-import sections
 import security
 import state
 from studio_native import core, execute, stream as native_stream
@@ -126,12 +124,7 @@ def accounts(uid, *, media=False):
 
 
 async def read_model(request, model, limit=8192):
-    member(request)
-    raw = await forms.read_body(request, limit)
-    auth.recheck(request)
-    member(request)
-    # Neither the password nor a path can appear in a validation response.
-    return core.disk_validate_payload(model, raw, ValidationError, HTTPException)
+    return await execute(core.disk_read_model(request, model, limit))
 
 
 @router.get(SETTINGS)
@@ -159,14 +152,7 @@ def require_account(uid, account_id):
 
 
 async def save_account(request, account_id, *, add):
-    saved = await read_model(request, Credentials)
-    uid, previous = core.disk_account_start(
-        request, saved, account_id, add, (member, require_account, account_rows), HTTPException)
-    await verify_root(httpx.BasicAuth(saved.login, saved.password))
-    with sections.transaction(immediate=True):
-        return core.disk_account_finish(
-            state.DB, uid, request, previous, saved, add, (check_connection, auth.recheck, member),
-            (account_rows, connection_changed), (accounts, credentials, security.encrypt), HTTPException)
+    return await execute(core.disk_save_account(request, account_id, add, security.encrypt))
 
 
 @router.delete(SETTINGS, status_code=204)
@@ -188,9 +174,7 @@ def remove_account(uid, account_id):
 
 @router.post(SETTINGS + "/{account_id}/check", status_code=204)
 async def check_settings_account(account_id: int, request: Request):
-    row = require_account(member(request), account_id)
-    await verify_root(account_auth(row))
-    check_connection(request, row)
+    await execute(core.disk_check_account(request, account_id))
 
 
 @router.get(MEDIA)
@@ -237,20 +221,7 @@ def check_status(status, expected):
 
 
 async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs):
-    headers = {"Accept-Encoding": "identity", **(headers or {})}
-    try:
-        async with asyncio.timeout(wait), state.HTTP.stream(method, ORIGIN + path, auth=authn, headers=headers,
-                                                           follow_redirects=False, **kwargs) as response:
-            if xml and response.status_code == 207:
-                data = await execute(core.read_limited(response.aiter_bytes(), XML_MAX))
-                if data is None:
-                    fail(502, "yandex_disk_listing", "Список папок на Яндекс Диске слишком большой")
-                return response.status_code, core.disk_multistatus(data, ElementTree, DAVTree, HTTPException)
-            return response.status_code, None
-    except (TimeoutError, httpx.TimeoutException):
-        fail(504, "yandex_disk_timeout", "Яндекс Диск не ответил вовремя")
-    except httpx.HTTPError:
-        fail(502, "yandex_disk_upstream", "Яндекс Диск не выполнил запрос")
+    return await execute(core.disk_webdav(authn, method, path, wait, xml, headers, kwargs))
 
 
 async def properties(authn, parts, *, depth=0, folder=False):
@@ -262,23 +233,16 @@ collections = core.disk_collections
 
 
 async def verify_root(authn):
-    status, tree = await properties(authn, (), folder=True)
-    if error := core.disk_root_error(status, tree):
-        fail(*error)
+    await execute(core.disk_verify_root(authn))
 
 
 @router.post(MEDIA + "/folders/list")
 async def list_folders(request: Request):
-    body = await read_model(request, Folder)
-    parent = path_parts(body.path)
-    row, authn = selected_connection(request)
-    return await listing(request, row, authn, parent)
+    return await execute(core.disk_read_folder(request, None))
 
 
 async def listing(request, row, authn, parent):
-    status, tree = await properties(authn, parent, depth=1, folder=True)
-    check_connection(request, row)
-    return core.disk_listing(status, tree, parent, HTTPException)
+    return await execute(core.disk_read_folder(request, (row, authn, parent)))
 
 
 @router.post(MEDIA + "/operation", status_code=204)
@@ -313,14 +277,8 @@ async def prepare_download(request: Request):
     return await execute(core.disk_issue_download(request, body))
 
 
-async def disk_bytes(request, row, authn, parts):
-    check_connection(request, row)
-    async with state.HTTP.stream("GET", ORIGIN + url_path(parts), auth=authn, follow_redirects=False,
-                                 headers={"Accept-Encoding": "identity"}) as response:
-        check_status(response.status_code, (200,))
-        async for chunk in response.aiter_bytes(CHUNK):
-            check_connection(request, row)
-            yield chunk
+def disk_bytes(request, row, authn, parts):
+    return native_stream(core.disk_get_bytes(request, row, authn, parts))
 
 
 def disk_archive(request, row, authn, items):
@@ -341,16 +299,7 @@ async def download_status(token: str, request: Request):
 
 @router.get(MEDIA + "/downloads/{token}")
 async def download(token: str, request: Request):
-    held, row = _download(request, token)
-    stream, (mime, headers) = core.disk_stream_plan(held, row, request, account_auth, clock.NOW,
-                                                   (disk_bytes, disk_archive))
-    try:
-        first = await anext(stream, b"")
-    except (asyncio.CancelledError, HTTPException, httpx.HTTPError) as exc:
-        raise core.disk_download_failure(held, exc, False) from None
-
-    content = native_stream(core.disk_file_stream(held, stream, first))
-    return StreamingResponse(content, media_type=mime, headers=headers)
+    return await execute(core.disk_download_response(request, token))
 
 
 @router.post(MEDIA + "/public-link")
@@ -390,64 +339,20 @@ def upload_slot(uid):
 
 
 async def check_destination(request, row, authn, parts):
-    check_connection(request, row)
-    status, _ = await properties(authn, parts)
-    check_status(412 if status == 207 else status, (404,))
+    await execute(core.disk_check_destination(request, row, authn, parts))
 
 
 async def put_stream(request, row, authn, parts, stream, size, *, wait=UPLOAD_SEC, progress=None):
-    check_connection(request, row)
-    path, content, headers = core.disk_upload_request(request, stream, progress, size, parts, (url_path, chunks))
-    status, _ = await dav(authn, "PUT", path, wait=wait, content=content, headers=headers)
-    check_status(status, (201, 204))
+    await execute(core.disk_put((request, row, authn), parts, stream, size, wait, progress))
 
 
 @router.post(MEDIA + "/upload/media")
 async def export_file(request: Request):
-    body = await read_model(request, MediaFile)
-    row, authn = selected_connection(request)
-    parts = path_parts(body.path, empty=False)
-    uid = request.state.user.id
-    root = core.disk_check_library(media_spool.root, fail)
-    target, size = await asyncio.to_thread(core.disk_export_file, root, uid, body.id)
-    await check_destination(request, row, authn, parts)
-
-    async def progress():
-        # A long PUT should keep the proxy alive and stop on client disconnect.
-        try:
-            sent = [0]
-            with upload_slot(uid):
-                async with async_file.reading(target) as stream:
-                    task = asyncio.create_task(put_stream(request, row, authn, parts, stream, size, wait=4 * 3600, progress=sent))
-                    try:
-                        yield core.disk_upload_event(0, size, None)
-                        while not task.done():
-                            await asyncio.wait([task], timeout=1)
-                            if not task.done():
-                                check_connection(request, row)
-                                yield core.disk_upload_event(sent[0], size, None)
-                        await task
-                    finally:
-                        task.cancel()
-                        await asyncio.gather(task, return_exceptions=True)
-            yield core.disk_upload_event(None, size, None)
-        except HTTPException as error:
-            yield core.disk_upload_event(None, size, error.detail)
-        except OSError:
-            yield core.disk_upload_event(None, size, forms.STORAGE)
-
-    return StreamingResponse(progress(), media_type="text/event-stream",
+    progress = await execute(core.disk_export_media(request))
+    return StreamingResponse(progress, media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.put(MEDIA + "/upload", status_code=204)
 async def upload(request: Request):
-    row, authn = selected_connection(request)
-    uid = request.state.user.id
-    parts, length = core.disk_upload_fields(request.headers, PATH_MAX, UPLOAD_MAX, fail)
-    try:
-        state.CFG.tmp_dir.mkdir(mode=0o700, exist_ok=True)
-        with upload_slot(uid), tempfile.TemporaryFile(dir=state.CFG.tmp_dir) as stream:
-            await execute(core.disk_complete_upload((request, row, authn), parts, length, stream))
-    except OSError:
-        fail(507, "yandex_disk_storage", "На сервере Studio недостаточно места для загрузки")
+    await execute(core.disk_receive_upload(request))

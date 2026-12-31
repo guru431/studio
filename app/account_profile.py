@@ -146,11 +146,7 @@ async def delete_exa_key(request: Request):
 async def get_storage(request: Request):
     """«Хранилище» в «Прочем»: свои файлы по видам и сколько их путей ждут в очереди удаления (с какого
     времени) — из базы, без путей и имён; шару не трогает. Квот и автоудаления нет."""
-    uid = request.state.user.id
-    result = core.owner_storage(state.DB, uid, request.state.digest, media, cleaner_client.stalled,
-                                lock_policy.hidden, trash.storage)
-    result["mcp_files"] = await my_files.storage(uid)
-    return result
+    return await execute(core.owner_storage_report(request))
 
 
 class FailedSections(BaseModel):
@@ -168,10 +164,7 @@ async def move_failed(body: FailedSections, request: Request):
 
 @router.get("/history")
 async def history_preview(request: Request, export_sections: str | None = None):
-    uid = request.state.user.id
-    jobs = await media_workbench.list_jobs(request)
-    selected = core.account_export_selection(takeout.SECTIONS, export_sections)
-    return core.account_history_preview(state.DB, uid, jobs["items"], selected, takeout.export_summary)
+    return await execute(core.owner_preview_history(request, export_sections))
 
 
 @router.delete("/history")
@@ -179,7 +172,5 @@ async def delete_history(body: trash.Confirm, request: Request):
     """Окончательно, вместе с корзиной, и только паролем учётки (`auth.confirm_password`: проверка и паузы — как у
     выключения блокировки). pending_files — сколько файлов на шаре ещё ждут удаления (она была недоступна): страница
     так и скажет. Clear-Site-Data: "cache" — картинки и ролики не остаются в HTTP-кэше этого браузера до суток."""
-    await auth.confirm_password(request.state.user.id, body.password, "удаление истории", digest=request.state.digest)
-    files = await history.delete_all(request.state.user.id, authorize=lambda: auth.recheck(request))
-    result = core.owner_history_result(state.DB, request.state.user.id, files)
+    result = await execute(core.owner_delete_history(request, body))
     return JSONResponse(result, headers={"Clear-Site-Data": auth.CLEAR_CACHE})

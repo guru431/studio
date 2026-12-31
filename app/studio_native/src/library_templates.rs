@@ -25,7 +25,7 @@ fn library_default_list<'py>(db: &Obj<'py>, lang: Obj<'py>, skills: bool) -> PyR
 }
 
 #[pyfunction]
-fn library_account_roles<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<List<'py>> {
+pub(super) fn library_account_roles<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<List<'py>> {
     let rows = db.run(
         "SELECT * FROM chat_roles WHERE user_id = ? ORDER BY position, created, id",
         (uid,),
@@ -34,7 +34,7 @@ fn library_account_roles<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<List<'p
 }
 
 #[pyfunction]
-fn library_account_skills<'py>(
+pub(super) fn library_account_skills<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     scope: &Obj<'py>,
@@ -146,7 +146,7 @@ fn library_memory_enabled<'py>(
 }
 
 #[pyfunction]
-fn library_memory_forget<'py>(
+pub(super) fn library_memory_forget<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     project: &Obj<'py>,
@@ -158,19 +158,23 @@ fn library_memory_forget<'py>(
 }
 
 #[pyfunction]
-fn library_default_role<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn library_default_role<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT * FROM role_defaults WHERE id = ?", (id,))
 }
 
 #[pyfunction]
-fn library_remove_role_default<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn library_remove_role_default<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<i64> {
     db.run("DELETE FROM role_defaults WHERE id = ?", (id,))?
         .getattr("rowcount")?
         .extract()
 }
 
 #[pyfunction]
-fn library_remove_role<'py>(db: &Obj<'py>, id: &Obj<'py>, uid: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn library_remove_role<'py>(
+    db: &Obj<'py>,
+    id: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<i64> {
     db.run(
         "DELETE FROM chat_roles WHERE id = ? AND user_id = ?",
         (id, uid),
@@ -180,26 +184,30 @@ fn library_remove_role<'py>(db: &Obj<'py>, id: &Obj<'py>, uid: &Obj<'py>) -> PyR
 }
 
 #[pyfunction]
-fn library_default_skill<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn library_default_skill<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT * FROM skill_defaults WHERE id = ?", (id,))
 }
 
 #[pyfunction]
-fn library_remove_skill_default<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn library_remove_skill_default<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<i64> {
     db.run("DELETE FROM skill_defaults WHERE id = ?", (id,))?
         .getattr("rowcount")?
         .extract()
 }
 
 #[pyfunction]
-fn library_remove_skill<'py>(db: &Obj<'py>, id: &Obj<'py>, uid: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn library_remove_skill<'py>(
+    db: &Obj<'py>,
+    id: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<i64> {
     db.run("DELETE FROM skills WHERE id = ? AND user_id = ?", (id, uid))?
         .getattr("rowcount")?
         .extract()
 }
 
 #[pyfunction]
-fn library_memory_clear<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn library_memory_clear<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<i64> {
     db.run("DELETE FROM user_memory WHERE user_id = ?", (uid,))?
         .getattr("rowcount")?
         .extract()

@@ -16,7 +16,7 @@ type List<'py> = Bound<'py, PyList>;
 type Tuple<'py> = Bound<'py, PyTuple>;
 
 #[pyfunction]
-fn account_history_preview<'py>(
+pub(super) fn account_history_preview<'py>(
     db: &Obj<'py>,
     uid: i64,
     jobs: &Obj<'py>,
@@ -95,7 +95,7 @@ fn search_model_list<'py>(
 }
 
 #[pyfunction]
-fn completed_job_notice<'py>(
+pub(super) fn completed_job_notice<'py>(
     db: &Obj<'py>,
     table: &str,
     item: &Obj<'py>,

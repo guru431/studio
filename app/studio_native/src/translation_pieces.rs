@@ -121,7 +121,7 @@ impl TranslationPieces {
     }
 
     #[staticmethod]
-    fn for_tool<'py>(
+    pub(super) fn for_tool<'py>(
         text: &str,
         context: String,
         tool: &Value<'py>,
@@ -145,7 +145,7 @@ impl TranslationPieces {
         Ok((Self::tool(pieces, context, allow, limit, count), user))
     }
 
-    fn values<'py>(
+    pub(super) fn values<'py>(
         &self,
         job: &Value<'py>,
         origin: &str,
@@ -168,7 +168,7 @@ impl TranslationPieces {
         translation_values(arguments.cast()?, piece, origin, lang, user, &extra).map(Some)
     }
 
-    fn accept_tool(&mut self, result: &Value<'_>, settings: &Value<'_>) -> PyResult<()> {
+    pub(super) fn accept_tool(&mut self, result: &Value<'_>, settings: &Value<'_>) -> PyResult<()> {
         if self.append(result.py(), &translation_mcp_answer(result)?)? {
             return Ok(());
         }

@@ -63,7 +63,7 @@ fn mail_invitation_mode<'py>(
 }
 
 #[pyfunction]
-fn mail_test_recipient<'py>(
+pub(super) fn mail_test_recipient<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     seconds: u64,
@@ -81,7 +81,7 @@ fn mail_test_recipient<'py>(
 }
 
 #[pyfunction]
-fn mail_reset_input<'py>(
+pub(super) fn mail_reset_input<'py>(
     request: &Obj<'py>,
     data: &Obj<'py>,
     check_only: bool,
@@ -107,7 +107,7 @@ fn mail_reset_input<'py>(
 }
 
 #[pyfunction]
-fn mail_challenge_row<'py>(
+pub(super) fn mail_challenge_row<'py>(
     request: &Obj<'py>,
     data: &Obj<'py>,
     cookie: &Obj<'py>,
@@ -197,7 +197,7 @@ fn mail_publish_invitation<'py>(
 }
 
 #[pyfunction]
-fn mail_rotate_invite<'py>(
+pub(super) fn mail_rotate_invite<'py>(
     db: &Obj<'py>,
     admin: i64,
     iid: &Obj<'py>,
@@ -331,7 +331,7 @@ fn mail_complete_reset<'py>(
 }
 
 #[pyfunction]
-fn mail_confirm_address<'py>(
+pub(super) fn mail_confirm_address<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     data: &Obj<'py>,

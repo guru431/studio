@@ -58,7 +58,7 @@ fn ascii(py: Python<'_>, s: String) -> PyResult<Vec<u8>> {
 }
 
 #[pyfunction]
-fn service_packet<'py>(
+pub(super) fn service_packet<'py>(
     raw: Vec<Bound<'py, PyBytes>>,
     service: &Bound<'py, PyDict>,
 ) -> PyResult<Packet<'py>> {
@@ -193,7 +193,7 @@ fn credentials(parts: &Value<'_>) -> PyResult<Option<(String, String)>> {
 }
 
 #[pyfunction]
-fn proxy_connect(parts: &Value<'_>, host: &str, port: u16) -> PyResult<Vec<u8>> {
+pub(super) fn proxy_connect(parts: &Value<'_>, host: &str, port: u16) -> PyResult<Vec<u8>> {
     let address = if host.contains(':') {
         format!("[{host}]:{port}")
     } else {

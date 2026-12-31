@@ -106,8 +106,7 @@ def selected_model_argument(tool, args):
 
 async def service_declarations(session):
     async with asyncio.timeout(DISCOVERY_TIMEOUT):
-        await session.initialize()
-        return (await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
+        return await execute(core.mcp_declarations(session))
 
 
 async def section_models(section, session, tools, listed, uid):
@@ -127,13 +126,7 @@ async def chat_models(session, uid, *, managing=False, load_services=None):
 
 async def _chat_offer(session, uid, managing):
     async with asyncio.timeout(DISCOVERY_TIMEOUT):
-        found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
-        offer = core.mcp_chat_offer(uid, session.sid, found.tools, managing, (access.tool_allowed, mcp.row, supported))
-        if offer is None:
-            return None
-        await session.initialize()
-        result = await call(session, "models_list", {}, timeout=DISCOVERY_TIMEOUT)
-    return found, offer, result
+        return await execute(core.mcp_chat_lookup(session, uid, managing))
 
 
 async def chat_model_window(uid, sid, model):
@@ -185,37 +178,21 @@ async def _finish_job(session, job):
 
 async def _cancel_chat(session, job, target):
     # Only the accepted job on the original connector may be cancelled.
-    try:
-        async with asyncio.timeout(DISCOVERY_TIMEOUT):
-            lookup = job.cancel_catalog(session, target)
-            if lookup is not None and (cancel := job.cancel(session, (await lookup).tools)) is not None:
-                await cancel
-    except (HTTPException, TimeoutError):
-        pass
+    await execute(core.mcp_cancel_chat(session, job, target))
 
 
 async def ask_chat(uid, sid, model, messages, *, target, tool, options, continuing=False, accepted=None):
-    require_chat_policy()
-    item = mcp.row(uid, sid)
-    query = core.mcp_chat_request(sid, item, target, model, messages, tool, (options, continuing))
-    return await execute(core.mcp_run_chat(mcp.Session(item, uid=uid), uid, sid, item, target, query, accepted))
+    return await execute(core.mcp_ask_chat((uid, sid), model, messages, (target, tool), (options, continuing), accepted))
 
 
 @router.get("/{section}")
 async def catalog(section: str, request: Request, internal_only: bool = False):
-    section_tools(section)
-    uid = request.state.user.id
-    rows = core.mcp_catalog_sources(mcp.servers(uid, enabled_only=True), internal_only, cleaner_route)
-
-    return await execute(core.mcp_catalog_sections(uid, rows, section))
+    return await execute(core.mcp_section_catalogue(request.state.user.id, section, internal_only))
 
 
 @router.get("/servers/{sid}/models")
 async def model_settings(sid: int, request: Request, shared: bool = False):
-    item = core.mcp_model_settings_row(request, sid, shared, auth.require_admin, mcp.row)
-    uid = request.state.user.id
-    session = mcp.Session(item, uid=uid, disabled_ok=True)
-    return await execute(core.mcp_survey_models(session, uid, sid))
+    return await execute(core.mcp_load_settings(request, sid, shared))
 
 
 class ModelSelectionIn(BaseModel):
@@ -224,10 +201,7 @@ class ModelSelectionIn(BaseModel):
 
 @router.put("/servers/{sid}/models/{section}", status_code=204)
 async def update_model_settings(sid: int, section: str, body: ModelSelectionIn, request: Request, shared: bool = False):
-    section_tools(section)
-    core.mcp_model_settings_row(request, sid, shared, auth.require_admin, mcp.row)
-    if not core.mcp_choose_models(state.DB, sid, section, body.models, MODEL_ID_MAX):
-        raise mcp.refused("Неверный ID модели", "invalid", 422)
+    core.mcp_update_settings(request, sid, section, body.models, shared)
 
 
 class FileIn(BaseModel):
@@ -265,12 +239,7 @@ def media_source_item(uid, section, source, *, tool=None, args=None):
 
 
 def pin_media_source(uid, section, selection: MediaSource):
-    source = selection.model_dump(exclude_none=True)
-    item = media_source_item(uid, section, source)
-    pinned = core.mcp_pin_source(source, item, mcp_sources.stamp, PARAMS_MAX)
-    if pinned is None:
-        raise mcp.refused("Неверные параметры инструмента MCP", "invalid", 422)
-    return pinned
+    return core.mcp_pin_media(uid, section, selection)
 
 
 def public_media_source(raw):
@@ -300,14 +269,7 @@ def redeem(request, section, encoded, kind):
 
 
 async def call(session, name, args, *, timeout=mcp.TIMEOUT, section_tool=False, allow=None):
-    def check_section_tool():
-        core.mcp_section_invocation(session, name, args, section_tool, allow, access.tool_allowed, mcp)
-
-    result = await session.rpc("tools/call", {"name": name, "arguments": args}, max_bytes=RESULT_MAX, timeout=timeout,
-                               on_call=check_section_tool if section_tool or allow is not None else None)
-    if error := core.mcp_tool_error(name, result):
-        raise mcp.refused(*error)
-    return result
+    return await execute(core.mcp_tool_request(session, name, args, timeout, section_tool, allow))
 
 
 def blocks(result):
@@ -340,26 +302,18 @@ async def _srt_file(session, data) -> str:
 
 
 async def _get_subtitle(session, route, headers):
-    async with upstream.stream(SimpleNamespace(id=session.sid), "GET", endpoint(session, route),
-                               keyless=True, headers=headers, timeout=mcp.TIMEOUT) as response:
-        if response.status_code == 200:
-            return await execute(core.read_limited(response.aiter_bytes(), SRT_MAX))
+    return await execute(core.mcp_read_contract(session, route, headers, mcp.TIMEOUT, SRT_MAX, None))
 
 
 async def turns(session, result, text) -> list[dict]:
     """Расшифровка MCP по собеседникам для вида «Расшифровки»: сегменты итога с `speaker` (метки — «Собеседник N» по
     первому появлению), SRT или строки с метками в тексте, файл .srt итога. Не по собеседникам — пусто."""
-    data = result.get("structuredContent")
-    found = core.mcp_transcript_turns(data, text)
-    return found if found is not None else core.mcp_srt_turns(await _srt_file(session, data))
+    return await execute(core.mcp_result_turns(session, result, text))
 
 
 async def shown(session, section, result):
     """Итог инструмента для страницы (`present`); у «Расшифровки» — ещё реплики по собеседникам (`turns`)."""
-    out = present(session, section, result)
-    if section == "transcribe" and (found := await turns(session, result, out["text"])):
-        out["turns"] = found
-    return out
+    return await execute(core.mcp_display_result(session, section, result))
 
 
 @asynccontextmanager
@@ -383,12 +337,7 @@ def media_arguments(section, tool, values, supplied):
 
 
 async def run_media(uid, section, source, session, tool, listed, data, mime, name, values=None):
-    args = media_arguments(section, tool, source["arguments"] | (values or {}), {"artifact_id"})
-    media_source_item(uid, section, source, args=args)
-    await session.ensure()
-    args["artifact_id"] = (await upload_artifact(session, data, mime, name if accepts_name(listed) else None,
-                                                transfer=artifact_transfer(listed)))["id"]
-    return await media_result(uid, section, source, session, tool, listed, args)
+    return await execute(core.mcp_send_media((uid, section, source), session, tool, listed, (data, mime, name), values))
 
 
 async def media_result(uid, section, source, session, tool, listed, args):
@@ -478,13 +427,7 @@ def check_bounds(tool: dict, args: dict) -> None:
 
 @router.post("/{section}/servers/{sid}/run")
 async def run(section: str, sid: int, request: Request):
-    if section == "chat":
-        raise mcp.refused("Для модели MCP откройте диалог", "not_found", 404)
-    try:
-        body = RunIn.model_validate_json(await forms.read_body(request, UPLOAD_MAX * 4 // 3 + PARAMS_MAX))
-    except ValidationError:
-        raise mcp.refused("Неверные параметры инструмента MCP", "invalid", 422) from None
-    return await run_tool(section, sid, request.state.user.id, body)
+    return await execute(core.mcp_section_start(section, sid, request, UPLOAD_MAX * 4 // 3 + PARAMS_MAX))
 
 
 def _check_read_source(uid: int, origin: speeches.Origin, url: str) -> None:
@@ -503,11 +446,7 @@ async def _listed_tools(session):
 
 
 async def tools_for_run(section, session, listed, uid, item):
-    tools = list(supported(section, listed, uid=uid, sid=session.sid, item=item))
-    chosen = model_selection(session.sid, section)
-    if chosen is not None:
-        await section_models(section, session, tools, listed, uid)
-    return restrict_tools(tools, chosen)
+    return await execute(core.mcp_run_choices(section, session, listed, uid, item))
 
 
 class JobIn(BaseModel):
@@ -538,9 +477,7 @@ async def record_result(session, section, server, tool, args, result, remote_id,
 
 
 def end_history(rid, status, error=""):
-    if core.mcp_end_history(state.DB, rid, status, error, clock.NOW()):
-        import transcripts
-        transcripts.import_mcp_history(rid)
+    core.mcp_end_record(rid, status, error)
 
 
 async def cancel_gallery(uid, section, rid):
@@ -548,17 +485,7 @@ async def cancel_gallery(uid, section, rid):
 
 
 async def _save_artifact(session, aid, mime, name, maximum):
-    reply = await relay(session, aid, mime, SimpleNamespace(headers={}), name=name)
-    if not isinstance(reply, ArtifactStream):
-        raise ValueError("artifact response")
-    try:
-        if reply.status_code != 200:
-            raise ValueError("incomplete artifact")
-
-        chunks = stream(core.mcp_file_bytes(reply.body_iterator, None))
-        return await media.save_stream(session.uid, chunks, mime, name, maximum)
-    finally:
-        await reply.stack.aclose()
+    return await execute(core.mcp_archive_artifact(session, aid, mime, name, maximum))
 
 
 async def save_history(session, section, rid, result):
@@ -571,14 +498,12 @@ def _store_translation(uid, rid, metadata, text):
 
 
 async def start_speech_part(session, row, item):
-    mcp.require_destination(item["url"])
-    rid = row["id"]
-    args, jobs = core.mcp_speech_next(row["result"])
-    try:
-        with operations.bind(session.uid):
-            await execute(core.mcp_submit_speech(session, row, item, args, jobs))
-    except (HTTPException, TimeoutError):
-        end_history(rid, "failed", "Не удалось запустить часть озвучки MCP")
+    await execute(core.mcp_next_speech(session, row, item))
+
+
+async def _submit_bound(session, row, item, args, jobs):
+    with operations.bind(session.uid):
+        await execute(core.mcp_submit_speech(session, row, item, args, jobs))
 
 
 def stop_user(uid):
@@ -590,11 +515,8 @@ async def refresh_history(row):
 
 
 async def _publish_history(session, row, response):
-    uid, rid = row["user_id"], row["id"]
-    with operations.bind(uid):
-        operations.check(uid)
-        if core.mcp_history_exists(state.DB, rid):
-            await save_history(session, row["section"], rid, response)
+    with operations.bind(row["user_id"]):
+        await execute(core.mcp_publish_record(session, row, response))
 
 
 async def watch_history():
@@ -609,10 +531,7 @@ async def history(section: str, request: Request, before: str = "", without_clip
 
 
 def history_row(uid, section, rid):
-    row = core.mcp_history_record(state.DB, uid, section, rid, section_tools)
-    if row is None:
-        raise mcp.refused("Запись истории MCP недоступна", "not_found", 404)
-    return row
+    return core.mcp_checked_record(uid, section, rid)
 
 
 @router.get("/{section}/history/{rid}")
@@ -633,14 +552,7 @@ async def _retry_file(uid, section, rid, session, saved, file, remaining):
 
 @router.delete("/{section}/history/{rid}", status_code=204)
 async def delete_history(section: str, rid: str, request: Request):
-    uid = request.state.user.id
-    row = history_row(uid, section, rid)
-    mids = core.mcp_delete_history(state.DB, uid, section, row, HISTORY_ACTIVE, mcp.refused)
-    if mids is None:
-        import transcripts
-        return await transcripts.delete(rid, request)
-    await execute(core.mcp_release_media(uid, mids))
-    return Response(status_code=204)
+    return await execute(core.mcp_remove_history(request, request.state.user.id, section, rid))
 
 
 def trash_gallery(row, section, *, source_id=None):
@@ -649,18 +561,12 @@ def trash_gallery(row, section, *, source_id=None):
 
 
 async def purge_gallery(uid, item_id):
-    row = core.mcp_deleted_result(state.DB, item_id, uid)
-    if row is not None:
-        await delete_gallery_file(row, source_id=row["source_media_id"], mask_id=row["mask_id"],
-                                  share_kind="images" if row["section"] == "photo" else "videos")
+    await execute(core.mcp_purge_gallery(uid, item_id))
 
 
 async def delete_gallery_file(row, *, source_id=None, mask_id=None, share_kind=None):
     """Drop one result, retaining the job and inputs while another output still refers to them."""
-    uid = row["user_id"]
-    media_ids = core.mcp_delete_gallery(state.DB, row, (source_id, mask_id, share_kind),
-                                        (GALLERY_ACTIVE, HISTORY_ACTIVE), HTTPException)
-    await execute(core.mcp_release_media(uid, media_ids))
+    await execute(core.mcp_drop_gallery_file(row, (source_id, mask_id, share_kind)))
 
 
 class ArtifactStream(StreamingResponse):
@@ -677,10 +583,7 @@ class ArtifactStream(StreamingResponse):
 
 @router.get("/{section}/files/{encoded}")
 async def download(section: str, encoded: str, request: Request):
-    if section != "jobs":  # A separate, owner-bound ticket from the MCP jobs contract.
-        section_tools(section)
-    session, (aid, mime, *name) = redeem(request, section, encoded, "file")    # билеты до 0.41.0 — без имени
-    return await relay(session, aid, mime, request, name=name[0] if name and isinstance(name[0], str) else "")
+    return await execute(core.mcp_download_ticket(section, encoded, request))
 
 
 GONE_FILE = "Файла больше нет на сервере MCP"
@@ -697,20 +600,5 @@ def endpoint(session: mcp.Session, path: str) -> httpx.URL:
 async def relay(session, aid, mime, request, *, name=""):
     """Файл результата MCP `aid` потоком через Studio: диапазоны (`Range`), `nosniff`, предел DOWNLOAD_MAX;
     не картинка, звук или видео — вложением (под именем `name`, если оно есть). Сервер ответил 404 — 404 GONE_FILE."""
-    # The transfer path is part of the service contract. Never fetch a URL from a tool result.
-    url = endpoint(session, f"/artifacts/{aid}/content")
-    headers = core.mcp_artifact_headers(session, request, httpx.Headers)
-    if headers is None:
-        return Response(status_code=416)
     async with AsyncExitStack() as stack:
-        try:
-            response = await stack.enter_async_context(upstream.stream(
-                SimpleNamespace(id=session.sid), "GET", url, keyless=True, headers=headers, timeout=mcp.TIMEOUT))
-        except (httpx.HTTPError, upstream.UpstreamRefused, ValueError):
-            raise mcp.refused("Файл MCP недоступен") from None
-        outgoing = core.mcp_artifact_response(response, mime, name, DOWNLOAD_MAX, INLINE_MIME, media, (mcp.refused, GONE_FILE))
-        if response.status_code == 416:
-            return Response(status_code=416, headers=outgoing)
-
-        chunks = stream(core.mcp_file_bytes(response.aiter_bytes(), DOWNLOAD_MAX))
-        return ArtifactStream(stack.pop_all(), chunks, media_type=mime, status_code=response.status_code, headers=outgoing)
+        return await execute(core.mcp_relay(stack, session, aid, mime, request, name))

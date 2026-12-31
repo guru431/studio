@@ -21,7 +21,11 @@ fn refuse<T>(error: &V<'_>, message: &str, code: &str, status: u16) -> PyResult<
 }
 
 #[pyfunction]
-fn personal_post_reply<'py>(code: u16, reply: &V<'py>, failed: &V<'py>) -> PyResult<V<'py>> {
+pub(super) fn personal_post_reply<'py>(
+    code: u16,
+    reply: &V<'py>,
+    failed: &V<'py>,
+) -> PyResult<V<'py>> {
     if code != 200 {
         return Err(PyErr::from_value(failed.call1((code, reply))?));
     }
@@ -33,7 +37,7 @@ fn personal_post_reply<'py>(code: u16, reply: &V<'py>, failed: &V<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn personal_lookup_entry<'py>(
+pub(super) fn personal_lookup_entry<'py>(
     reply: &V<'py>,
     name: &V<'py>,
     maximum: usize,
@@ -48,7 +52,7 @@ fn personal_lookup_entry<'py>(
 }
 
 #[pyfunction]
-fn personal_get_ticket<'py>(
+pub(super) fn personal_get_ticket<'py>(
     session: &V<'py>,
     path: &V<'py>,
     preview: bool,
@@ -123,7 +127,7 @@ pub(super) fn personal_stream_response<'py>(
 }
 
 #[pyfunction]
-fn personal_local_entries<'py>(
+pub(super) fn personal_local_entries<'py>(
     uid: i64,
     path: &V<'py>,
     after: &V<'py>,
@@ -287,7 +291,7 @@ pub(super) fn personal_chunk_request<'py>(
 }
 
 #[pyfunction]
-fn personal_reply_field<'py>(reply: &V<'py>, key: &str) -> PyResult<D<'py>> {
+pub(super) fn personal_reply_field<'py>(reply: &V<'py>, key: &str) -> PyResult<D<'py>> {
     let py = reply.py();
     let value = reply.call_method1("get", (key,))?;
     let out = PyDict::new(py);
@@ -300,7 +304,7 @@ fn personal_reply_field<'py>(reply: &V<'py>, key: &str) -> PyResult<D<'py>> {
 }
 
 #[pyfunction]
-fn personal_copy_body<'py>(body: &V<'py>, validate: &V<'py>) -> PyResult<D<'py>> {
+pub(super) fn personal_copy_body<'py>(body: &V<'py>, validate: &V<'py>) -> PyResult<D<'py>> {
     let py = body.py();
     let path = validate.call1((body.getattr("path")?,))?;
     let destination = validate.call(
@@ -353,7 +357,7 @@ fn personal_live_link<'py>(
 }
 
 #[pyfunction]
-fn personal_open_slot<'py>(
+pub(super) fn personal_open_slot<'py>(
     sets: (Bound<'py, PySet>, Bound<'py, PySet>),
     lid: &V<'py>,
     ip: &V<'py>,

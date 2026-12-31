@@ -271,24 +271,7 @@ def deliver(link: Link, frame: dict) -> None:
 
 
 async def _studio_check(link, rid, probe):
-    try:
-        if LINKS.get(link.agent_id) is link:
-            info = studio_cli.info(link.user_id)
-            check, info = core.cli_check_plan(link, info, probe, clock.NOW())
-            if check:
-                try:
-                    async with asyncio.timeout(35):
-                        info = await studio_cli_api.probe(link.user_id)
-                except TimeoutError:
-                    info = {"warning": "network"}
-                finally:
-                    link.studio_checking = False
-            reply = core.cli_check_reply(link, rid, info, check)
-            if link.hello.get("android_v1"):
-                reply["android_release"] = await asyncio.to_thread(agent_release.android)
-            await link.send(reply)
-    except Exception:
-        pass  # Канал уже закрылся.
+    await execute(core.bridge_check_cli(link, rid, probe))
 
 
 def _phone_turn(link, item, done):
@@ -309,16 +292,7 @@ def _completions(link: Link, frame: dict) -> None:
     возникшие без канала (`status` `permission|question`, `welcome.pending_asks`), — только push, как у живого
     `ask`. Карточка с `known: true` (мост с `hello.open_asks` досылает все открытые при каждом новом канале) —
     о ней push уже был: второго нет."""
-    callbacks = _phone_turn, code_attention.completed, _push, _after_turn
-    result = core.bridge_reconnected(link, frame, (LINKS, CARDS), (ASK_WORDS, DONE_WORDS), callbacks, clock.NOW,
-                                     (COMPLETIONS_MAX, COMPLETION_AGE_MAX))
-    if result is None:
-        return
-    valid, count = result
-    if valid:
-        log.info("агент %d: досланных завершений %d", link.agent_id, count)
-    else:
-        log.warning("агент %d: неверные досланные завершения", link.agent_id)
+    core.bridge_complete_batch(link, frame)
 
 
 #: повод push → слова тела (тексты сервера плана)
@@ -400,12 +374,7 @@ def remind() -> None:
 
 
 async def _reminders() -> None:
-    while True:
-        await clock.SLEEP(REMIND_TICK_SEC)
-        try:
-            remind()
-        except Exception as e:           # noqa: BLE001 — напоминания не должны вставать
-            log.warning("напоминания: сбой (%s)", type(e).__name__)
+    await execute(core.bridge_watch_reminders())
 
 
 def start_reminders() -> asyncio.Task:
@@ -497,12 +466,7 @@ async def drop_user(user_id: int, *, disabled: bool = False) -> None:
 async def stop() -> None:
     """Остановка службы: каналы — 1012 (мост переподключится); фоновые закрытия и отправки ждут не дольше
     `STOP_SEC`, остаток отменяется (висящий сокет закроет сам uvicorn)."""
-    core.bridge_close_links(state.DB, tuple(LINKS.values()), CLOSE_RESTART, False)
-    if TASKS:
-        await asyncio.wait(list(TASKS), timeout=STOP_SEC)
-    for task in list(TASKS):
-        task.cancel()
-    await asyncio.gather(*list(TASKS), return_exceptions=True)
+    await execute(core.bridge_stop_channels())
 
 
 # ---- канал ---------------------------------------------------------------------

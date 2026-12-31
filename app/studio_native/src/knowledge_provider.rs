@@ -31,7 +31,7 @@ fn refused<'py>(
 }
 
 #[pyfunction]
-fn knowledge_configure<'py>(
+pub(super) fn knowledge_configure<'py>(
     before: &Obj<'py>,
     body: &Obj<'py>,
     shared: &Obj<'py>,
@@ -70,7 +70,7 @@ fn knowledge_configure<'py>(
 }
 
 #[pyfunction]
-fn knowledge_provider_reply<'py>(
+pub(super) fn knowledge_provider_reply<'py>(
     response: &Obj<'py>,
     decode: &Obj<'py>,
     error: &Obj<'py>,
@@ -137,7 +137,7 @@ pub(super) fn knowledge_embedding_reply<'py>(
 }
 
 #[pyfunction]
-fn knowledge_rerank_request<'py>(
+pub(super) fn knowledge_rerank_request<'py>(
     found: &Obj<'py>,
     query: &Obj<'py>,
     documents: &Obj<'py>,
@@ -157,7 +157,11 @@ fn knowledge_rerank_request<'py>(
 }
 
 #[pyfunction]
-fn knowledge_rerank_reply(response: &Obj<'_>, count: usize, error: &Obj<'_>) -> PyResult<Vec<f64>> {
+pub(super) fn knowledge_rerank_reply(
+    response: &Obj<'_>,
+    count: usize,
+    error: &Obj<'_>,
+) -> PyResult<Vec<f64>> {
     match rerank_scores(&response.call_method1("get", ("results",))?, count) {
         Err(err) if err.is_instance_of::<PyValueError>(response.py()) => {
             Err(PyErr::from_value(error.call1(("shape",))?))
@@ -302,7 +306,7 @@ pub(crate) fn knowledge_query_finish<'py>(
 }
 
 #[pyfunction]
-fn knowledge_deadline_commit<'py>(
+pub(super) fn knowledge_deadline_commit<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     id: &Obj<'py>,

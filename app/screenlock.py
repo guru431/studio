@@ -11,7 +11,6 @@ auth.SCREEN_LOCK_PATHS. Сессия запроса — request.state.digest. Pa
 вызов, ответы устройства, пароль, PIN и его хеш туда не пишутся."""
 import logging
 import secrets
-import sqlite3
 from urllib.parse import urlparse
 
 import webauthn
@@ -182,10 +181,7 @@ async def alive(body: Alive, request: Request):
 @router.post("/lock/now", status_code=204)
 async def lock_now(request: Request):
     """Таймер страницы истёк: запереть доступ выбранной политикой, сохраняя срок PIN компьютера."""
-    _seen(request, None)
-    core.screen_clear_presence(state.DB, request.state.digest)
-    _forget_code(request)
-    log.info("пользователь %d: заперто", request.state.user.id)
+    core.screen_lock_now(request)
     return Response(status_code=204)
 
 
@@ -225,10 +221,7 @@ async def set_pin(body: NewPin, request: Request):
 @router.delete("/me/pin", status_code=204)
 async def delete_pin(request: Request):
     """Без пароля: доступа удаление не даёт, отпирать тогда — паролем или passkey."""
-    uid = request.state.user.id
-    if core.screen_delete_pin(state.DB, uid):
-        _journal(request, "pin_delete")
-    log.info("пользователь %d: PIN убран", uid)
+    core.screen_remove_credential(request, None)
     return Response(status_code=204)
 
 
@@ -254,26 +247,7 @@ async def passkey_options(body: KeyPassword, request: Request):
 
 @router.post("/passkeys", status_code=201)
 async def add_passkey(body: NewKey, request: Request):
-    uid = request.state.user.id
-    if body.name not in NAMES:
-        raise HTTPException(422, {"code": "name", "message": "название ключа — по устройству"})
-    rp_id, origin = _rp(request)
-    challenge = _take(request.state.digest, "register", origin)
-    try:
-        verified = core.passkey_verify_registration(body.credential, challenge, rp_id, origin,
-                                                    webauthn.verify_registration_response)
-    except Exception as e:       # ответ устройства — данные клиента: любой сбой разбора — отказ, а не 500
-        # Сообщение библиотеки может содержать origin.
-        log.warning("пользователь %d: ключ не добавлен (%s)", uid, type(e).__name__)
-        raise HTTPException(400, REFUSED_KEY) from None
-    try:
-        result = core.passkey_save_registration(state.DB, uid, verified, body, TRANSPORTS, rp_id,
-                                                (bytes_to_base64url, clock.NOW, _handle))
-    except sqlite3.IntegrityError:
-        raise HTTPException(409, {"code": "exists", "message": "этот ключ уже добавлен"}) from None
-    _journal(request, "passkey_add")
-    log.info("пользователь %d: ключ добавлен", uid)
-    return result
+    return core.screen_add_key(request, body)
 
 
 @router.get("/passkeys")
@@ -284,11 +258,7 @@ async def list_passkeys(request: Request):
 @router.delete("/passkeys/{key_id}", status_code=204)
 async def delete_passkey(key_id: str, request: Request):
     """Без пароля (и последний тоже): доступа удаление не даёт, отпирать тогда — паролем."""
-    uid = request.state.user.id
-    if not core.screen_remove_key(state.DB, uid, key_id, _handle):
-        raise HTTPException(404, {"code": "not_found", "message": "такого ключа нет"})
-    _journal(request, "passkey_delete")
-    log.info("пользователь %d: ключ удалён", uid)
+    core.screen_remove_credential(request, key_id)
     return Response(status_code=204)
 
 
@@ -297,12 +267,7 @@ async def delete_passkey(key_id: str, request: Request):
 @router.post("/lock/challenge")
 async def lock_challenge(request: Request):
     """Варианты входа: ключи учётки, проверка пользователя (Face ID, отпечаток, код устройства) обязательна."""
-    uid = request.state.user.id
-    allowed = _descriptors(uid)
-    if not allowed:
-        raise HTTPException(409, {"code": "no_keys", "message": "у учётки нет ключей — откройте паролем"})
-    rp_id, origin = _rp(request)
-    return _assertion_options(rp_id, _issue(request.state.digest, "open", origin), allowed)
+    return core.screen_key_challenge(request, None)
 
 
 def _assertion_options(rp_id: str, challenge: bytes, allowed: list[PublicKeyCredentialDescriptor]) -> dict:
@@ -312,42 +277,16 @@ def _assertion_options(rp_id: str, challenge: bytes, allowed: list[PublicKeyCred
     return core.json_decode(webauthn.options_to_json(options))
 
 
-def _verify_assertion(uid: int, credential: dict, challenge: bytes | None, rp_id: str, origin: str,
-                      *, sign_in: bool = False) -> None:
-    core.passkey_assert(state.DB, uid, credential, challenge, (rp_id, origin, sign_in),
-                        webauthn.verify_authentication_response, clock.NOW)
-
-
 def sign_in_options(request: Request, user_id: int, digest: str) -> dict | None:
-    rp_id, origin = _rp(request)
-    allowed = _descriptors(user_id, sign_in_rp=rp_id)
-    if not allowed:
-        return None
-    return _assertion_options(rp_id, _issue(digest, "sign_in", origin), allowed)
+    return core.screen_key_challenge(request, (user_id, digest))
 
 
 def verify_sign_in(request: Request, user_id: int, digest: str, credential: dict) -> None:
-    rp_id, origin = _rp(request)
-    challenge = _take(digest, "sign_in", origin)
-    try:
-        _verify_assertion(user_id, credential, challenge, rp_id, origin, sign_in=True)
-    except Exception as e:
-        log.warning("пользователь %d: ключ входа не подошёл (%s)", user_id, type(e).__name__)
-        raise HTTPException(403, {"code": "passkey", "message": "Ключ не подтвердил вход"}) from None
+    core.screen_answer_key(request, credential, (user_id, digest))
 
 
 @router.post("/lock/open", status_code=204)
 async def open_with_passkey(body: Answer, request: Request):
     """Пауза пароля passkey не касается. Любой отказ — один ответ, seen не меняется."""
-    uid = request.state.user.id
-    rp_id, origin = _rp(request)
-    challenge = _take(request.state.digest, "open", origin)
-    try:
-        _verify_assertion(uid, body.credential, challenge, rp_id, origin)
-    except Exception as e:       # ответ устройства — данные клиента: любой сбой разбора — отказ, а не 500
-        log.warning("пользователь %d: ключ не подошёл (%s)", uid, type(e).__name__)
-        _journal(request, "unlock_fail", "passkey")
-        raise HTTPException(403, REFUSED_OPEN) from None
-    core.session_unlocked(request, "passkey", clock.NOW, _unlocked, _forget_code, _journal)
-    log.info("пользователь %d: открыто (passkey)", uid)
+    core.screen_answer_key(request, body.credential, None)
     return Response(status_code=204)

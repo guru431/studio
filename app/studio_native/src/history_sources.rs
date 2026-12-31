@@ -43,7 +43,7 @@ pub(super) fn provider_presets<'py>(
 }
 
 #[pyfunction]
-fn provider_remove_preset<'py>(
+pub(super) fn provider_remove_preset<'py>(
     db: &Obj<'py>,
     preset_id: &Obj<'py>,
     uid: &Obj<'py>,
@@ -106,7 +106,7 @@ pub(super) fn linked_models<'py>(
 }
 
 #[pyfunction]
-fn archive_project_rows<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn archive_project_rows<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.all(
         "SELECT id,name,description,context,memory_on,inbox,user_id FROM chat_projects WHERE \
         user_id=? OR id IN (SELECT project_id FROM chat_project_files WHERE user_id=?) ORDER BY \

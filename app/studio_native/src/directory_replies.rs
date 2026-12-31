@@ -31,7 +31,7 @@ fn reference_timespan(action: &str, q: &Value<'_>, today: &Value<'_>) -> PyResul
 }
 
 #[pyfunction]
-fn reference_calendar<'py>(
+pub(super) fn reference_calendar<'py>(
     year: u32,
     calendars: &Bound<'py, PyList>,
     error: &Value<'py>,
@@ -130,7 +130,7 @@ fn reference_proxy<'py>(value: &Value<'py>, allowed: &Value<'py>) -> PyResult<Va
 }
 
 #[pyfunction]
-fn reference_route(
+pub(super) fn reference_route(
     service: &str,
     env: &Value<'_>,
     options: &Dict<'_>,

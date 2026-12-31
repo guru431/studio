@@ -238,7 +238,7 @@ pub(super) fn mcp_catalog_selection<'py>(
 }
 
 #[pyfunction]
-fn mcp_install_offers<'py>(
+pub(super) fn mcp_install_offers<'py>(
     db: &Obj<'py>,
     state: &Obj<'py>,
     items: &Obj<'py>,

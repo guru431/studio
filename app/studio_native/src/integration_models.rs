@@ -391,7 +391,122 @@ fn mcp_survey_models(session: Value, uid: Value, sid: Value) -> Task {
     })
 }
 
+async fn declared(io: &Io, session: Value, name: &str) -> PyResult<Value> {
+    io.wait(|py| session.bind(py).call_method0("initialize"))
+        .await?;
+    io.wait(|py| {
+        let app = py.import("mcp_sections")?;
+        let options = obj!(py, "timeout"=>app.getattr("DISCOVERY_TIMEOUT")?);
+        app.call_method("call", (session, name, PyDict::new(py)), Some(&options))
+    })
+    .await
+}
+
+#[pyfunction]
+fn mcp_declarations(session: Value) -> Task {
+    Task::new(move |io| async move {
+        let result = declared(&io, session, "services_list").await?;
+        Python::attach(|py| result.call_method1(py, "get", ("structuredContent",)))
+    })
+}
+
+#[pyfunction]
+fn mcp_chat_lookup(session: Value, uid: Value, managing: bool) -> Task {
+    Task::new(move |io| async move {
+        let found = io
+            .wait(|py| {
+                let timeout = py.import("mcp_sections")?.getattr("DISCOVERY_TIMEOUT")?;
+                py.import("mcp_sources")?
+                    .call_method1("catalog", (&session, timeout))
+            })
+            .await?;
+        let offer = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("mcp_sections")?;
+            let checks = (
+                app.getattr("access")?.getattr("tool_allowed")?,
+                app.getattr("mcp")?.getattr("row")?,
+                app.getattr("supported")?,
+            );
+            let offered = crate::mcp_chat_service::mcp_chat_offer(
+                uid.bind(py),
+                &session.bind(py).getattr("sid")?,
+                &found.bind(py).getattr("tools")?,
+                managing,
+                checks,
+            )?;
+            Ok(offered.map(|(tool, load)| (tool.unbind(), load)))
+        })?;
+        let Some(offer) = offer else {
+            return Ok(Python::attach(|py| py.None()));
+        };
+        let reply = declared(&io, session, "models_list").await?;
+        Python::attach(|py| (found, offer, reply).into_py_any(py))
+    })
+}
+
+fn settings_row<'py>(
+    request: &Bound<'py, PyAny>,
+    sid: &Bound<'py, PyAny>,
+    shared: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = request.py();
+    crate::mcp_permissions::mcp_model_settings_row(
+        request,
+        sid,
+        shared,
+        &py.import("auth")?.getattr("require_admin")?,
+        &py.import("mcp_client")?.getattr("row")?,
+    )
+}
+
+#[pyfunction]
+fn mcp_load_settings(
+    request: &Bound<'_, PyAny>,
+    sid: &Bound<'_, PyAny>,
+    shared: bool,
+) -> PyResult<Task> {
+    let py = request.py();
+    let item = settings_row(request, sid, shared)?;
+    let uid = request.getattr("state")?.getattr("user")?.getattr("id")?;
+    let opts = obj!(py,"uid"=>&uid,"disabled_ok"=>true);
+    let session = py
+        .import("mcp_client")?
+        .call_method("Session", (item,), Some(&opts))?;
+    Ok(mcp_survey_models(
+        session.unbind(),
+        uid.unbind(),
+        sid.clone().unbind(),
+    ))
+}
+
+#[pyfunction]
+fn mcp_update_settings(
+    request: &Bound<'_, PyAny>,
+    sid: &Bound<'_, PyAny>,
+    section: &str,
+    models: &Bound<'_, PyAny>,
+    shared: bool,
+) -> PyResult<()> {
+    let py = request.py();
+    let app = py.import("mcp_sections")?;
+    app.call_method1("section_tools", (section,))?;
+    settings_row(request, sid, shared)?;
+    let db = py.import("state")?.getattr("DB")?;
+    let limit = app.getattr("MODEL_ID_MAX")?.extract()?;
+    if !crate::mcp_catalog_state::mcp_choose_models(&db, sid, section, models, limit)? {
+        return Err(PyErr::from_value(
+            app.getattr("mcp")?
+                .call_method1("refused", ("Неверный ID модели", "invalid", 422))?,
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_load_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_update_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_chat_lookup, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_declarations, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_get_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_complete_models, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_list_chat_models, m)?)?;

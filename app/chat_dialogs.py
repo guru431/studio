@@ -40,12 +40,7 @@ async def list_chats(request: Request):
 
 @router.post("/chats/check-table")
 async def check_table(body: CalculationIn):
-    try:
-        return chat_tables.audit(**body.model_dump())
-    except chat_tables.InputError as exc:
-        raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
-    except (ValueError, RecursionError, chat_tables.csv.Error):
-        raise HTTPException(422, {"code": "input", "message": "Проверьте имена столбцов, группы и условия отбора."}) from None
+    return core.chat_check_table(body)
 
 
 @router.post("/chats/model-parameters")
@@ -76,10 +71,7 @@ async def suggestions(request: Request, connection_id: "int | None" = None, mode
 
 def _page(chat_id: str, limit: int, before: str | None, since: str | None):
     """Курсор — id вопроса. Время и rowid берём из того же диалога при каждом чтении."""
-    page = core.dialog_page_rows(state.DB, chat_id, limit, before, since)
-    if page is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого сообщения нет"})
-    return page
+    return core.chat_page(chat_id, limit, before, since)
 
 
 # Только публичные поля, которые читает projectSources в session-sources.js.
@@ -115,12 +107,7 @@ async def move_chats(body: ChatsMoveIn, request: Request):
     """Свои диалоги (кроме корзины) с подключения `from_connection_id` (null — удалённого) — одним `UPDATE` на пару
     раздела «Чат» (`sections.resolve`: чужое и закрытое группами — 404, неотмеченная модель — 422). Диалог с MCP на
     модель без MCP (прямую или Cleaner) не переводится — как PATCH диалога: `kept` — их число."""
-    uid = request.state.user.id
-    conn, model = _chat_pair(uid, body.connection_id, body.model)
-    result = core.dialog_move_chats(state.DB, uid, body.from_connection_id, conn, model,
-                                     protected_policy.api_model_trusted, mcp_client.present)
-    log.info("владелец %s: диалогов переведено %d, оставлено %d", uid, result["moved"], result["kept"])
-    return result
+    return core.chat_move_dialogs(request, body)
 
 
 @router.delete("/chats/{chat_id}", status_code=204)

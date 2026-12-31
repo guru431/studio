@@ -112,7 +112,7 @@ fn snapshot_daily<'py>(
 }
 
 #[pyfunction]
-fn snapshot_record_copy<'py>(
+pub(super) fn snapshot_record_copy<'py>(
     cfg: &Obj<'py>,
     key: &Obj<'py>,
     ok: bool,

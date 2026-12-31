@@ -17,7 +17,7 @@ type Quad<'py> = (V<'py>, V<'py>, V<'py>, V<'py>);
 type Recording<'py> = (V<'py>, V<'py>, V<'py>, V<'py>, V<'py>, V<'py>);
 
 #[pyfunction]
-fn photo_cancel_series<'py>(
+pub(super) fn photo_cancel_series<'py>(
     uid: i64,
     ident: &V<'py>,
     jobs: &V<'py>,
@@ -227,7 +227,7 @@ pub(super) fn sample_face_download<'py>(
 }
 
 #[pyfunction]
-fn workbench_recording<'py>(
+pub(super) fn workbench_recording<'py>(
     request: &V<'py>,
     target: &V<'py>,
     filename: &V<'py>,
@@ -269,7 +269,7 @@ fn workbench_recording<'py>(
 }
 
 #[pyfunction]
-fn recording_export<'py>(
+pub(super) fn recording_export<'py>(
     row: &V<'py>,
     result: &V<'py>,
     segments: &V<'py>,

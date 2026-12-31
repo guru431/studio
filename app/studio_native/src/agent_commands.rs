@@ -17,7 +17,7 @@ type Tuple<'py> = Bound<'py, PyTuple>;
 type Scope<'py> = (i64, i64, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn agent_project_rows<'py>(
+pub(super) fn agent_project_rows<'py>(
     db: &Obj<'py>,
     items: &Obj<'py>,
     agent: &Obj<'py>,
@@ -310,7 +310,7 @@ pub(super) fn agent_resume<'py>(data: &Dict<'py>, uid: &Obj<'py>) -> PyResult<(b
 }
 
 #[pyfunction]
-fn agent_answer_options<'py>(
+pub(super) fn agent_answer_options<'py>(
     link: &Obj<'py>,
     body: &Obj<'py>,
     aid: i64,

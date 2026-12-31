@@ -43,13 +43,13 @@ enum Stage {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct FaceSample {
+pub(super) struct FaceSample {
     ident: String,
     names: [String; 2],
     workflow: Py<PyAny>,
     source: Py<PyAny>,
     #[pyo3(get)]
-    target: Py<PyAny>,
+    pub(super) target: Py<PyAny>,
     stage: Stage,
     key: String,
     remaining: u8,
@@ -82,7 +82,7 @@ impl FaceSample {
         })
     }
 
-    fn step<'py>(&mut self, answer: &Obj<'py>) -> PyResult<Option<Request<'py>>> {
+    pub(super) fn step<'py>(&mut self, answer: &Obj<'py>) -> PyResult<Option<Request<'py>>> {
         let py = answer.py();
         let upload = |index: usize| {
             let image = if index == 0 {

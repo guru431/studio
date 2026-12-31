@@ -97,7 +97,7 @@ pub(super) fn personal_document_preview<'py>(
 }
 
 #[pyfunction]
-fn personal_download_card<'py>(
+pub(super) fn personal_download_card<'py>(
     row: &Obj<'py>,
     name: &Obj<'py>,
     size: &Obj<'py>,
@@ -110,7 +110,7 @@ fn personal_download_card<'py>(
 }
 
 #[pyfunction]
-fn personal_issue_cookie<'py>(
+pub(super) fn personal_issue_cookie<'py>(
     row: &Obj<'py>,
     entries: &Obj<'py>,
     item: &Obj<'py>,

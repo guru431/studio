@@ -225,7 +225,10 @@ pub(crate) fn mcp_audio_files(result: &Obj<'_>) -> PyResult<Vec<Artifact>> {
 }
 
 #[pyfunction]
-fn mcp_transcript_turns<'py>(data: &Obj<'py>, text: &str) -> PyResult<Option<List<'py>>> {
+pub(super) fn mcp_transcript_turns<'py>(
+    data: &Obj<'py>,
+    text: &str,
+) -> PyResult<Option<List<'py>>> {
     let py = data.py();
     if mcp_segment_speakers(data) {
         let (segments, _) = speech_turns(py, speech_segments(data.cast()?)?)?;
@@ -240,7 +243,7 @@ fn mcp_transcript_turns<'py>(data: &Obj<'py>, text: &str) -> PyResult<Option<Lis
 }
 
 #[pyfunction]
-fn mcp_srt_turns<'py>(py: Python<'py>, text: &str) -> PyResult<List<'py>> {
+pub(super) fn mcp_srt_turns<'py>(py: Python<'py>, text: &str) -> PyResult<List<'py>> {
     labeled_turns(py, py.detach(|| srt_segments(text)))
 }
 

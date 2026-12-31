@@ -1,6 +1,4 @@
 """Read a public HTML or plain-text source without a provider key."""
-import asyncio
-
 import httpx
 from lxml.etree import ParserError
 
@@ -22,13 +20,7 @@ async def _fetch(url: str, *, torrent=False, feed=False) -> tuple[bytes, str, st
 
 async def _receive(stream, url, torrent, feed):
     async with stream as reply:
-        redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent, FEEDS if feed else None)
-        if redirect is not None:
-            return redirect, None
-        data = await execute(core.read_limited(reply.aiter_raw(), MAX_BYTES))
-        if data is None:
-            raise ValueError("size")
-        return None, (data, kind, reply.charset_encoding)
+        return await execute(core.web_receive_page(reply, url, torrent, feed))
 
 
 def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:
@@ -40,9 +32,4 @@ def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:
 
 
 async def read(url: str) -> tuple[str, str]:
-    try:
-        async with asyncio.timeout(TIMEOUT):
-            raw, kind, encoding = await _fetch(url)
-        return await asyncio.to_thread(_extract, raw, kind, encoding)
-    except (TimeoutError, ValueError, LookupError, OSError, ParserError, httpx.HTTPError):
-        raise ValueError("страница недоступна для чтения") from None
+    return await execute(core.web_source(url, None, False))

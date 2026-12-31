@@ -289,7 +289,30 @@ fn mcp_catalog_limit(uid: Value, row: Value, items: Value) -> Task {
     survey(uid, items, Query::Upload(row))
 }
 
+#[pyfunction]
+fn mcp_section_catalogue(
+    py: Python<'_>,
+    uid: Value,
+    section: String,
+    internal: bool,
+) -> PyResult<Task> {
+    let app = py.import("mcp_sections")?;
+    app.call_method1("section_tools", (&section,))?;
+    let servers = app.getattr("mcp")?.call_method(
+        "servers",
+        (&uid,),
+        Some(&obj!(py, "enabled_only"=>true)),
+    )?;
+    let rows = crate::mcp_catalog_state::mcp_catalog_sources(
+        &servers,
+        internal,
+        &app.getattr("cleaner_route")?,
+    )?;
+    Ok(mcp_catalog_sections(uid, rows.into_any().unbind(), section))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_section_catalogue, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_catalog_cards, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_catalog_sections, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_catalog_limit, m)?)

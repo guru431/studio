@@ -101,7 +101,7 @@ pub(super) fn mcp_cancel_allowed(
 }
 
 #[pyfunction]
-fn mcp_section_invocation(
+pub(super) fn mcp_section_invocation(
     session: &Obj<'_>,
     name: &Obj<'_>,
     args: &Obj<'_>,

@@ -184,7 +184,7 @@ pub(super) fn broker_proxy_steps<'py>(
 }
 
 #[pyfunction]
-fn broker_http_ok(reply: &[u8]) -> bool {
+pub(super) fn broker_http_ok(reply: &[u8]) -> bool {
     reply.starts_with(b"HTTP/1.1 200 ") || reply.starts_with(b"HTTP/1.0 200 ")
 }
 

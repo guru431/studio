@@ -1,8 +1,6 @@
 """Optional AD password verification and revocation for explicitly linked Studio accounts."""
-import asyncio
 import logging
 import os
-import sqlite3
 import ssl
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
@@ -79,12 +77,7 @@ def configured() -> bool:
 
 
 async def query(action, *args):
-    config = settings()
-    result = await asyncio.to_thread(action, config, *args)
-    # Do not apply an LDAP answer obtained before the administrator changed the configuration.
-    if config != settings():
-        raise Unavailable()
-    return result
+    return await execute(core.directory_query(action, args))
 
 
 def check(config: dict) -> None:
@@ -129,21 +122,18 @@ def find_user(cfg: Settings, login: str) -> str | None:
         return core.directory_identity_lookup(conn, cfg, login, _search)
 
 
-def verify(cfg: Settings, guid: str, password: str) -> bool:
-    if not password:                       # empty SIMPLE bind can succeed anonymously
-        return False
+def _find_guid(cfg: Settings, guid: str):
     with _service(cfg) as conn:
-        found = _search(conn, cfg, core.ldap_guid_filter(guid), 1)
-    if guid not in found:
-        return False
-    try:
-        # AD accepts a braced objectGUID in a SIMPLE bind. A DN can be reassigned after a rename.
-        with _connection(cfg, "{" + guid + "}", password):
-            return True
-    except LDAPInvalidCredentialsResult:
-        return False
-    except (LDAPException, OSError, ValueError):
-        raise Unavailable() from None
+        return _search(conn, cfg, core.ldap_guid_filter(guid), 1)
+
+
+def _verify_bind(cfg: Settings, identity: str, password: str):
+    with _connection(cfg, identity, password):
+        pass
+
+
+def verify(cfg: Settings, guid: str, password: str) -> bool:
+    return core.directory_verify(cfg, guid, password)
 
 
 def eligible(cfg: Settings, guids: list[str]) -> set[str]:
@@ -160,12 +150,7 @@ async def _apply_revocation(rows, saved: bytes | None = None) -> None:
 
 
 async def sync_access() -> None:
-    rows = linked_active()
-    if rows:
-        allowed = await query(eligible, [row["ldap_guid"] for row in rows])
-        revoked = core.ldap_removed(rows, allowed)
-        if revoked:
-            await _apply_revocation(revoked)
+    await execute(core.directory_sync_access())
 
 
 async def save(config: dict) -> dict:
@@ -175,12 +160,4 @@ async def save(config: dict) -> dict:
 
 
 async def watch() -> None:
-    while True:
-        try:
-            if configured():
-                await sync_access()
-        except Unavailable:
-            log.warning("LDAP: проверка доступа временно недоступна")
-        except sqlite3.Error as error:
-            log.warning("LDAP: не удалось сохранить результат проверки — %s", type(error).__name__)
-        await clock.SLEEP(CHECK_SEC)
+    await execute(core.directory_watch())

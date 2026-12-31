@@ -45,13 +45,7 @@ class CopyIn(ForkIn):
 
 def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = None) -> list:
     """Копии для поля ввода в транзакции вызывающего. Срок уборки начинается с момента копирования."""
-    handlers = ocr.pending, clock.NOW, uuid.uuid4, chat._attachment_out
-    draft = core.dialog_draft_copies(state.DB, uid, message_id, expected, ATTACHMENT_COLUMNS, handlers)
-    if draft == "edit_stale":
-        raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
-    if draft == "not_ready":
-        raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
-    return draft
+    return core.chat_draft_copies(uid, message_id, expected)
 
 
 @router.post("/chats/{chat_id}/copy-attachments", status_code=201)
@@ -66,9 +60,7 @@ def new_dialog(uid: int, row, *, title: "str | None" = None) -> str:
     знаний и название (`title` — вместо него); «Интернет» — исходный, после защищённого источника — выключен.
     Согласия (`web_consent`, `mcp_file_consent`), закрепление, хранимый пересказ, медиа и паузы — не наследует.
     Синхронно: зовущий держит транзакцию и `operations.check`."""
-    chat_id, now = uuid.uuid4().hex, clock.NOW()
-    core.dialog_fork_base(state.DB, uid, row, chat_id, title, now)
-    return chat_id
+    return core.chat_fork_base(uid, row, title)
 
 
 def _through_cleaner(uid: int, conn_id: "int | None") -> bool:

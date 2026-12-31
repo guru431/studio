@@ -54,7 +54,7 @@ pub(super) fn dialog_pdf_source(py: Python<'_>, path: PathBuf, document: &str) -
 }
 
 #[pyfunction]
-fn dialog_pdf_wait(
+pub(super) fn dialog_pdf_wait(
     process: &Obj<'_>,
     timeout: f64,
     cancel: &Obj<'_>,

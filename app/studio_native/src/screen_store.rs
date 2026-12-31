@@ -174,7 +174,7 @@ fn screen_passkeys<'py>(db: &Obj<'py>, uid: i64, handle: &Obj<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn screen_remove_key<'py>(
+pub(super) fn screen_remove_key<'py>(
     db: &Obj<'py>,
     uid: i64,
     key_id: &Obj<'py>,

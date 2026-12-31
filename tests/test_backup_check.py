@@ -848,6 +848,74 @@ def test_reconcile_media_compares_references_and_thumbnails_without_writes(base,
     assert copy.read_bytes() == before and (folder / extra).exists()
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_rehearsal_finalizes_local_process_and_records_result(base, env, monkeypatch, capsys, available):
+    import subprocess
+
+    add_rows(base, tokens=0, files=())
+    copy = backup_of(base, env, monkeypatch)
+    original = copy.read_bytes()
+    key = state.CFG.data_key
+    monkeypatch.setenv("STUDIO_DATA_KEY", key.decode() if isinstance(key, bytes) else key)
+    monkeypatch.setattr(manage, "time", SimpleNamespace(monotonic=lambda: T0, sleep=lambda _: None))
+    monkeypatch.setattr(clock, "NOW", lambda: T0)
+    events = []
+    scratch = []
+
+    class Process:
+        def __init__(self, args, *, env, stdout, stderr):
+            assert "--uds" in args and "--no-access-log" in args
+            assert env["STUDIO_REHEARSAL_CHILD"] == "1"
+            private = Path(env["STUDIO_DB"])
+            assert private.is_file() and private != copy
+            scratch.append(private.parent)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            events.append("exit")
+
+        def poll(self):
+            return None if available else 1
+
+        def terminate(self):
+            events.append("terminate")
+
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            if not available and timeout is not None:
+                raise subprocess.TimeoutExpired("test", timeout)
+
+        def kill(self):
+            events.append("kill")
+
+    class Client:
+        def get(self, url):
+            if url == "/health":
+                return httpx.Response(200, json={"status": "ok"})
+            assert url.startswith("/api/media/")
+            return httpx.Response(200, content=b"Studio rehearsal\n")
+
+        def post(self, url, *, data, headers):
+            assert url == "/login" and set(data) == {"login", "password"}
+            return SimpleNamespace(status_code=303, cookies={manage.auth.COOKIE: "sample"})
+
+        def close(self):
+            events.append("close")
+
+    monkeypatch.setattr(manage, "subprocess", SimpleNamespace(
+        Popen=Process, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired))
+    monkeypatch.setattr(manage, "_RehearsalTransport", lambda **kwargs: None)
+    monkeypatch.setattr(manage, "httpx", SimpleNamespace(Client=lambda **kwargs: Client(), HTTPError=httpx.HTTPError))
+    capsys.readouterr()
+    assert manage.rehearsal(copy, env.db_path) == (0 if available else 1)
+    assert json.loads(capsys.readouterr().out)["stage"] == ("done" if available else "startup")
+    assert manage.last_rehearsal(base) == {"ok": available, "at": T0}
+    assert events == ["close", "terminate", ("wait", 10), *([] if available else ["kill", ("wait", None)]), "exit"]
+    assert not scratch[0].exists() and copy.read_bytes() == original
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(sys.platform != "linux", reason="Uvicorn Unix socket requires Linux here")
 @pytest.mark.timeout(60)

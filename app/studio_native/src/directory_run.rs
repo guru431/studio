@@ -4,16 +4,20 @@ use super::{
     CatalogueDownload, catalogue_search_plan, reference_mobile, reference_request, reference_result,
 };
 use crate::{
+    agent_json::json_decode,
     async_task::{Task, Value},
+    bounded_body::read_limited,
     calendar::calendar_report,
     directory_data::rate_history,
-    directory_replies::reference_day_codes,
-    directory_requests::{MtsBatch, calendar_requests},
-    directory_search::{catalogue_results, reference_rate_series},
+    directory_replies::{reference_calendar, reference_day_codes},
+    directory_requests::{MtsBatch, calendar_requests, reference_refusal},
+    directory_search::{catalogue_results, reference_rate_series, reference_transport},
     lookup_requests::rates_params,
     sqlite::Obj,
 };
-use pyo3::exceptions::{PyKeyError, PyValueError};
+use pyo3::exceptions::{
+    PyArithmeticError, PyAttributeError, PyKeyError, PyTimeoutError, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -368,7 +372,190 @@ fn catalogue_download_run(uid: &Obj<'_>, code: &Obj<'_>, number: i64) -> PyResul
     }))
 }
 
+#[pyfunction]
+fn read_reference(response: Value, limit: usize, missing: Option<String>) -> Task {
+    Task::new(move |io| async move {
+        let data = io
+            .wait(|py| {
+                let response = response.bind(py);
+                let status = response.getattr("status_code")?.extract()?;
+                if let Some(issue) = reference_refusal(status, missing.as_deref()) {
+                    py.import("reference_tools")?.call_method1("error", issue)?;
+                }
+                let content = response.call_method0("aiter_bytes")?;
+                py.import("studio_native")?
+                    .call_method1("execute", (read_limited(&content, limit)?,))
+            })
+            .await?;
+        Python::attach(|py| {
+            if data.is_none(py) {
+                py.import("reference_tools")?
+                    .call_method1("error", ("Ответ слишком большой",))?;
+            }
+            Ok(data)
+        })
+    })
+}
+
+#[pyfunction]
+fn reference_fetch(
+    url: Value,
+    auth: Value,
+    payload: (Value, Value, Value),
+    raw: bool,
+    limit: usize,
+    missing: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let bytes = io
+            .wait(|py| {
+                let app = py.import("reference_tools")?;
+                let fields = (
+                    payload.0.into_bound(py),
+                    payload.1.into_bound(py),
+                    payload.2.into_bound(py),
+                );
+                let (service, method, options) = reference_transport(
+                    url.bind(py),
+                    auth.bind(py),
+                    fields,
+                    &app.getattr("httpx")?.getattr("URL")?,
+                    &app.getattr("SimpleNamespace")?,
+                )?;
+                let stream = app.getattr("reference_routes")?.call_method(
+                    "stream",
+                    (service, method, url),
+                    Some(&options),
+                )?;
+                py.import("studio_native")?.call_method1(
+                    "within",
+                    (
+                        stream,
+                        wrap_pyfunction!(read_reference, py)?,
+                        limit,
+                        missing,
+                    ),
+                )
+            })
+            .await?;
+        if raw {
+            return Ok(bytes);
+        }
+        Python::attach(|py| json_decode(bytes.bind(py)).map(Bound::unbind))
+    })
+}
+
+#[pyfunction]
+fn reference_years(query: Value, urls: Value) -> Task {
+    Task::new(move |io| async move {
+        let calendars = io
+            .wait(|py| {
+                let fetch = py.import("reference_tools")?.getattr("fetch")?;
+                let calls = urls
+                    .bind(py)
+                    .try_iter()?
+                    .map(|url| fetch.call1((url?,)))
+                    .collect::<PyResult<Vec<_>>>()?;
+                py.import("asyncio")?
+                    .call_method1("gather", PyTuple::new(py, calls)?)
+            })
+            .await?;
+        Python::attach(|py| {
+            let year = query
+                .bind(py)
+                .getattr("start")?
+                .getattr("year")?
+                .extract()?;
+            let error = py.import("reference_tools")?.getattr("error")?;
+            Ok(
+                reference_calendar(year, calendars.bind(py).cast()?, &error)?
+                    .into_any()
+                    .unbind(),
+            )
+        })
+    })
+}
+
+#[pyfunction]
+fn with_slot(_slot: Value, action: &str, query: &Obj<'_>, request: &Obj<'_>) -> PyResult<Task> {
+    let py = query.py();
+    py.import("auth")?.call_method1("recheck", (request,))?;
+    let top = py
+        .import("os")?
+        .call_method1("getenv", ("STUDIO_TORRENT_MAX", ""))?;
+    reference_run(action, query, request, top.extract()?)
+}
+
+#[pyfunction]
+fn in_time(_timer: Value, action: Value, query: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let slots = py.import("reference_tools")?.getattr("SLOTS")?;
+            py.import("studio_native")?.call_method1(
+                "within",
+                (
+                    slots,
+                    wrap_pyfunction!(with_slot, py)?,
+                    action,
+                    query,
+                    request,
+                ),
+            )
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn reference_lookup(action: Value, query: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let timer = py.import("asyncio")?.call_method1("timeout", (135,))?;
+            py.import("studio_native")?.call_method1(
+                "within",
+                (
+                    timer,
+                    wrap_pyfunction!(in_time, py)?,
+                    action,
+                    query,
+                    request,
+                ),
+            )
+        })
+        .await
+        .or_else(|e| {
+            Python::attach(|py| {
+                let app = py.import("reference_tools")?;
+                let error = app.getattr("error")?;
+                if e.matches(py, &app.getattr("office_preview")?.getattr("PreviewError")?)? {
+                    error.call1(("конвертер недоступен или файл не удалось обработать",))?;
+                } else if e.is_instance_of::<PyTimeoutError>(py)
+                    || e.is_instance_of::<PyValueError>(py)
+                    || e.is_instance_of::<PyTypeError>(py)
+                    || e.is_instance_of::<PyKeyError>(py)
+                    || e.is_instance_of::<PyAttributeError>(py)
+                    || e.is_instance_of::<PyArithmeticError>(py)
+                    || e.matches(py, &app.getattr("httpx")?.getattr("HTTPError")?)?
+                {
+                    error.call1((
+                        "Сервис не ответил или вернул данные в неизвестном формате",
+                        502,
+                    ))?;
+                } else if e.matches(py, &app.getattr("web")?.getattr("ToolError")?)?
+                    || e.matches(py, &app.getattr("documents")?.getattr("DocumentError")?)?
+                {
+                    error.call1((e.value(py).str()?,))?;
+                }
+                Err(e)
+            })
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(reference_fetch, m)?)?;
+    m.add_function(wrap_pyfunction!(reference_years, m)?)?;
+    m.add_function(wrap_pyfunction!(reference_lookup, m)?)?;
     m.add_function(wrap_pyfunction!(reference_run, m)?)?;
     m.add_function(wrap_pyfunction!(reference_rates_run, m)?)?;
     m.add_function(wrap_pyfunction!(reference_calendar_run, m)?)?;

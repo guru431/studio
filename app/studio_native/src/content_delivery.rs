@@ -79,7 +79,7 @@ pub(super) fn reading_origin<'py>(
 }
 
 #[pyfunction]
-fn delivery_item<'py>(
+pub(super) fn delivery_item<'py>(
     db: &Obj<'py>,
     kind: &str,
     row: &Obj<'py>,
@@ -117,7 +117,7 @@ fn delivery_item<'py>(
 }
 
 #[pyfunction]
-fn delivery_pin_failure<'py>(
+pub(super) fn delivery_pin_failure<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     ip: &Obj<'py>,

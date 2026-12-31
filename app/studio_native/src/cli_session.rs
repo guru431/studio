@@ -136,7 +136,7 @@ pub(super) fn cli_probe_result<'py>(
 }
 
 #[pyfunction]
-fn cli_check_plan<'py>(
+pub(super) fn cli_check_plan<'py>(
     link: &Value<'py>,
     info: &Value<'py>,
     probe: bool,
@@ -168,7 +168,7 @@ fn cli_check_plan<'py>(
 }
 
 #[pyfunction]
-fn cli_check_reply<'py>(
+pub(super) fn cli_check_reply<'py>(
     link: &Value<'py>,
     rid: &Value<'py>,
     info: &Value<'py>,

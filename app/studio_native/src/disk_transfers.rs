@@ -241,7 +241,11 @@ impl DiskZipBuffer {
 }
 
 #[pyfunction]
-fn disk_upload_event(sent: Option<u64>, size: u64, error: &Value<'_>) -> PyResult<String> {
+pub(super) fn disk_upload_event(
+    sent: Option<u64>,
+    size: u64,
+    error: &Value<'_>,
+) -> PyResult<String> {
     if !error.is_none() {
         let text = crate::agent_json::default_json(error)?;
         return Ok(format!("event: error\ndata: {text}\n\n"));

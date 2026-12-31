@@ -19,7 +19,7 @@ pub(super) type ModelRules = (usize, Vec<String>, Vec<(Vec<String>, Vec<String>)
 type Callbacks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn provider_profile_document<'py>(
+pub(super) fn provider_profile_document<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     body: &Obj<'py>,

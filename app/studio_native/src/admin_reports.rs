@@ -73,7 +73,7 @@ fn consume_probe_failure(future: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn admin_probe_result<'py>(
+pub(super) fn admin_probe_result<'py>(
     probe: &Obj<'py>,
     done: bool,
     timeout: &Obj<'py>,
@@ -145,7 +145,7 @@ fn admin_backup_state<'py>(current: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
 }
 
 #[pyfunction]
-fn admin_dashboard<'py>(
+pub(super) fn admin_dashboard<'py>(
     db: &Obj<'py>,
     now: f64,
     storage: &Obj<'py>,

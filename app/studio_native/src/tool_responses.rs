@@ -11,7 +11,11 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn guide_resources<'py>(items: &Value<'py>, mime: &str, limit: isize) -> PyResult<Vec<Dict<'py>>> {
+pub(super) fn guide_resources<'py>(
+    items: &Value<'py>,
+    mime: &str,
+    limit: isize,
+) -> PyResult<Vec<Dict<'py>>> {
     let mut result = Vec::new();
     for row in items.try_iter()? {
         let item = row?.cast_into::<PyDict>()?;
@@ -63,7 +67,7 @@ pub(super) fn file_rpc_input<'py>(
 }
 
 #[pyfunction]
-fn file_rpc_invocation<'py>(
+pub(super) fn file_rpc_invocation<'py>(
     name: &str,
     args: &Value<'py>,
     operations: &Dict<'py>,
@@ -89,7 +93,7 @@ fn file_rpc_invocation<'py>(
 }
 
 #[pyfunction]
-fn file_rpc_download<'py>(
+pub(super) fn file_rpc_download<'py>(
     disposition: &str,
     data: &Value<'py>,
     unquote: &Value<'py>,

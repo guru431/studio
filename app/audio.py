@@ -111,14 +111,7 @@ mp3_format = core.audio_mp3_file
 async def join_mp3(parts: list[Path], dst: Path) -> None:
     """mp3 записей озвучки по порядку — один mp3: одного вида (`mp3_format`) — без перекодирования (демультиплексор
     concat, `-c copy`), иначе (разные частоты моделей чата) — `mp3_of`. Список частей — рядом с `dst`, уходит сразу."""
-    compatible = await file_io(core.audio_mp3_files, parts)
-    if not compatible:
-        await mp3_of(parts, dst)
-        return
-    await _operate("concat", parts, dst)
-
-
-
+    await execute(core.audio_join_parts(parts, dst))
 
 
 async def remove_temp(*paths: Path) -> None:

@@ -50,7 +50,7 @@ pub(super) fn personal_preview_file(
 }
 
 #[pyfunction]
-fn personal_inventory<'py>(
+pub(super) fn personal_inventory<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     declared: &Obj<'py>,
@@ -183,7 +183,7 @@ pub(super) fn personal_upload_reply<'py>(
 }
 
 #[pyfunction]
-fn personal_archive_reply<'py>(
+pub(super) fn personal_archive_reply<'py>(
     session: &Obj<'py>,
     reply: &Obj<'py>,
     name: &Obj<'py>,
@@ -257,7 +257,7 @@ pub(super) fn personal_link_issue<'py>(
 }
 
 #[pyfunction]
-fn personal_link_source<'py>(
+pub(super) fn personal_link_source<'py>(
     row: &Obj<'py>,
     lookup: &Obj<'py>,
     http: &Obj<'py>,

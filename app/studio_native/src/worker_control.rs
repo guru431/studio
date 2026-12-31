@@ -133,6 +133,20 @@ pub(super) fn media_idle_uploads(
     timeout: f64,
     cancel: &Value<'_>,
 ) -> PyResult<()> {
+    expire_staged(folders, staged, status, |folder, file| {
+        if age.call1((file,))?.gt(timeout)? {
+            cancel.call1((folder, file))?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn expire_staged(
+    folders: &Value<'_>,
+    staged: &Value<'_>,
+    status: &Value<'_>,
+    check: impl Fn(&Value<'_>, &Value<'_>) -> PyResult<()>,
+) -> PyResult<()> {
     for folder in folders.try_iter()? {
         let folder = folder?;
         if staged.contains(&folder)?
@@ -144,13 +158,7 @@ pub(super) fn media_idle_uploads(
             continue;
         }
         let file = folder.call_method1("joinpath", ("status.json",))?;
-        let check = || -> PyResult<()> {
-            if age.call1((&file,))?.gt(timeout)? {
-                cancel.call1((&folder, &file))?;
-            }
-            Ok(())
-        };
-        if let Err(error) = check() {
+        if let Err(error) = check(&folder, &file) {
             if !error.is_instance_of::<PyFileNotFoundError>(folder.py()) {
                 return Err(error);
             }

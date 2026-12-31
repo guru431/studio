@@ -1,6 +1,6 @@
 //! Получение результата MCP от исходного поставщика или из доступной локальной копии.
 use crate::async_task::{Io, Task, Value};
-use crate::bounded_body::BoundedBody;
+use crate::bounded_body::{BoundedBody, read_limited};
 use crate::mcp_file_bridge::mcp_locate_result;
 use crate::mcp_job_policy::mcp_result_location;
 use crate::mcp_pipeline::mcp_inline_audio;
@@ -184,6 +184,97 @@ fn refused(py: Python<'_>, text: &str) -> PyResult<PyErr> {
 fn network_error(py: Python<'_>, e: &PyErr) -> PyResult<bool> {
     Ok(e.is_instance_of::<PyValueError>(py)
         || e.matches(py, &py.import("httpx")?.getattr("HTTPError")?)?)
+}
+
+#[pyfunction]
+fn read_bounded(response: Value, limit: usize, subtitle: bool) -> Task {
+    Task::new(move |io| async move {
+        let code = Python::attach(|py| response.getattr(py, "status_code"))?;
+        if subtitle && !Python::attach(|py| code.bind(py).eq(200))? {
+            return Ok(Python::attach(|py| py.None()));
+        }
+        let data = io
+            .wait(|py| {
+                let bytes = response.bind(py).call_method0("aiter_bytes")?;
+                py.import("studio_native")?
+                    .call_method1("execute", (read_limited(&bytes, limit)?,))
+            })
+            .await?;
+        if subtitle {
+            Ok(data)
+        } else {
+            Python::attach(|py| (code, data).into_py_any(py))
+        }
+    })
+}
+
+#[pyfunction]
+fn mcp_read_contract(
+    session: Value,
+    route: Value,
+    headers: Value,
+    timeout: Value,
+    limit: usize,
+    request: Option<(Value, Value)>,
+) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("mcp_sections")?;
+            let conn = app.call_method(
+                "SimpleNamespace",
+                (),
+                Some(&obj!(py,"id"=>session.getattr(py,"sid")?)),
+            )?;
+            let url = app.call_method1("endpoint", (session, route))?;
+            let options = obj!(py,"keyless"=>true,"headers"=>headers,"timeout"=>timeout);
+            let (method, subtitle) = if let Some((method, content)) = request {
+                options.set_item("content", content)?;
+                (method, false)
+            } else {
+                ("GET".into_py_any(py)?, true)
+            };
+            let context = py.import("upstream")?.call_method(
+                "stream",
+                (conn, method, url),
+                Some(&options),
+            )?;
+            py.import("studio_native")?.call_method1(
+                "within",
+                (
+                    context,
+                    wrap_pyfunction!(read_bounded, py)?,
+                    limit,
+                    subtitle,
+                ),
+            )
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn mcp_server_features(session: Value) -> Task {
+    Task::new(move |io| async move {
+        let reply = io
+            .wait(|py| {
+                let app = py.import("mcp_sources")?;
+                app.call_method1("catalog", (session, app.getattr("LIST_SEC")?))
+            })
+            .await;
+        Python::attach(|py| {
+            let features = reply.and_then(|catalog| {
+                py.import("mcp_contracts")?
+                    .call_method1("features", (catalog,))
+                    .map(Bound::unbind)
+            });
+            match features {
+                Err(e) if e.is_instance_of::<PyTimeoutError>(py) => {
+                    Err(refused(py, "MCP не ответил вовремя")?)
+                }
+                other => other,
+            }
+        })
+    })
 }
 
 #[pyfunction]
@@ -375,7 +466,95 @@ fn mcp_read_segments(session: Value, result: Value, max: usize) -> Task {
     })
 }
 
+#[pyfunction]
+fn mcp_result_turns(session: Value, result: Value, text: String) -> Task {
+    Task::new(move |io| async move {
+        let (data, turns) = Python::attach(|py| -> PyResult<_> {
+            let data = result
+                .bind(py)
+                .call_method1("get", ("structuredContent",))?;
+            let turns = crate::mcp_section_media::mcp_transcript_turns(&data, &text)?;
+            Ok((data.unbind(), turns.map(|t| t.into_any().unbind())))
+        })?;
+        if let Some(turns) = turns {
+            return Ok(turns);
+        }
+        let raw = io
+            .wait(|py| {
+                py.import("mcp_sections")?
+                    .call_method1("_srt_file", (session, data))
+            })
+            .await?;
+        Python::attach(|py| {
+            Ok(
+                crate::mcp_section_media::mcp_srt_turns(py, raw.bind(py).extract()?)?
+                    .into_any()
+                    .unbind(),
+            )
+        })
+    })
+}
+
+#[pyfunction]
+fn mcp_display_result(session: Value, section: String, result: Value) -> Task {
+    Task::new(move |io| async move {
+        let shown = Python::attach(|py| {
+            py.import("mcp_sections")?
+                .call_method1("present", (&session, &section, &result))
+                .map(Bound::unbind)
+        })?;
+        if section == "transcribe" {
+            let turns = io
+                .wait(|py| {
+                    let text = shown.bind(py).get_item("text")?;
+                    py.import("mcp_sections")?
+                        .call_method1("turns", (session, result, text))
+                })
+                .await?;
+            Python::attach(|py| {
+                if turns.is_truthy(py)? {
+                    shown.bind(py).set_item("turns", turns)?;
+                }
+                Ok::<_, PyErr>(())
+            })?;
+        }
+        Ok(shown)
+    })
+}
+
+#[pyfunction]
+fn mcp_download_ticket(section: String, token: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("mcp_sections")?;
+            if section != "jobs" {
+                app.call_method1("section_tools", (&section,))?;
+            }
+            let packet = app.call_method1("redeem", (&request, section, token, "file"))?;
+            let session = packet.get_item(0)?;
+            let file = packet.get_item(1)?;
+            // Билеты до 0.41.0 не содержали имени.
+            let name = if file.len()? > 2 {
+                file.get_item(2)?.extract::<String>().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            app.call_method(
+                "relay",
+                (session, file.get_item(0)?, file.get_item(1)?, request),
+                Some(&obj!(py,"name"=>name)),
+            )
+        })
+        .await
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_read_contract, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_server_features, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_result_turns, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_display_result, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_download_ticket, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_result_response, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_deliver_result, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_contract_call, m)?)?;

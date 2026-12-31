@@ -107,7 +107,7 @@ fn archive_chat<'py>(
 }
 
 #[pyfunction]
-fn archive_project<'py>(
+pub(super) fn archive_project<'py>(
     db: &Obj<'py>,
     user_id: i64,
     project: &Obj<'py>,
@@ -153,7 +153,7 @@ fn ids<'py>(rows: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn archive_knowledge<'py>(
+pub(super) fn archive_knowledge<'py>(
     db: &Obj<'py>,
     user_id: i64,
     rows: &Obj<'py>,
@@ -177,7 +177,7 @@ fn archive_knowledge<'py>(
 }
 
 #[pyfunction]
-fn archive_related<'py>(
+pub(super) fn archive_related<'py>(
     db: &Obj<'py>,
     kind: &str,
     uid: &Obj<'py>,

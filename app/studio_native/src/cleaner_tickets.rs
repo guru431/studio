@@ -54,7 +54,7 @@ fn cleaner_ticket_forget(tickets: &Dict<'_>, uid: &Value<'_>, item: &Value<'_>) 
 }
 
 #[pyfunction]
-fn cleaner_ticket_expire(tickets: &Dict<'_>, now: &Value<'_>) -> PyResult<()> {
+pub(super) fn cleaner_ticket_expire(tickets: &Dict<'_>, now: &Value<'_>) -> PyResult<()> {
     let mut remove = Vec::new();
     for (key, preview) in tickets {
         if preview.getattr("expires")?.le(now.call0()?)? {
@@ -68,7 +68,7 @@ fn cleaner_ticket_expire(tickets: &Dict<'_>, now: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn cleaner_ticket_take<'py>(
+pub(super) fn cleaner_ticket_take<'py>(
     tickets: &Dict<'py>,
     ticket: &Value<'py>,
     conn: &Value<'py>,

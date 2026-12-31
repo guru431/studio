@@ -22,7 +22,7 @@ fn helper(mode: &Obj<'_>) -> PyResult<Option<&'static str>> {
 }
 
 #[pyfunction]
-fn worker_process_args<'py>(
+pub(super) fn worker_process_args<'py>(
     executable: &Obj<'py>,
     sandbox: &Obj<'py>,
     path: &Obj<'py>,

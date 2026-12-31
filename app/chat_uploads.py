@@ -65,9 +65,4 @@ def start_sweeper() -> asyncio.Task:
 
 
 def _free_attachments(user_id: int, ids: list[str], *, protected=False, through_cleaner=False) -> list:
-    rows = core.dialog_open_uploads(state.DB, user_id, ids, protected, through_cleaner, protected_policy.require_media)
-    if rows == "gone":
-        raise _gone("вложения нет или оно уже отправлено")
-    if rows == "cleaner":
-        raise mcp_client.refused("Вложения, защищённые Cleaner, требуют подключения через Cleaner", "cleaner_forced")
-    return rows
+    return core.chat_open_uploads(user_id, ids, protected, through_cleaner)

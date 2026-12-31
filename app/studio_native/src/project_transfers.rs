@@ -75,7 +75,7 @@ fn chat_row<'py>(
 }
 
 #[pyfunction]
-fn project_locate_media<'py>(
+pub(super) fn project_locate_media<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -106,7 +106,7 @@ fn project_locate_media<'py>(
 }
 
 #[pyfunction]
-fn project_resolve_asset<'py>(
+pub(super) fn project_resolve_asset<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     item: &Obj<'py>,

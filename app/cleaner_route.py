@@ -178,10 +178,7 @@ DIALOG_SPEECH = ("диалог идёт через Cleaner, а модель ре
 
 def chat_connection(user_id: int, chat_id: str) -> "int | None":
     """Подключение сохранённого диалога берётся с сервера и только для его владельца."""
-    row = core.cleaner_chat_connection(state.DB, chat_id, user_id)
-    if row is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
-    return row["connection_id"]
+    return core.cleaner_dialog_connection(user_id, chat_id)
 
 
 def dialog_routed(user_id: int, connection_id: "int | None") -> bool:
@@ -198,9 +195,7 @@ def attachment_routed(attachment_id: str) -> bool:
 def refuse_dialog_speech(user_id: int, dialog_conn_id: "int | None", conn: "connections.Connection", *,
                          routed: bool = False, chat_id: "str | None" = None) -> None:
     """Запретить внешнюю речь сохранённого диалога или черновика с Cleaner, либо ответа, полученного через Cleaner."""
-    checks = chat_connection, is_external, dialog_routed
-    if core.cleaner_speech_blocked(user_id, dialog_conn_id, conn, routed, chat_id, checks):
-        raise HTTPException(409, {"code": "cleaner_dialog", "message": DIALOG_SPEECH})
+    core.cleaner_require_speech(user_id, dialog_conn_id, conn, routed, chat_id)
 
 
 OCR_PRIVATE = "для распознавания файла с Cleaner выберите внутреннюю модель «Сканов»"
@@ -259,14 +254,7 @@ def _config() -> dict:
 
 
 def _headers(config: dict, conn: "connections.Connection", remote: "str | None", hold: Iterable[str]) -> dict[str, str]:
-    import connections
-
-    fields = KEY_HEADER, UPSTREAM_HEADER, CHAT_HEADER, HOLD_HEADER
-    token, address = connections.token(conn), str(httpx.URL(conn.base_url))
-    try:
-        return core.cleaner_headers(fields, config["key"], token, address, remote, hold, HOLD_MAX)
-    except ValueError:
-        raise HTTPException(409, {"code": "hold_tools", "message": HOLD_WORDS}) from None
+    return core.cleaner_gateway_headers(config, conn, remote, hold)
 
 
 def headers(conn: "connections.Connection", remote: str, hold: Iterable[str] = ()) -> dict[str, str]:

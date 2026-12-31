@@ -1,8 +1,6 @@
 """Run the pinned video tools in the Studio media container, which has no external network interface."""
 import asyncio
-import hmac
 import secrets
-import contextlib
 import os
 import shutil
 import signal
@@ -18,7 +16,6 @@ import audio
 import audio_worker
 import office_preview
 import ytdlp_versions
-from media_broker import exchange
 from media_sandbox import restrict, supported
 from studio_native import core, execute
 
@@ -92,25 +89,7 @@ async def proxy_socket(path):
     service_key = secrets.token_urlsafe(32)
 
     async def accept(reader, writer):
-        task = asyncio.current_task()
-        clients.add(task)
-        other = None
-        try:
-            header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 15)
-            packet = core.broker_outbound(header, path.name, service_key, hmac.compare_digest)
-            if packet is None:
-                return
-            remote, other = await asyncio.open_unix_connection(path.parent / "egress.sock")
-            other.write(packet)
-            await other.drain()
-            await exchange(reader, writer, remote, other)
-        except (OSError, EOFError, TimeoutError, asyncio.LimitOverrunError):
-            pass
-        finally:
-            clients.discard(task)
-            if other is not None:
-                other.close()
-            writer.close()
+        await execute(core.worker_forward_client(clients, path, service_key, reader, writer))
 
     server = await asyncio.start_server(accept, "127.0.0.1", 0)
     server.tunnels = clients
@@ -153,50 +132,12 @@ class Job:
         core.worker_process_line(self, line, stream, index, total, shutil.disk_usage, time.monotonic)
 
     async def drain(self, reader, stream, index, total):
-        output = core.WorkerPipe()
-        while True:
-            block = await reader.read(4096)
-            output.consume(block, self, stream, (index, total), shutil.disk_usage, time.monotonic)
-            if not block:
-                return
+        await execute(core.worker_drain_pipe(sys.modules[__name__], self, reader, stream, (index, total)))
 
     async def run(self, command, env, stream, index, count):
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
-        launch = core.worker_process_args(sys.executable, sandbox, self.path, command)
-        process = await asyncio.create_subprocess_exec(
-            *launch, cwd=self.path / "run", env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-        reader = asyncio.create_task(self.drain(process.stdout, stream, index, count))
-        reason = ""
-        schedule = core.WorkerSchedule(self.start, MAX_RUNTIME)
-        try:
-            while process.returncode is None:
-                await asyncio.sleep(0.3)
-                reason, inspect = core.worker_step(self, reader, index, count, time.monotonic, schedule)
-                if inspect:
-                    # Вывод утилиты обновляет Tracker на цикле событий. Пулу нужен только снимок условий проверки.
-                    budget = self.path, self.data, self.tracker.track, self.available
-                    reason, free = await asyncio.to_thread(core.worker_inspect_disk, budget, spool,
-                                                           MAX_RESULTS, archive_limits, shutil.disk_usage)
-                    if free is not None:
-                        self.status["disk_free"] = free
-                if reason:
-                    break
-        finally:
-            if process.returncode is None or reason or (self.path / "cancel").exists():
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
-                # The shell can exit first while its downloader still holds an open tunnel.
-                await asyncio.sleep(0.25)
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
-            try:
-                await asyncio.wait_for(reader, 3)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-        return process.returncode, "cancelled" if (self.path / "cancel").exists() else reason
+        return await execute(core.worker_run_process(sys.modules[__name__], self, command, env, stream,
+                                                     (index, count), sandbox))
 
     async def process(self):
         try:
@@ -206,61 +147,8 @@ class Job:
             core.worker_failed_job(self, error, spool, time.time())
 
     async def _process(self, data):
-        self.save()
-        path = self.path
-        broker = None
-        reason = ""
-        failed = False
-        archives = {}
-        binary = sequence = None
-        try:
-            kind, needs_service, needs_broker, home = core.worker_open_job(self.data, data)
-            proxy = ""
-            if needs_broker:
-                broker = await proxy_socket(path)
-                proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
-            env = core.worker_path_env(self, BASE_ENV, home, proxy, spool.storage)
-            if kind in {"edit", "download"}:
-                entries = await asyncio.to_thread(library.read, path.parent, data["owner"])
-                core.worker_quota(self, entries, library)
-            await asyncio.to_thread(prepare_sources, path, data)
-            if kind == "download":
-                binary = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp")
-                commands, extra = download_plan(path, data["download"], proxy, available=self.available, ytdlp_bin=binary)
-                archives = await asyncio.to_thread(download_archives, path, data, entries)
-            elif kind.endswith("edit"):
-                opts = data["edit"]
-                services = await job_services(path, proxy, broker.service_key) if needs_service else {}
-                commands, extra = core.worker_edit_commands(
-                    self, opts, services, edit_plan, lambda: min(spool.files(self.data / "inputs")).name)
-            else:
-                commands, extra = core.worker_doctor(TOOLS, YTDLP)
-            with core.worker_process_log(path) as stream:
-                sequence = core.WorkerCommands(data, kind, commands, env, extra, archives, binary)
-                while current := sequence.current(self):
-                    command, command_env, index, count = current
-                    code, reason = await self.run(command, command_env, stream, index, count)
-                    if sequence.completed(self, code, reason):
-                        updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
-                        sequence.refreshed(self, updated, code, reason)
-                failed, reason = sequence.failed, sequence.reason
-        except (library.Full, KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
-            if sequence is not None:
-                failed = sequence.failed
-            failed, reason = core.worker_problem(exc, failed, library.Full, spool.SPACE_ERRORS)
-        finally:
-            if broker is not None:
-                broker.close()
-                for task in getattr(broker, "tunnels", ()):
-                    task.cancel()
-                await broker.wait_closed()
-            self.save()
-            cleanup(path, self.data)
-        reason, keep_parts = core.worker_disposition(reason, self.status, (path / "cancel").exists(), failed,
-                                                     data["kind"] == "download")
-        files, reason = await asyncio.to_thread(core.worker_collect, self, data, (failed, reason, keep_parts),
-                                               archives, library, (output_paths, partial_files, spool.OUTPUT_MAX))
-        core.worker_finish_job(self, files, failed, reason, spool, shutil.rmtree, time.time)
+        await execute(core.worker_run_job(
+            sys.modules[__name__], self, data, lambda: min(spool.files(self.data / "inputs")).name))
 
 
 def cleanup(path, data, *, restart=False):
@@ -268,16 +156,7 @@ def cleanup(path, data, *, restart=False):
 
 
 def reap(root, *, startup=False):
-    now = time.time()
-    core.worker_expire_audio(root / audio_worker.DIRECTORY, now, audio.TIMEOUT_SEC + 60, shutil.rmtree)
-
-    def publish(path, job, status, snapshots):
-        return core.worker_restore_library(path, job, status, snapshots, spool.read, library)
-
-    def cancel(path):
-        core.worker_cancel_staged(path, spool.work, shutil.rmtree)
-
-    core.worker_recover(spool.jobs(root), startup, now, spool, publish, cleanup, cancel)
+    core.worker_maintain_jobs(sys.modules[__name__], root, startup)
 
 
 async def main():
@@ -285,24 +164,7 @@ async def main():
     queue = core.WorkerSupervisor(root, environment(root), spool, time, reap)
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-    try:
-        office = await office_preview.start(root)
-    except OSError as error:
-        print("Office preview unavailable:", type(error).__name__, flush=True)
-        office = None
-    sound = await audio_worker.start(root)
-    try:
-        await execute(core.media_worker_loop(sys.modules[__name__], queue, stop))
-    finally:
-        if office is not None:
-            office.close()
-            await office.wait_closed()
-        if sound is not None:
-            sound.close()
-            await sound.wait_closed()
-        if task := queue.task:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+    await execute(core.worker_run_services(sys.modules[__name__], root, queue, stop))
 
 
 if __name__ == "__main__":

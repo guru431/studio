@@ -174,7 +174,7 @@ enum Next {
 }
 
 #[pyfunction]
-fn login_submit(
+pub(super) fn login_submit(
     request: &Obj<'_>,
     ip: &Obj<'_>,
     foreign: bool,

@@ -40,7 +40,6 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 
 import auth
-import audio
 import chains
 import card
 import clock
@@ -191,19 +190,11 @@ async def _drop(row) -> "str | None":
     conn = _connection(row)
     if conn is None or not row["gateway_id"]:
         return None
-    try:
-        r = await _gateway_delete(conn, row["gateway_id"])
-    except (upstream.UpstreamRefused, httpx.HTTPError) as error:
-        r = error
-    return core.video_drop_result(conn, r, None)
+    return await execute(core.video_remove_gateway(conn, row["gateway_id"], None))
 
 
 async def _drop_quietly(conn: Connection, gateway_id: str, video_id: str) -> None:
-    try:
-        r = await _gateway_delete(conn, gateway_id)
-    except Exception as error:                   # noqa: BLE001 — шлюз сам забудет ролик по сроку
-        r = error
-    core.video_drop_result(conn, r, video_id)
+    await execute(core.video_remove_gateway(conn, gateway_id, video_id))
 
 
 async def cancel_user(user_id: int) -> None:
@@ -225,11 +216,7 @@ def _video_connection(user_id: int, connection_id: "int | None" = None, model: "
 
 async def _listing(conn: Connection) -> "list | None":
     """Список заданий шлюза (только для своего seed, п. 1 шапки); None — шлюз его не дал."""
-    try:
-        r = await upstream.request(conn, "GET", connections.slot_url(conn, "/videos"), timeout=ADOPT_TIMEOUT_SEC)
-    except (httpx.HTTPError, upstream.UpstreamRefused):
-        return None
-    return core.video_gateway_list(r, upstream.json_body)
+    return await execute(core.video_list_gateway(conn))
 
 
 async def _adopt(conn: Connection, form: dict, since: float) -> "dict | None":
@@ -294,14 +281,7 @@ async def repeat_video(video_id: str, request: Request):
     дорисовка, подключение ролика (удалённое — связь раздела с моделью ролика) и новый seed студии у каждого. Промпт — тот, что был в запросе: свой
     (`given`) повторяется, придуманный шлюзом — снова на усмотрение шлюза. Задания уходят шлюзу по одному
     (очередь — у шлюза); отказ после первого — уже принятые остаются, в ответе `message` словами."""
-    uid = request.state.user.id
-    remote = _mcp_video(uid, video_id)
-    limit = core.video_repeat_limit(remote, mcp_sections.UPLOAD_MAX)
-    try:
-        body = RepeatIn.model_validate_json(await forms.read_body(request, limit) or b"{}")
-    except ValidationError:
-        raise HTTPException(422, {"code": "input", "message": f"вариантов — от 1 до {REPEAT_MAX}"}) from None
-    return await execute(core.video_repeat_series(uid, video_id, remote, body))
+    return await execute(core.video_repeat_upload(request.state.user.id, video_id, request))
 
 
 @router.get("")
@@ -372,28 +352,12 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
 async def _download(row, conn, name):
     url = _url(conn, row["gateway_id"], "/content")
     async with clock.TIMEOUT(FETCH_SEC), upstream.stream(conn, "GET", url, timeout=VIDEO_TIMEOUT_SEC) as r:
-        if r.status_code != 200:
-            await r.aread()
-            if action := core.video_poll_action(state.DB, row, conn, r, True):
-                await action
-            return None
-        with core.VideoTransfer(row["id"], r.headers, TRANSFERS, VIDEO_CONTENT_MAX) as transfer:
-            return await media.save_stream(row["user_id"], _limited(r.aiter_bytes(), transfer), "video/mp4", name,
-                                           max_bytes=VIDEO_CONTENT_MAX)
+        return await execute(core.video_receive_download(row, conn, name, r))
 
 
 async def _advance(row, conn, current):
     """Checkpoint a playable prefix before scheduling the next five seconds on the same connection."""
-    uid = row["user_id"]
-    joined, image = audio.temp(".mp4"), audio.temp(".png")
-    owned = {current}
-    try:
-        await execute(core.video_continue(row, conn, current, joined, image, owned))
-    finally:
-        await audio.remove_temp(joined, image)
-        for mid in owned:
-            if not media.referenced(uid, mid):
-                await _forget(uid, mid)
+    await execute(core.video_advance_sequence(row, conn, current))
 
 
 def recover() -> None:
@@ -411,8 +375,7 @@ async def _resume(row, conn: Connection) -> None:
     """Строка SENDING, чей запрос оборвался (остановка службы посреди отправки): задание, принятое шлюзом,
     ищется по seed студии (`_pick`, как у потерянного ответа) и берётся строкой — дальше его ведёт обычный
     опрос; не найдено — `failed` словами. Шлюз списка не дал — следующий проход, до RESUME_GIVEUP_SEC."""
-    if action := core.video_resume_action(state.DB, row, conn, await _listing(conn)):
-        await action
+    await execute(core.video_resume_gateway(row, conn))
 
 
 async def _poll_rows(rows) -> None:

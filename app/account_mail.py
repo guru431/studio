@@ -1,5 +1,4 @@
 """Почта учётной записи: получатели, письма и тексты SMTP-ошибок в журнал не попадают."""
-import asyncio
 import ipaddress
 import logging
 import os
@@ -92,22 +91,20 @@ def save_settings(config: dict, previous: dict):
     return public_settings()
 
 
+def _routed(transport, connect_ip):
+    # Меняется только адрес TCP: SMTP._host остаётся исходным именем для проверки TLS и SNI.
+    class RoutedSMTP(transport):
+        def _get_socket(self, host, port, timeout):
+            return super()._get_socket(connect_ip, port, timeout)
+
+    return RoutedSMTP
+
+
 @contextmanager
 def _connection(config):
-    host, port, mode, transport, connect_ip = core.smtp_transport(config, SMTPMode, smtplib, ipaddress.ip_address)
-    if connect_ip:
-        # Меняется только адрес TCP: SMTP._host остаётся исходным именем для проверки TLS и SNI.
-        class RoutedSMTP(transport):
-            def _get_socket(self, host, port, timeout):
-                return super()._get_socket(connect_ip, port, timeout)
-
-        transport = RoutedSMTP
-    options = {"context": ssl.create_default_context()} if mode == SMTPMode.SSL else {}
-    with transport(host, port, timeout=10, **options) as smtp:
-        if mode == SMTPMode.STARTTLS:
-            smtp.starttls(context=ssl.create_default_context())
-        if config.get("username"):
-            smtp.login(config["username"], config.get("password", ""))
+    plan = core.smtp_transport(config, SMTPMode, smtplib, ipaddress.ip_address)
+    with core.smtp_open(plan, _routed, ssl.create_default_context) as smtp:
+        core.smtp_login(smtp, config, ssl.create_default_context)
         yield smtp
 
 
@@ -137,25 +134,13 @@ async def send(recipient: str, subject: str, body: str) -> None:
 
 async def send_admin(recipient: str, subject: str, body: str) -> None:
     """Письмо по действию администратора: ненастроенная почта — отказ со ссылкой на «Настройки → SMTP»."""
-    try:
-        await send(recipient, subject, body)
-    except HTTPException as err:
-        if err.detail["code"] == "smtp_unset":
-            raise unset() from None
-        raise
+    await execute(core.mail_send_admin(recipient, subject, body))
+
+
+def _probe(config):
+    with _connection(config):
+        pass
 
 
 async def check():
-    config = settings()
-    if not configured(config):
-        raise unset()
-
-    def connect():
-        with _connection(config):
-            pass
-
-    try:
-        await asyncio.to_thread(connect)
-    except (OSError, ValueError):
-        raise HTTPException(503, {"code": "smtp", "message": "Не удалось подключиться к SMTP. Проверьте настройки."}) from None
-    return {"ok": True}
+    return await execute(core.smtp_check())

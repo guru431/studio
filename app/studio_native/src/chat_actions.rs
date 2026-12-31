@@ -3,6 +3,7 @@ use crate::async_task::{Task, Value};
 use crate::dialog_stream_flow::{dialog_part_begin, dialog_part_decision, dialog_part_request};
 use crate::sqlite::Obj;
 use crate::tool_execution::{turn_part_error, turn_part_finish, turn_part_result};
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString};
@@ -178,6 +179,21 @@ impl PartRounds {
         )
         .map(Some)
     }
+}
+
+#[pyfunction]
+pub(super) fn chat_part_rounds(task: Value) -> Task {
+    Task::new(move |io| async move {
+        let (mut rounds, mut result) = Python::attach(|py| (PartRounds::new(py), py.None()));
+        while let Some(operation) = Python::attach(|py| {
+            rounds
+                .advance(task.bind(py), result.bind(py))
+                .map(|next| next.map(Bound::unbind))
+        })? {
+            result = io.wait(|py| Ok(operation.into_bound(py))).await?;
+        }
+        Python::attach(|py| (rounds.error, rounds.text).into_py_any(py))
+    })
 }
 
 #[pyfunction]

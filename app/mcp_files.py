@@ -204,17 +204,7 @@ def _copy_server(task, step):
 
 async def keep_results(task, step):
     """Keep MCP outputs in the project while they are still available at their source."""
-    plan = core.McpResultCopies.plan(task, step, _copy_server, HTTPException, RESULT_COPY_FAILED, clock.NOW, RESULT_COPY_SEC)
-    if plan is None:
-        return
-    server, timeout, copies = plan
-    try:
-        async with asyncio.timeout(timeout):
-            await execute(core.mcp_keep_files(task, server, step, copies))
-    except TimeoutError:
-        step["artifact_store_warning"] = RESULT_COPY_FAILED
-    if "artifact_store_warning" in step:
-        log.info("чат %s: часть результатов MCP %d осталась на сервере", task.chat_id[:8], step["sid"])
+    await execute(core.mcp_keep_results(task, step))
 
 
 # ---- API -------------------------------------------------------------------------------------------------
@@ -228,12 +218,7 @@ class ConsentIn(BaseModel):
 async def set_consent(chat_id: str, body: ConsentIn, request: Request):
     """«Передать» / «Не передавать» файлы диалога серверу: согласие — на текущий stamp сервера. Чужой, закрытый
     группами или выключенный сервер — 404."""
-    uid = request.state.user.id
-    row = chat._chat_row(uid, chat_id)
-    checks = mcp_client, cleaner_route.dialog_routed, access.tool_allowed, mcp_sources.stamp, _consent
-    core.mcp_allow_files(state.DB, uid, row, body, (UPLOAD, REFUSED), checks)
-    log.info("чат %s: MCP %d — файлы диалога %s", chat_id[:8], body.server_id, "разрешены" if body.allow else "нет")
-    return {"mcp_file_consent": consent_state(uid, chat._chat_row(uid, chat_id))}
+    return core.mcp_save_consent(request.state.user.id, chat_id, body)
 
 
 async def media_limit(uid: int, row) -> "int | None":
@@ -249,34 +234,19 @@ async def media_limit(uid: int, row) -> "int | None":
 async def upload_media(chat_id: str, request: Request):
     """Звук или видео диалога для MCP: тело — сам файл (`Content-Type` — его тип, имя — `X-Studio-Name`). До приёма
     байтов — сервер с пометкой и согласием (иначе 409) и размер не больше его предела (иначе 413)."""
-    uid = request.state.user.id
-    row = chat._chat_row(uid, chat_id)
-    name, mime = core.mcp_media_fields(request.headers, NAME_MAX, forms.AUDIO_EXT, (unquote, documents.nfc),
-                                       (HTTPException, NOT_MEDIA))
-    item = await execute(core.mcp_accept_media(request, chat_id, uid, row, (name, mime), auth.recheck, uuid.uuid4))
-    log.info("чат %s: медиа диалога %s, %d байт", chat_id[:8], item["id"][:8], item["size"])
-    return item
+    return await execute(core.mcp_upload_chat_media(request.state.user.id, chat_id, request))
 
 
 @router.delete("/chats/{chat_id}/media/{item_id}", status_code=204)
 async def delete_media(chat_id: str, item_id: str, request: Request):
     """Медиа диалога — в корзину (`deleted`, trash.py); строка и файл — до `purge_media`."""
-    uid = request.state.user.id
-    chat._chat_row(uid, chat_id)
-    if not core.mcp_trash_media(state.DB, uid, chat_id, item_id, chat._busy, clock.NOW):
-        raise chat._gone("такого вложения нет")
-    log.info("чат %s: медиа диалога %s в корзине", chat_id[:8], item_id[:8])
+    core.mcp_recycle_chat_media(request.state.user.id, chat_id, item_id)
 
 
 async def purge_media(user_id: int, item_id: str) -> None:
     """Окончательно: строка медиа диалога (загрузки на MCP — каскадом) и файл, если на него никто не ссылается.
     Строки уже нет — ничего."""
-    item = core.mcp_remove_media(state.DB, user_id, item_id)
-    if item is None:
-        return
-    if not media.referenced(user_id, item["media_id"]):
-        await media.delete_async(user_id, item["media_id"])
-    log.info("чат %s: медиа диалога %s удалено", item["chat_id"][:8], item_id[:8])
+    await execute(core.mcp_purge_chat_media(user_id, item_id))
 
 
 @router.get("/chats/{chat_id}/messages/{message_id}/files/{step}/{n}")

@@ -107,37 +107,20 @@ router = APIRouter(prefix="/api")
 
 
 def _user_turn(chat_id: str, message_id: str):
-    row = core.dialog_user_message(state.DB, chat_id, message_id)
-    if row is None:
-        raise _gone("такого сообщения нет")
-    return row
+    return core.chat_user_turn(chat_id, message_id)
 
 
 def _edit_target(chat_id: str, body: TurnIn):
-    target = core.turn_edit_target(state.DB, chat_id, body, _user_turn)
-    if target == "invalid":
-        raise HTTPException(422, {"code": "invalid", "message": "нельзя одновременно изменить ход и повторить ответ"})
-    if target == "stale":
-        raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
-    return target
+    return core.chat_edit_target(chat_id, body)
 
 
 def _edit_files(edit: EditTurnIn, history: dict) -> list:
-    kept = core.edited_files(history.get(edit.id, []), set(edit.remove_attachment_ids))
-    if kept is None:
-        raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
-    return kept
+    return core.chat_edit_files(edit, history)
 
 
 @router.delete("/chats/{chat_id}/turns/{user_message_id}", status_code=204)
 async def delete_turn(chat_id: str, user_message_id: str, request: Request):
-    uid = request.state.user.id
-    _chat_row(uid, chat_id)
-    _busy(chat_id)
-    target = _user_turn(chat_id, user_message_id)
-    with state.transaction(nested=False):
-        core.dialog_remove_turn(state.DB, chat_id, target, clock.NOW)
-    return Response(status_code=204)
+    return core.chat_delete_turn(request, chat_id, user_message_id)
 
 
 def _cleaner_messages(uid, chat_id, body, atts, model, conn):
@@ -146,22 +129,12 @@ def _cleaner_messages(uid, chat_id, body, atts, model, conn):
 
 @router.post("/chats/{chat_id}/cleaner-preview")
 async def cleaner_preview(chat_id: str, body: TurnIn, request: Request):
-    uid = request.state.user.id
-    conn, model, messages, rules = core.chat_cleaner_input(state.DB, uid, chat_id, body)
-    preview, shown = await cleaner.prepare(conn, "chat", chat_id, model, messages, rules, local=body.cleaner_local)
-    operations.check(uid)
-    unprotected(_chat_row(uid, chat_id))
-    return {"ticket": cleaner.remember(preview), **shown}
+    return await execute(core.chat_cleaner_exchange(request, chat_id, body, True))
 
 
 @router.post("/chats/{chat_id}/cleaner-copy")
 async def cleaner_copy(chat_id: str, body: CleanerCopyIn, request: Request):
-    uid = request.state.user.id
-    conn, text = core.chat_cleaner_copy(state.DB, uid, chat_id, body.message_id)
-    result = await cleaner.redact(conn, "chat", chat_id, text)
-    operations.check(uid)
-    unprotected(_chat_row(uid, chat_id))
-    return {"text": result}
+    return await execute(core.chat_cleaner_exchange(request, chat_id, body, False))
 
 
 @router.post("/chats/{chat_id}/estimate")
@@ -179,17 +152,12 @@ router.post("/chats/{chat_id}/compact")(compact_chat)
 @router.get("/chats/{chat_id}/summary")
 async def get_chat_summary(chat_id: str, request: Request):
     """Текст хранимого пересказа (кнопка «Показать» отметки в ленте); пересказа нет — 404 `gone`."""
-    row = _chat_row(request.state.user.id, chat_id)
-    if row["summary"] is None:
-        raise _gone("пересказа нет")
-    return {"text": row["summary"]}
+    return core.chat_read_summary(request, chat_id)
 
 
 @router.get("/chats/{chat_id}/turns/{request_id}")
 async def turn_receipt(chat_id: str, request_id: str, request: Request):
-    _chat_row(request.state.user.id, chat_id)
-    receipt = _turn_receipt(chat_id, request_id)
-    return {"accepted": receipt is not None, **(receipt or {})}
+    return core.chat_check_receipt(request, chat_id, request_id)
 
 
 _validate_turn = core.chat_validate_turn
@@ -217,11 +185,7 @@ async def choose_variant(chat_id: str, message_id: str, request: Request):
     """Переключатель «‹ 1 / 2 ›»: выбранным становится этот вариант последнего ответа (остальные — `unchosen`); его
     берут следующий ход, поиск, «Поделиться», экспорт и выгрузка истории. Идёт ответ — 409 `busy`; не вариант
     последнего ответа (прежние ответы новый ход зафиксировал) — 409 `state`."""
-    _chat_row(request.state.user.id, chat_id)
-    _busy(chat_id)
-    if not core.dialog_choose_variant(state.DB, chat_id, message_id, _last_user(chat_id)):
-        raise HTTPException(409, {"code": "state", "message": "этот ответ уже не выбрать"})
-    return Response(status_code=204)
+    return core.chat_choose_variant(request, chat_id, message_id)
 
 
 @router.get("/chats/{chat_id}/messages/{message_id}/cleaner-sent")
@@ -230,41 +194,25 @@ async def cleaner_sent(chat_id: str, message_id: str, request: Request):
     у Cleaner по `messages.cleaner_request` (`cleaner_route.sent`). Чужой диалог, ответ без запроса Cleaner — 404;
     журнал Cleaner удалён — 410 `journal_gone`. Текст не хранится в Studio и не попадает в ссылки и экспорт. Ответ
     общего подключения учётке без прав администратора — без системной части: в ней профиль администратора."""
-    user = request.state.user
-    _chat_row(user.id, chat_id)
-    row = core.dialog_cleaner_request(state.DB, message_id, chat_id)
-    if row is None or not row["cleaner_request"]:
-        raise _gone("такого сообщения нет")
-    return await cleaner_route.sent(row["cleaner_request"], admin=bool(user.is_admin))
+    return await execute(core.chat_cleaner_sent(request, chat_id, message_id))
 
 
 @router.post("/chats/{chat_id}/messages/{message_id}/alive", status_code=204)
 async def answer_alive(chat_id: str, message_id: str, request: Request):
     """Признак жизни ответа, который читает браузер; ответ уже не идёт — 409, его вкладка перестаёт слать."""
-    _chat_row(request.state.user.id, chat_id)
-    if core.dialog_browser_heartbeat(state.DB, clock.NOW(), message_id, chat_id) != 1:
-        raise HTTPException(409, {"code": "state", "message": "этот ответ уже не идёт"})
-    return Response(status_code=204)
+    return core.chat_answer_alive(request, chat_id, message_id)
 
 
 @router.post("/chats/{chat_id}/nowait", status_code=204)
 async def stop_waiting(chat_id: str, request: Request):
     """«Не ждать»: ответ, который ждёт карту (503 шлюза), кончается ошибкой GAVE_UP; уже не ждёт — 409 `state`
     (проверка и отмена — без await между ними: начавший читать модель ответ не оборвать)."""
-    _chat_row(request.state.user.id, chat_id)
-    waiting = core.dialog_streams(STREAMS, chat_id, None, None, True)
-    if not waiting:
-        raise HTTPException(409, {"code": "state", "message": "ответ уже не ждёт карту"})
-    await _cancel(waiting)
-    return Response(status_code=204)
+    return await execute(core.chat_stop_turn(request, chat_id, None, True))
 
 
 @router.post("/chats/{chat_id}/stop", status_code=204)
 async def stop_turn(chat_id: str, request: Request, message_id: str | None = None):
-    _chat_row(request.state.user.id, chat_id, write=False)
-    _stop_unstarted({chat_id}, message_id)
-    await _cancel(core.dialog_streams(STREAMS, chat_id, None, message_id, False))
-    return Response(status_code=204)
+    return await execute(core.chat_stop_turn(request, chat_id, message_id, False))
 
 
 router.include_router(chat_dialogs.router)

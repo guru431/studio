@@ -355,7 +355,7 @@ pub(super) fn gallery_purge<'py>(
 }
 
 #[pyfunction]
-fn card_videos<'py>(
+pub(super) fn card_videos<'py>(
     db: &Obj<'py>,
     lookup: &Obj<'py>,
     error: &Obj<'py>,

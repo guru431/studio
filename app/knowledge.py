@@ -33,7 +33,6 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
@@ -46,9 +45,7 @@ import documents
 import operations
 import protected_policy
 from studio_native import core, execute
-import sections
 import state
-import upstream
 
 CHUNK_CHARS = 1500
 OVERLAP = 200
@@ -121,13 +118,7 @@ class SourceIn(BaseModel):
 
 def set_source(body: SourceIn) -> "dict | None":
     """Источник — общее подключение через сервер; смена подключения или модели эмбеддингов — векторы заново."""
-    value, rebuild = core.knowledge_configure(source(), body, _shared, HTTPException)
-    with sections.transaction():
-        count = core.knowledge_change_source(state.DB, SOURCE_KEY, value, rebuild, INDEX_QUERIES["rebuild"])
-    if rebuild:
-        log.info("знания: источник сменён, документов на векторы — %d", count)
-        kick()
-    return value
+    return core.knowledge_set_source(body)
 
 
 def _shared(conn_id: int):
@@ -168,13 +159,7 @@ def _pack(values) -> bytes:
 
 
 async def _post(conn, path: str, body: dict, timeout: float) -> dict:
-    try:
-        r = await upstream.request(conn, "POST", connections._api(conn) + path, json=body, timeout=timeout)
-    except upstream.UpstreamRefused as e:
-        raise SourceError(e.reason) from None
-    except httpx.HTTPError as e:
-        raise SourceError(type(e).__name__) from None
-    return core.knowledge_provider_reply(r, upstream.json_body, SourceError)
+    return await execute(core.knowledge_post(conn, path, body, timeout))
 
 
 async def embed(texts: list[str], timeout: float = TIMEOUT_SEC, *, internal=False) -> list[bytes]:
@@ -186,9 +171,7 @@ async def embed(texts: list[str], timeout: float = TIMEOUT_SEC, *, internal=Fals
 async def rerank(query: str, docs: list[str], *, internal=False) -> list[float]:
     """Оценки кусков по порядку `docs` (`POST <api>/rerank`, ждёт TURN_TIMEOUT_SEC); нет модели переранжирования —
     SourceError."""
-    conn, payload = core.knowledge_rerank_request(_source_conn(internal=internal), query, docs, SourceError)
-    reply = await _post(conn, "/rerank", payload, TURN_TIMEOUT_SEC)
-    return core.knowledge_rerank_reply(reply, len(docs), SourceError)
+    return await execute(core.knowledge_rerank_query(_source_conn(internal=internal), query, docs))
 
 
 # ---- индекс ---------------------------------------------------------------------
@@ -205,22 +188,15 @@ def index(doc_id: str, text: str, vectors: bool = True) -> bool:
 def kick() -> None:
     """Обработчик векторов, если он не идёт: документы `queued` по очереди. Строка документа пишется до `kick`, а
     обработчик кончается без await после пустой выборки — новый документ не потеряется."""
-    if WORKER and not WORKER[0].done():
-        return
-    WORKER[:] = [asyncio.create_task(_drain())]
+    core.knowledge_start_worker(WORKER, _drain)
 
 
 async def stop():
-    tasks, WORKER[:] = WORKER[:], []
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    await execute(core.knowledge_stop_worker(WORKER))
 
 
 async def stop_user(uid):
-    if ACTIVE_USER == uid:
-        await stop()
-        resume()
+    await execute(core.knowledge_stop_owner(uid))
 
 
 async def _drain() -> None:
@@ -238,8 +214,7 @@ async def _vectors(doc_id: str) -> None:
 
 def resume() -> None:
     """При старте службы: документы, чьи векторы прервал перезапуск, — дальше."""
-    if core.knowledge_has_queue(state.DB):
-        kick()
+    core.knowledge_resume_worker()
 
 
 def queue_missing_vectors() -> None:
@@ -419,20 +394,12 @@ def _name(text: str) -> str:
 
 
 def create_base(owner: "int | None", name: str) -> dict:
-    row = core.knowledge_create_base(state.DB, owner, name, PERSONAL_BASES_MAX, lambda: uuid.uuid4().hex,
-                                     _name, clock.NOW)
-    if row is None:
-        raise HTTPException(409, QUOTA)
-    log.info("знания: база %s создана (%s)", row["id"][:8], "общая" if owner is None else f"учётка {owner}")
-    return core.knowledge_catalog(state.DB, [row], False)[0]
+    return core.knowledge_new_base(owner, name, lambda: uuid.uuid4().hex)
 
 
 def _base(owner: "int | None", kb_id: str):
     """Живая база владельца (`None` — общая); иначе 404."""
-    row = core.knowledge_owned_base(state.DB, kb_id, owner)
-    if row is None:
-        raise HTTPException(404, GONE)
-    return row
+    return core.knowledge_require_base(owner, kb_id, None)
 
 
 async def add_document(owner: "int | None", kb_id: str, request: Request) -> dict:
@@ -441,11 +408,7 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
 
 
 def _doc(owner: "int | None", kb_id: str, doc_id: str):
-    _base(owner, kb_id)
-    row = core.knowledge_live_doc(state.DB, doc_id, kb_id)
-    if row is None:
-        raise HTTPException(404, DOC_GONE)
-    return row
+    return core.knowledge_require_base(owner, kb_id, doc_id)
 
 
 def retry_document(owner, kb_id, doc_id):
@@ -462,28 +425,16 @@ async def retry_personal(kb_id: str, doc_id: str, request: Request):
 
 def delete_shared(kb_id: str) -> None:
     """Общая база — из панели сразу и окончательно (куски — каскадом)."""
-    _base(None, kb_id)
-    core.knowledge_purge_base(state.DB, kb_id, None)
-    log.info("знания: общая база %s удалена", kb_id[:8])
+    core.knowledge_delete_shared(kb_id, None)
 
 
 def delete_shared_document(kb_id: str, doc_id: str) -> None:
-    _doc(None, kb_id, doc_id)
-    core.knowledge_purge_doc(state.DB, doc_id, None)
-    log.info("знания: документ %s общей базы удалён", doc_id[:8])
+    core.knowledge_delete_shared(kb_id, doc_id)
 
 
 def set_access(kb_id: str, groups: "list[int] | None") -> list[int]:
     """None — всем; список групп (не пустой) — их участникам; администратору — всегда."""
-    _base(None, kb_id)
-
-    try:
-        with sections.transaction():
-            clean = core.content_groups(state.DB, kb_id, groups)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "group", "message": str(exc)}) from None
-    log.info("знания: доступ к базе %s — %s", kb_id[:8], "все" if groups is None else f"групп {len(groups)}")
-    return clean
+    return core.knowledge_set_groups(kb_id, groups)
 
 
 async def purge_base(user_id: "int | None", kb_id: str) -> None:
@@ -511,10 +462,7 @@ async def post_base(body: BaseIn, request: Request):
 @router.delete("/knowledge/{kb_id}", status_code=204)
 async def delete_base(kb_id: str, request: Request):
     """Своя база — в корзину (с документами: они часть её строки)."""
-    uid = request.state.user.id
-    _base(uid, kb_id)
-    core.knowledge_recycle_base(state.DB, clock.NOW(), kb_id)
-    log.info("знания: база %s в корзине", kb_id[:8])
+    core.knowledge_trash(request.state.user.id, kb_id, None)
     return Response(status_code=204)
 
 
@@ -525,9 +473,7 @@ async def post_document(kb_id: str, request: Request):
 
 @router.delete("/knowledge/{kb_id}/documents/{doc_id}", status_code=204)
 async def delete_document(kb_id: str, doc_id: str, request: Request):
-    _doc(request.state.user.id, kb_id, doc_id)
-    core.knowledge_recycle_doc(state.DB, clock.NOW(), doc_id)
-    log.info("знания: документ %s в корзине", doc_id[:8])
+    core.knowledge_trash(request.state.user.id, kb_id, doc_id)
     return Response(status_code=204)
 
 

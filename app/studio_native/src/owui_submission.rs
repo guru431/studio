@@ -569,7 +569,121 @@ fn owui_publish_file(account: Handle, request: Handle, upload: Upload) -> Task {
     })
 }
 
+#[pyfunction]
+fn owui_upload(account: Handle, request: Handle, limit: usize, names: (Handle, Handle)) -> Task {
+    Task::new(move |io| async move {
+        let incoming = io
+            .wait(|py| {
+                py.import("owui")?.call_method0("require_delivery")?;
+                let receive = owui_receive_file(request.clone_ref(py), limit, names)?;
+                py.import("studio_native")?
+                    .call_method1("execute", (receive,))
+            })
+            .await?;
+        let published = io
+            .wait(|py| {
+                let publish = owui_publish_file(account, request, incoming.extract(py)?);
+                py.import("studio_native")?
+                    .call_method1("execute", (publish,))
+            })
+            .await?;
+        Python::attach(|py| {
+            if published.is_none(py) {
+                py.import("owui")?
+                    .call_method("Response", (), Some(&obj!(py,"status_code"=>204)))
+                    .map(Bound::unbind)
+            } else {
+                Ok(published)
+            }
+        })
+    })
+}
+
+#[pyfunction]
+fn locked_send(
+    _lock: Handle,
+    account: Handle,
+    body: Handle,
+    chat: Handle,
+    parent: Handle,
+    request: Handle,
+) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            py.import("auth")?.call_method1("recheck", (&request,))?;
+            py.import("owui")?
+                .call_method1("_send_turn", (account, body, chat, parent, request))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn owui_send_checked(
+    account: Handle,
+    body: Handle,
+    chat: Handle,
+    parent: Handle,
+    request: Handle,
+) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("owui")?;
+            if !body.bind(py).getattr("files")?.is_truthy()? {
+                return app.call_method1("_send_turn", (account, body, chat, parent, request));
+            }
+            let lock = app.call_method1("_file_lock", (account.getattr(py, "id")?,))?;
+            py.import("studio_native")?.call_method1(
+                "within",
+                (
+                    lock,
+                    wrap_pyfunction!(locked_send, py)?,
+                    account,
+                    body,
+                    chat,
+                    parent,
+                    request,
+                ),
+            )
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn owui_message(account: Handle, body: Handle, chat: Handle, request: Handle) -> Task {
+    Task::new(move |io| async move {
+        let result = io
+            .wait(|py| {
+                let app = py.import("owui")?;
+                let parent = if chat.is_none(py) {
+                    py.None()
+                } else {
+                    let missing = app.getattr("NO_CHAT")?;
+                    app.call_method1("_owui_id", (&chat, &missing))?;
+                    app.call_method1("_owui_id", (body.getattr(py, "parent_id")?, missing))?
+                        .unbind()
+                };
+                app.call_method1("_send", (account, body, &chat, parent, request))
+            })
+            .await?;
+        Python::attach(|py| {
+            let result = result.bind(py);
+            let message = result.get_item(1)?;
+            let out = if chat.is_none(py) {
+                obj!(py, "chat_id"=>result.get_item(0)?,"message_id"=>message)
+            } else {
+                obj!(py, "message_id"=>message,"queued"=>result.get_item(2)?)
+            };
+            Ok(out.into_any().unbind())
+        })
+    })
+}
+
 pub(crate) fn register_posts(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(owui_upload, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_send_checked, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_message, m)?)?;
     m.add_function(wrap_pyfunction!(owui_send_turn, m)?)?;
     m.add_function(wrap_pyfunction!(owui_resolve_turn, m)?)?;
     m.add_function(wrap_pyfunction!(owui_publish_file, m)?)

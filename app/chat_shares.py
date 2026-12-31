@@ -91,13 +91,7 @@ SECTIONS = {kind: section for kind, (section, _) in ITEMS.items()} | {OWUI: "owu
 
 async def public_guard(request: Request, call_next):
     """Bound anonymous JSON before FastAPI parses it, including chunked requests (`/share/*` and `/f/*`, my_files)."""
-    if request.method == "POST" and request.url.path.startswith(("/share/", "/f/")):
-        body = await execute(core.read_limited(request.stream(), PUBLIC_BODY_MAX))
-        if body is None:
-            return JSONResponse({"detail": {"code": "too_big", "message": "слишком большой запрос"}},
-                                status_code=413, headers=PUBLIC_HEADERS)
-        request._body = body
-    return await call_next(request)
+    return await execute(core.chat_public_guard(request, call_next))
 
 
 class RefreshIn(BaseModel):
@@ -155,21 +149,14 @@ def _expire() -> None:
 def seal() -> int:
     """При старте: снимки открытым текстом — шифром, на их место — заглушка. secure_delete на время записи: SQLite
     обнулит освобождённые страницы с прежним текстом, а не оставит их в файле базы и её копиях."""
-    _expire()
-    count = core.share_seal_existing(state.DB, security.encrypt, PLACEHOLDER_RAW)
-    if count:
-        log.info("ссылки «Поделиться»: зашифровано снимков — %d", count)
-    return count
+    return core.chat_seal_snapshots()
 
 
 def disown() -> int:
     """При старте: ссылки на агентские чаты, созданные не владельцем компьютера (участник проекта прежним кодом
     или до отката), — прочь. Владелец их не видел и не мог отключить, а уникальный индекс `chat_shares_agent`
     не давал ему поделиться тем же чатом."""
-    gone = core.dialog_disown_links(state.DB)
-    if gone:
-        log.info("ссылки «Поделиться»: удалено ссылок участников на чужие компьютеры — %d", gone)
-    return gone
+    return core.chat_disown_snapshots()
 
 
 def _own_computer(request: Request, aid: int) -> None:
@@ -208,13 +195,7 @@ def _out(row, request: Request) -> dict:
 
 
 def _encode(snapshot: dict) -> str:
-    try:
-        raw = core.share_encoded(snapshot, MAX_SNAPSHOT, MAX_MESSAGES)
-    except (ValueError, UnicodeEncodeError):
-        raise _refuse(422, "invalid", "неверные данные переписки") from None
-    if raw is None:
-        raise _refuse(413, "share_size", "переписка слишком большая для ссылки")
-    return raw
+    return core.chat_encode_snapshot(snapshot)
 
 
 async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, files=(), *, refresh=False, **source):
@@ -230,24 +211,13 @@ def _journal(request: Request, kind: str, source: dict) -> None:
 
 @router.get("/api/chats/{chat_id}/share")
 async def chat_share(chat_id: str, request: Request):
-    chat._chat_row(request.state.user.id, chat_id)
-    return _out(_owned(request, chat_id=chat_id), request)
+    return core.chat_owned_share(request, chat_id, None, False)
 
 
 def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tuple[dict, list[str]]:
     """Снимок обычного чата; `reasoning=False` — без рассуждения модели (ссылка по умолчанию). Диалог, где сработал
     защищённый источник, — 409 `protected` (`chat.unprotected`): ни ссылки, ни экспорта, ни архива."""
-    row = chat.unprotected(chat._chat_row(user_id, chat_id))
-    atts = chat._attachments(chat_id)
-
-    def permitted(mid):
-        protected_policy.require_media(user_id, False, mid)
-        return core.dialog_snapshot_has_file(state.DB, mid, user_id) is not None
-
-    snapshot, files = core.dialog_snapshot(row["title"], chat._messages(chat_id), atts, reasoning,
-                                           chat._message_out, permitted)
-    _encode(snapshot)
-    return snapshot, files
+    return core.chat_regular_snapshot(user_id, chat_id, reasoning)
 
 
 @router.post("/api/chats/{chat_id}/share", status_code=201)
@@ -262,24 +232,16 @@ async def refresh_chat_share(chat_id: str, body: RefreshIn, request: Request):
 
 @router.delete("/api/chats/{chat_id}/share", status_code=204)
 async def revoke_chat_share(chat_id: str, request: Request):
-    chat._chat_row(request.state.user.id, chat_id)
-    if core.dialog_revoke_chat_link(state.DB, chat_id, request.state.user.id):
-        _journal(request, "share_revoke", {})
+    core.chat_owned_share(request, chat_id, None, True)
 
 
 def _agent_source(request, aid, pid, session_id):
-    claude_code.own_agent(request, aid)
-    claude_code.check_pid(pid)
-    claude_code.check_chat(session_id)
-    return {"agent_id": aid, "project": pid, "session_id": session_id,
-            "engine": claude_code.chat_engine(request, aid, session_id)}
+    return core.chat_share_agent_source(request, aid, pid, session_id)
 
 
 @router.get("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/share")
 async def agent_share(aid: int, pid: str, session_id: str, request: Request):
-    source = _agent_source(request, aid, pid, session_id)
-    await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=None, limit=1)
-    return _out(_owned(request, **source), request)
+    return await execute(core.chat_agent_link(request, aid, pid, session_id, False))
 
 
 #: картинок истории, которые ссылка «Поделиться» дочитывает у моста (по просьбе `history_image` на каждую)
@@ -321,12 +283,7 @@ async def refresh_agent_share(aid: int, pid: str, session_id: str, body: Refresh
 
 @router.delete("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/share", status_code=204)
 async def revoke_agent_share(aid: int, pid: str, session_id: str, request: Request):
-    source = _agent_source(request, aid, pid, session_id)
-    _own_computer(request, aid)
-    row = _owned(request, **source)
-    if row:
-        core.dialog_revoke_link(state.DB, row["id"])
-        _journal(request, "share_revoke", source)
+    await execute(core.chat_agent_link(request, aid, pid, session_id, True))
 
 
 def _media(uid: int, media_id) -> "dict | None":
@@ -339,10 +296,7 @@ def _not_ready(message: str) -> HTTPException:
 
 
 def _shareable_row(kind, uid, item_id):
-    row = _ROWS[kind](uid, item_id)
-    if issue := core.delivery_item(state.DB, kind, row, GALLERY_FEEDS, mcp_sections.require_media_share):
-        raise _refuse(409, "protected", issue)
-    return row
+    return core.chat_shareable(kind, uid, item_id)
 
 
 async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False) -> tuple[dict, list[str]]:
@@ -360,8 +314,7 @@ def _item_routes(kind: str) -> None:
     path = ITEMS[kind][1] + "/{item_id}/share"
 
     async def get_share(item_id: str, request: Request):
-        _shareable_row(kind, request.state.user.id, item_id)
-        return _out(_owned(request, item_kind=kind, item_id=item_id), request)
+        return core.chat_owned_share(request, item_id, kind, False)
 
     async def create_share(item_id: str, body: ShareIn, request: Request):
         return await execute(core.chat_publish_item(request, body, kind, item_id, False))
@@ -370,9 +323,7 @@ def _item_routes(kind: str) -> None:
         return await execute(core.chat_publish_item(request, body, kind, item_id, True))
 
     async def revoke_share(item_id: str, request: Request):
-        _ROWS[kind](request.state.user.id, item_id)
-        if core.dialog_revoke_item_link(state.DB, kind, item_id, request.state.user.id):
-            _journal(request, "share_revoke", {"item_kind": kind})
+        core.chat_owned_share(request, item_id, kind, True)
 
     router.add_api_route(path, get_share, methods=["GET"], name=f"{kind}_share")
     router.add_api_route(path, create_share, methods=["POST"], status_code=201, name=f"create_{kind}_share")
@@ -390,8 +341,7 @@ async def share_page():
 
 
 def _same_origin(request):
-    if auth.foreign_origin(request) or request.headers.get("sec-fetch-site") == "cross-site":
-        raise _refuse(403, "origin", "откройте ссылку в браузере")
+    core.chat_share_origin(request)
 
 
 #: ссылка обычного чата в корзине «недоступна», после «Вернуть» — снова открывается (строка и снимок — на месте);
@@ -403,10 +353,7 @@ _ALIVE, LIVE = core.share_live_filter(GALLERY_FEEDS, protected_policy.record_sql
 
 
 def _public_share(token_hash):
-    row = core.dialog_public_link(state.DB, LIVE, token_hash, clock.NOW())
-    if row is None:
-        raise _refuse()
-    return row
+    return core.chat_share_access(token_hash)
 
 
 def _open(row, pin: str) -> "dict | None":
@@ -417,15 +364,7 @@ def _open(row, pin: str) -> "dict | None":
 
 def _wrong_pin(request: Request, row, reserved: int) -> None:
     """Неверный PIN: в журнал владельца (повторы свернёт security_log), общий счёт ссылки; FAILS_MAX — отзыв."""
-    uid, ip = row["user_id"], auth.client_ip(request)
-    detail = _detail(row["agent_id"], row["item_kind"])
-    fails = core.delivery_pin_failure(state.DB, row, ip, detail, security_log.record, reserved, (FAILS_MAX, PIN_FAILS))
-    if fails is not None:
-        push.notify_later(uid, {"ru": f"Ссылка «Поделиться» отключена: {FAILS_MAX} неверных PIN",
-                                "en": f"Shared link disabled: {FAILS_MAX} incorrect PINs"}, "settings/security",
-                          "share-" + row["id"], title=push.STUDIO)
-        log.info("пользователь %d: ссылка отозвана после %d неверных PIN", uid, fails)
-        raise _refuse()
+    core.chat_share_pin_failed(request, row, reserved)
 
 
 @router.post("/share/unlock")
@@ -435,13 +374,7 @@ async def unlock(body: UnlockIn, request: Request):
 
 
 def _visitor(access):
-    digest = security.digest(access)
-    row = core.share_read_visitor(state.DB, LIVE, digest, clock.NOW)
-    if row == "expired":
-        raise _refuse(404, "share_view_expired", "время просмотра истекло — введите PIN снова")
-    if row is None:
-        raise _refuse()
-    return row
+    return core.chat_share_visitor(access)
 
 
 @router.post("/share/check", status_code=204)

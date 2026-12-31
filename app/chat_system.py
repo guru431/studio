@@ -66,21 +66,14 @@ def today_line(now: float, zone: str = "Europe/Moscow") -> str:
 
 def base(user_id: int, conn, role_row: "dict | None", project_id: str | None = None) -> str:
     """Куски 1–3: дата, профиль подключения `conn` (None или Cleaner — без профиля), роль (`roles.get`)."""
-    operations.check(user_id)
-    labels = ROLE_HEAD, "Инструкции пользователя для проекта:\n", ARTIFACT_NOTE if project_id else "", CUT
-    handlers = today_line, clock.NOW, profiles.text_of, chat_projects.owned, memory_block
-    return core.dialog_context_text(state.DB, user_id, (conn, role_row, project_id), labels,
-                                    (PROFILE_MAX, roles.NAME_MAX, ROLE_MAX, 8000), handlers)
+    return core.chat_prompt_base(user_id, conn, role_row, project_id)
 
 
 def memory_block(user_id: int, project_id: str | None = None) -> str:
     """Кусок «Что известно о пользователе» (после роли): личная память (`memory`) при `users.memory_on`, новые
     записи первыми строками `- [номер] текст` (номер — первые 8 знаков id, им модель зовёт `memory_forget`); весь
     кусок — не длиннее `memory.BLOCK_MAX`, старые записи сверх него не идут. О пустой памяти сообщаем модели отдельно."""
-    if not memory.enabled(user_id, project_id):
-        return ""
-    return core.chat_memory_block(project_id, memory.list_for(user_id, project_id), MEMORY_HEAD,
-                                  (memory.BLOCK_MAX, memory.ITEM_MAX, CUT), memory.EMPTY)
+    return core.chat_memory_context(user_id, project_id)
 
 
 wrap = core.system_messages

@@ -1,5 +1,5 @@
 //! Потоки с жёстким пределом, обработка форм и запросы медиатеки.
-use crate::async_task::Task;
+use crate::async_task::{Io, Task};
 use crate::history_queries::marks;
 use crate::multipart::history_fit;
 use crate::uploads::thumbnail_size;
@@ -89,15 +89,17 @@ pub(super) fn read_limited(stream: &Value<'_>, limit: usize) -> PyResult<Task> {
         .import("builtins")?
         .call_method1("aiter", (stream,))?
         .unbind();
-    Ok(Task::new(move |io| async move {
-        let mut body = BoundedBody::new(limit);
-        while let Some(chunk) = io.next(&iter).await? {
-            if !Python::attach(|py| body.append(chunk.bind(py)))? {
-                return Ok(Python::attach(|py| py.None()));
-            }
+    Ok(Task::new(move |io| collect_body(io, iter, limit)))
+}
+
+pub(super) async fn collect_body(io: Io, iter: Py<PyAny>, limit: usize) -> PyResult<Py<PyAny>> {
+    let mut body = BoundedBody::new(limit);
+    while let Some(chunk) = io.next(&iter).await? {
+        if !Python::attach(|py| body.append(chunk.bind(py)))? {
+            return Ok(Python::attach(|py| py.None()));
         }
-        Python::attach(|py| Ok(body.take(py)?.into_any().unbind()))
-    }))
+    }
+    Python::attach(|py| Ok(body.take(py)?.into_any().unbind()))
 }
 
 #[pyfunction]

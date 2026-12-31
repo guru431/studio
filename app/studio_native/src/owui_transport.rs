@@ -14,6 +14,7 @@ type Step<'py> = (Option<Obj<'py>>, Option<Bound<'py, PySet>>);
 
 #[path = "owui_channel.rs"]
 mod channel;
+pub(super) use channel::owui_join;
 
 #[pyfunction]
 fn owui_socket_target<'py>(

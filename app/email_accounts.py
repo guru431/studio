@@ -222,11 +222,7 @@ def invite_links(token: str) -> list[str]:
 @router.post("/api/admin/smtp/test")
 async def smtp_test(admin: auth.User = Depends(auth.require_admin)):
     """Тестовое письмо — только на подтверждённый адрес самого администратора, не чаще раза в SMTP_TEST_SEC."""
-    email = core.mail_test_recipient(state.DB, admin.id, SMTP_TEST_SEC, account_mail, throttle, HTTPException)
-    await account_mail.send_admin(email, "Студия: тестовое письмо / Studio: test email",
-                                  "Это тестовое письмо: почта Студии настроена.\n"
-                                  "This is a test email: Studio mail is set up.")
-    return {"ok": True}
+    return await execute(core.mail_test_smtp(admin.id))
 
 
 @router.patch("/api/admin/invitations/{iid}", dependencies=[Depends(auth.require_admin)])
@@ -252,11 +248,7 @@ async def show_link(iid: str, body: PasswordIn, request: Request, admin: auth.Us
     (`auth.confirm_password`); каждый показ выпускает новую ссылку со сроком письма, прежняя гаснет, в базе — хеш.
     Ответ — один раз и `no-store`; в журнал безопасности администратора — `invite_link` без адреса и ссылки. Почту
     учётки, принявшей такую ссылку, подтвердил не ящик, а администратор: `invitations.manual` → `invite_accept` admin."""
-    await auth.confirm_password(admin.id, body.password, "ссылка приглашения", digest=request.state.digest)
-    result = core.mail_rotate_invite(state.DB, admin.id, iid, request, INVITE_SEC,
-                                     (auth, security, clock.NOW, security_log.record, invite_links))
-    if result is None:
-        raise HTTPException(409, {"code": "state", "message": "Ссылку можно показать только у непринятого и неотозванного приглашения"})
+    result = await execute(core.mail_show_invitation(request, admin.id, iid, body))
     return Response(core.json_encode(result), media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
@@ -274,10 +266,7 @@ def invite_row(token: str):
 
 @router.post("/account/invite/check")
 async def check_invite(request: Request):
-    data = await public_data(request)
-    throttle("link-ip", auth.client_ip(request), 60, 900)
-    row = invite_row(data.get("token", ""))
-    return {"email": row["email"]}
+    return await execute(core.mail_check_link(request, True))
 
 
 @router.post("/account/invite/accept", status_code=201)
@@ -286,36 +275,18 @@ async def accept_invite(request: Request):
 
 
 async def recovery_mail(token: str, email: str, origin: str | None, *, admin: bool = False) -> None:
-    send = account_mail.send_admin if admin else account_mail.send
-    try:
-        await send(email, "Студия: восстановление пароля / Studio: password recovery",
-                   "Чтобы задать новый пароль, откройте одноразовую ссылку, она действует 30 минут."
-                   " Если вы не запрашивали её, проигнорируйте письмо.\n"
-                   "To set a new password, open this one-time link, valid for 30 minutes."
-                   " If you did not request it, ignore this email.\n\n" + mail_link("reset", token, origin))
-    except HTTPException:
-        delete_token(token)
-        if admin:
-            raise
+    await execute(core.mail_send_recovery(token, email, origin, admin))
 
 
 @router.post("/account/forgot")
 async def forgot(request: Request, tasks: BackgroundTasks):
-    data = await public_data(request)
-    # Известные и неизвестные учётки получают одинаковый ответ; отправка начинается после ответа.
-    recovery = core.mail_recovery_request(state.DB, data, auth.client_ip(request), RESET_SEC,
-                                          (throttle, HTTPException, new_token))
-    if recovery:
-        tasks.add_task(recovery_mail, *recovery, auth.request_origin(request))
-    return {"message": "Если учётная запись найдена, на её почту отправлена ссылка восстановления."}
+    return await execute(core.mail_forgot_password(request, tasks))
 
 
 @router.post("/account/reset/check")
 async def check_reset(request: Request):
     """Ссылка восстановления жива? — до того, как человек дважды наберёт новый пароль (как `check_invite`)."""
-    data = await public_data(request)
-    core.mail_reset_input(request, data, True, (auth, throttle, token_row))
-    return {"ok": True}
+    return await execute(core.mail_check_link(request, False))
 
 
 @router.post("/account/reset")
@@ -325,10 +296,7 @@ async def reset(request: Request):
 
 @router.post("/account/code")
 async def complete_login(request: Request):
-    data = await public_data(request)
-    import totp
-    row = core.mail_challenge_row(request, data, CHALLENGE_COOKIE, (auth.client_ip, throttle, totp, check_code))
-    return finish_challenge(request, row)
+    return await execute(core.mail_complete_login(request))
 
 
 def finish_challenge(request: Request, row) -> Response:
@@ -344,15 +312,7 @@ async def resend_code(request: Request):
     """«Отправить код ещё раз»: письмо не пришло. Cookie вызова — доказательство верного пароля этого браузера; новый
     код заменяет прежний (тот гаснет), паузы — те же, что у входа (`login_code`). Вызов истёк или исчерпан — 400
     `expired`: начать вход заново."""
-    await public_data(request)
-    throttle("verify-code-ip", auth.client_ip(request), 30, 900)
-    old = request.cookies.get(CHALLENGE_COOKIE, "")
-    row = token_row(old, "login")
-    token = await login_code(row["user_id"], request, row["next"][1:])
-    delete_token(old)
-    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
-    challenge_cookie(response, token)
-    return response
+    return await execute(core.mail_resend_code(request))
 
 
 @router.post("/api/me/email")
@@ -362,32 +322,17 @@ async def request_email(body: EmailIn, request: Request):
 
 async def change_notice(uid: int, email: str) -> None:
     """Прежнему адресу — без нового адреса и ссылок: смена почты переносит восстановление пароля."""
-    try:
-        await account_mail.send(email, "Студия: почта изменена / Studio: email changed",
-                                "Почта вашей учётной записи Студии изменена. Если это сделали не вы,"
-                                " срочно сообщите администратору Студии.\n"
-                                "The email address of your Studio account was changed. If it was not you,"
-                                " contact your Studio administrator right away.")
-    except HTTPException as err:     # смена уже состоялась; в журнал — только id учётки и код отказа
-        log.warning("account email: change notice for user %d failed (%s)", uid, err.detail.get("code"))
+    await execute(core.mail_change_notice(uid, email))
 
 
 @router.post("/api/me/email/confirm")
 async def confirm_email(request: Request, tasks: BackgroundTasks):
-    data = await public_data(request)
-    notice = core.mail_confirm_address(state.DB, request, data, auth,
-                                       (token_row, invalid_token, security_log.record, HTTPException))
-    if notice:
-        tasks.add_task(change_notice, *notice)
-    return {"ok": True}
+    return await execute(core.mail_confirm_request(request, tasks))
 
 
 @router.put("/api/me/email-codes")
 async def email_codes(body: CodesIn, request: Request):
-    uid = request.state.user.id
-    await auth.confirm_password(uid, body.password, "коды входа", digest=request.state.digest)
-    checks = has_email, security_log.record, auth.client_ip, HTTPException
-    return core.mail_toggle_codes(state.DB, uid, request, body.enabled, checks)
+    return await execute(core.mail_codes_request(request, body))
 
 
 @router.put("/api/me/login-notice")

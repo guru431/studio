@@ -170,7 +170,7 @@ pub(super) fn rename(
 }
 
 #[pyfunction]
-fn transcript_edit_request<'py>(
+pub(super) fn transcript_edit_request<'py>(
     db: &Obj<'py>,
     uid: i64,
     id: &Obj<'py>,
@@ -190,7 +190,7 @@ fn transcript_edit_request<'py>(
 }
 
 #[pyfunction]
-fn transcript_reset<'py>(
+pub(super) fn transcript_reset<'py>(
     db: &Obj<'py>,
     uid: i64,
     id: &Obj<'py>,
@@ -223,7 +223,7 @@ fn transcript_reset<'py>(
 type Playback<'py> = ((Obj<'py>, Obj<'py>), Obj<'py>);
 
 #[pyfunction]
-fn transcript_copy_path<'py>(
+pub(super) fn transcript_copy_path<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     id: &Obj<'py>,

@@ -117,12 +117,7 @@ def _env() -> dict:
 
 
 async def _run(argv: list[str], timeout: float) -> "tuple[int, bytes, bytes]":
-    try:
-        proc = await asyncio.create_subprocess_exec(*argv, stdin=DEVNULL, stdout=PIPE, stderr=PIPE, env=_env())
-    except OSError:
-        raise ToolError("чтение YouTube на сервере недоступно") from None
-    out, err = await communicate(proc, timeout)
-    return proc.returncode, out, err
+    return await execute(core.web_download_process(argv, timeout))
 
 
 RUN: Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]] = _run    # тесты подменяют
@@ -154,13 +149,7 @@ async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
 
 
 async def playlist(url):
-    try:
-        command = core.playlist_command(url, YOUTUBE_HOSTS, YTDLP)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from None
-    async with YT_SLOTS:
-        raw = core.web_video_output(await _yt(command), _yt_words, ToolError)
-    return await asyncio.to_thread(core.web_video_playlist, raw, ToolError)
+    return await execute(core.web_playlist(url))
 
 
 async def youtube(url: str, *, info_only=False, timed=False, language="", fallback=False) -> dict:
@@ -251,11 +240,7 @@ def ddgs_search(query: str) -> dict | None:
 
 
 async def _public_page(url: str) -> dict:
-    try:
-        title, text = await web_page.read(url)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from None
-    return core.direct_page(url, title, text, PAGE_MAX, PAGE_CUT)
+    return await execute(core.web_public_result(url, PAGE_MAX, PAGE_CUT, ToolError))
 
 
 async def _cached(url, key, cache):

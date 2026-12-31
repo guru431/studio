@@ -403,7 +403,119 @@ fn mcp_retry_files(uid: i64, section: String, id: Value) -> Task {
     })
 }
 
+#[pyfunction]
+fn mcp_pin_media<'py>(
+    uid: &Obj<'py>,
+    section: &Obj<'py>,
+    selection: &Obj<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = uid.py();
+    let app = py.import("mcp_sections")?;
+    let source = selection.call_method("model_dump", (), Some(&obj!(py,"exclude_none"=>true)))?;
+    let item = app.call_method1("media_source_item", (uid, section, &source))?;
+    let stamp = app.getattr("mcp_sources")?.getattr("stamp")?;
+    let maximum = app.getattr("PARAMS_MAX")?.extract()?;
+    if let Some(value) =
+        crate::mcp_permissions::mcp_pin_source(source.cast()?, &item, &stamp, maximum)?
+    {
+        return Ok(value);
+    }
+    Err(PyErr::from_value(app.getattr("mcp")?.call_method1(
+        "refused",
+        ("Неверные параметры инструмента MCP", "invalid", 422),
+    )?))
+}
+
+#[pyfunction]
+fn mcp_send_media(
+    owner: (Value, Value, Value),
+    session: Value,
+    tool: Value,
+    listed: Value,
+    file: (Value, Value, Value),
+    values: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let (uid, section, source) = owner;
+        let args = Python::attach(|py| {
+            let app = py.import("mcp_sections")?;
+            let params = source
+                .bind(py)
+                .get_item("arguments")?
+                .cast::<PyDict>()?
+                .copy()?;
+            if values.is_truthy(py)? {
+                params.call_method1("update", (values,))?;
+            }
+            let provided = pyo3::types::PySet::new(py, ["artifact_id"])?;
+            let args = app.call_method1("media_arguments", (&section, &tool, params, provided))?;
+            app.call_method(
+                "media_source_item",
+                (&uid, &section, &source),
+                Some(&obj!(py,"args"=>&args)),
+            )?;
+            Ok::<_, PyErr>(args.unbind())
+        })?;
+        io.wait(|py| session.bind(py).call_method0("ensure"))
+            .await?;
+        let artifact = io
+            .wait(|py| {
+                let app = py.import("mcp_sections")?;
+                let (data, mime, name) = file;
+                let named = app.call_method1("accepts_name", (&listed,))?.is_truthy()?;
+                let transfer = app.call_method1("artifact_transfer", (&listed,))?;
+                app.call_method(
+                    "upload_artifact",
+                    (&session, data, mime, named.then_some(name)),
+                    Some(&obj!(py,"transfer"=>transfer)),
+                )
+            })
+            .await?;
+        io.wait(|py| {
+            args.bind(py)
+                .set_item("artifact_id", artifact.bind(py).get_item("id")?)?;
+            py.import("mcp_sections")?.call_method1(
+                "media_result",
+                (uid, section, source, session, tool, listed, args),
+            )
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn mcp_next_speech(session: Value, row: Value, item: Value) -> Task {
+    Task::new(move |io| async move {
+        let (id, args, jobs) = Python::attach(|py| -> PyResult<_> {
+            py.import("mcp_client")?
+                .call_method1("require_destination", (item.bind(py).get_item("url")?,))?;
+            let row = row.bind(py);
+            let (args, jobs) = crate::mcp_work::mcp_speech_next(&row.get_item("result")?)?;
+            Ok((row.get_item("id")?.unbind(), args.unbind(), jobs.unbind()))
+        })?;
+        let result = io
+            .wait(|py| {
+                py.import("mcp_sections")?
+                    .call_method1("_submit_bound", (session, row, item, args, jobs))
+            })
+            .await;
+        Python::attach(|py| match result {
+            Err(error) if super::models::unavailable(py, &error)? => {
+                py.import("mcp_sections")?.call_method1(
+                    "end_history",
+                    (id, "failed", "Не удалось запустить часть озвучки MCP"),
+                )?;
+                Ok(py.None())
+            }
+            other => other,
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_pin_media, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_send_media, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_next_speech, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_run_section, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_resolve_media, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_media_operation, m)?)?;

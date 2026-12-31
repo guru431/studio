@@ -388,33 +388,19 @@ def _bad(message: str) -> HTTPException:
 @router.patch("/{tid}")
 async def patch_transcript(tid: str, body: EditIn, request: Request):
     """Правка текстов реплик и имён поверх распознавания и имя записи (`name`); последнее сохранение побеждает."""
-    uid = request.state.user.id
-    row, changes = core.transcript_edit_request(state.DB, uid, tid, body)
-    if not changes:
-        return await _full(uid, row)
-    result = await result_of(uid, row)
-    # Свежие правки после чтения файла, без await до UPDATE.
-    segments = core.recording_edit(state.DB, uid, tid, body, result["segments"])
-    log.info("расшифровка %s: правка", tid[:8])
-    return _out(_row(uid, tid), segments)
+    return await execute(core.recording_update(request.state.user.id, tid, body))
 
 
 @router.delete("/{tid}/edits")
 async def reset_edits(tid: str, request: Request):
     """«Сбросить правки» — снова исходное распознавание (и текст для поиска — по нему). Файл итога —
     до записи: шара недоступна — 503, а правки и текст прежние; затем то и другое одним UPDATE."""
-    uid = request.state.user.id
-    row = _row(uid, tid)
-    result = await result_of(uid, row) if _ready(row) else None
-    return core.transcript_reset(state.DB, uid, tid, result)
+    return await execute(core.recording_update(request.state.user.id, tid, None))
 
 
 @router.post("/{tid}/cancel")
 async def cancel(tid: str, request: Request):
-    uid = request.state.user.id
-    if jobs := core.audio_cancel_item(uid, tid, True):
-        await _cancel(jobs)
-    return {"state": _row(uid, tid)["state"]}
+    return await execute(core.audio_cancel_request(request.state.user.id, tid, True))
 
 
 @router.delete("/{tid}", status_code=204)
@@ -428,26 +414,13 @@ async def delete(tid: str, request: Request):
 @router.delete("/{tid}/source", status_code=204)
 async def delete_source(tid: str, request: Request):
     """Снять исходник только с готовой записи, у которой читается MP3-копия."""
-    uid = request.state.user.id
-    playback, path = core.transcript_copy_path(state.DB, uid, tid)
-    info = await asyncio.to_thread(core.transcript_copy_info, path)
-    source = core.recording_remove_source(state.DB, uid, tid, playback, info, (operations.check, _done, media),
-                                          HTTPException)
-    if source is not None:
-        await media.delete_async(uid, source)
+    await execute(core.recording_delete_source(request.state.user.id, tid))
     return Response(status_code=204)
 
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка, запись и итог, если на них больше никто не ссылается. Строки уже нет — ничего."""
-    with sections.transaction():
-        files = core.transcript_purge(state.DB, user_id, item_id)
-    if files is None:
-        return
-    for media_id in files:
-        if not media.referenced(user_id, media_id):
-            await media.delete_async(user_id, media_id)
-    log.info("расшифровка %s: удалена", item_id[:8])
+    await execute(core.document_purge_record(user_id, item_id, True))
 
 
 @router.post("/{tid}/attachments", status_code=201)
@@ -463,9 +436,5 @@ async def export(tid: str, request: Request, format: str = Query(..., pattern="^
                  lang: exports.Lang = "ru"):
     """Готовая расшифровка файлом: имя — по записи («Звонок.m4a» → «Звонок.docx»); метки «Собеседник N» —
     на языке `lang` (exports.Lang), имена собеседников — как есть."""
-    uid = request.state.user.id
-    row = _done(uid, tid)
-    result = await result_of(uid, row)
-    segments = view(row, result)
-    body, mime, headers = core.recording_export(row, result, segments, format, lang, exports, media.disposition)
+    body, mime, headers = await execute(core.recording_export_file(request.state.user.id, tid, format, lang))
     return Response(body, media_type=mime, headers=headers)

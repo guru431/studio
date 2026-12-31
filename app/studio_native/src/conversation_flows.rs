@@ -14,6 +14,10 @@ mod tools;
 mod uploads;
 mod views;
 
+pub(super) use gateway::{chat_cleaner_events, chat_gateway_round, chat_mcp_round};
+pub(super) use rounds::chat_drive_rounds;
+pub(super) use tools::chat_project_action;
+
 use crate::async_task::Value;
 use crate::sqlite::Obj;
 use pyo3::prelude::*;

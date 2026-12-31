@@ -6,7 +6,7 @@ if find_spec(__name__ + "._core") is None:
 
 from . import _core as core
 
-if core.API != 18:
+if core.API != 19:
     raise ImportError("Пересоберите ядро Studio через app/studio_native/build.py")
 
 
@@ -44,3 +44,9 @@ async def within(context, operation, *args):
     """Контекст Python открыт до завершения или отмены вложенной операции Rust."""
     async with context as item:
         return await execute(operation(item, *args))
+
+
+async def scoped(context, call, *args):
+    """Создать ожидание лишь после входа в семафор или таймаут текущей задачи."""
+    async with context:
+        return await call(*args)

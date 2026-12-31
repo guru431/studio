@@ -220,7 +220,7 @@ fn mcp_deletion_route<'py>(
 }
 
 #[pyfunction]
-fn mcp_delete_history<'py>(
+pub(super) fn mcp_delete_history<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &str,
@@ -238,7 +238,7 @@ fn mcp_delete_history<'py>(
 }
 
 #[pyfunction]
-fn mcp_delete_gallery<'py>(
+pub(super) fn mcp_delete_gallery<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     files: Triple<'py>,
@@ -328,7 +328,7 @@ pub(crate) fn mcp_watch_failure(error: &Obj<'_>, rid: &Obj<'_>, end: &Obj<'_>) -
 }
 
 #[pyfunction]
-fn mcp_artifact_headers<'py>(
+pub(super) fn mcp_artifact_headers<'py>(
     session: &Obj<'py>,
     request: &Obj<'py>,
     make: &Obj<'py>,
@@ -354,7 +354,7 @@ fn mcp_artifact_headers<'py>(
 }
 
 #[pyfunction]
-fn mcp_artifact_response<'py>(
+pub(super) fn mcp_artifact_response<'py>(
     response: &Obj<'py>,
     mime: &Obj<'py>,
     name: &Obj<'py>,

@@ -1,16 +1,11 @@
 """Opt-in catalogues. No user-supplied network destinations, tokens, or arbitrary download URLs."""
-import asyncio
 from collections import OrderedDict
 import os
 import secrets
 from types import SimpleNamespace
 
-import httpx
-
 import clock
 import documents
-import reference_routes
-import upstream
 from studio_native import core, execute
 
 SEARCHES = OrderedDict()
@@ -32,29 +27,11 @@ def file_route(source, link):
 
 
 async def request(source, route, *, params=None, form=None, limit=4 << 20, cookie="", download=False, redirects=3):
-    method, url, options = core.catalogue_connection(source, route, cookie, download, (form, params),
-                                                       (os.environ, origin, file_route))
-    async with reference_routes.stream(source, method, url, conn=CATALOG, **options) as res:
-        redirect = core.catalogue_response_route(url, res, download, redirects, limit)
-        if redirect is not None:
-            target, follow = redirect
-            return await request(source, target, **follow)
-        result = await execute(core.read_limited(res.aiter_bytes(), limit))
-        if result is None:
-            raise ValueError()
-        return result
+    return await execute(core.catalogue_request(source, route, (form, params), cookie, download, redirects, limit))
 
 
 async def books(source, query, fmt, uid):
-    base, route, options = core.catalogue_book_request(source, query, fmt, uid, origin, zlib_user)
-    raw = await request(source, route, **options)
-    rows, user, profile = core.catalogue_book_rows(source, fmt, base, raw, options.get("cookie"))
-    if profile:
-        try:
-            user = core.catalogue_profile(await request(source, "/eapi/user/profile", cookie=options["cookie"]))
-        except (ValueError, KeyError, AttributeError, upstream.UpstreamRefused, httpx.HTTPError):
-            user = {}
-    return rows, core.catalogue_quota(user) if source == "zlib" else None
+    return await execute(core.catalogue_books_query(source, query, fmt, uid))
 
 
 def allowed_categories():
@@ -62,9 +39,7 @@ def allowed_categories():
 
 
 async def torrents(name, query, category):
-    route = f"/api/v2.0/indexers/{name}/results"
-    raw = await request("jackett", route, params={"Query": query})
-    return core.catalogue_torrent_rows(name, category, allowed_categories(), raw), None
+    return await execute(core.catalogue_tracker(name, query, category))
 
 
 def remember(uid, rows):
@@ -81,16 +56,7 @@ async def lookup(uid, q, torrent):
 
 
 async def torrent(uid, code, number):
-    import web_page
-
-    magnet, url = core.torrent_target(recall(uid, code), number)
-    if magnet is not None:
-        return magnet, None
-    async with asyncio.timeout(30):
-        raw, _, _ = await web_page._fetch(url, torrent=True)
-    if not core.torrent_content(raw):
-        raise ValueError()
-    return None, raw
+    return await execute(core.catalogue_download_torrent(recall(uid, code), number))
 
 
 async def download(uid, code, number):

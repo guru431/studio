@@ -245,7 +245,7 @@ pub(super) fn mirror_resolution<'py>(
 }
 
 #[pyfunction]
-fn mirror_discovery_query<'py>(
+pub(super) fn mirror_discovery_query<'py>(
     row: &Obj<'py>,
     metadata: bool,
     where_: &Obj<'py>,
@@ -295,7 +295,10 @@ fn mirror_display_address<'py>(
 }
 
 #[pyfunction]
-fn mirror_preview_destinations<'py>(items: &List<'py>, read: &Obj<'py>) -> PyResult<List<'py>> {
+pub(super) fn mirror_preview_destinations<'py>(
+    items: &List<'py>,
+    read: &Obj<'py>,
+) -> PyResult<List<'py>> {
     let visited = PySet::empty(items.py())?;
     let result = PyList::empty(items.py());
     for row in items {

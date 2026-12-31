@@ -14,7 +14,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
-import audio
 import auth
 import chat
 import chat_project_files
@@ -82,14 +81,7 @@ def _policy(token):
 
 
 async def start_broker():
-    global BROKER
-    socket = core.workbench_broker_socket(spool.root(), stat.S_ISSOCK)
-    if socket is None:
-        return None
-    broker = media_broker.Broker(socket, _policy, job_allowed=_job_allowed)
-    await broker.start()
-    BROKER = broker
-    return broker
+    return await execute(core.workbench_start_broker())
 
 
 def root():
@@ -180,8 +172,7 @@ class BudgetIn(BaseModel):
 @router.post("/budget")
 async def budget(request: Request, body: BudgetIn):
     directory, _ = root()
-    entries = await asyncio.to_thread(library.read, directory, request.state.user.id)
-    return {"found": bool(entries), **library.usage(entries)}
+    return await execute(core.workbench_load_library(request.state.user.id, directory, None))
 
 
 class LibraryChange(BaseModel):
@@ -200,17 +191,12 @@ def library_root():
 
 @router.get("/library")
 async def browse(request: Request, parent: str = "", source: list[str] = Query(default=[], max_length=SOURCE_MAX)):
-    if spool.root() is None and not parent and not source:
-        return {"available": False}
-    root, uid = library_root(), request.state.user.id
-    return await asyncio.to_thread(core.library_browse, root, uid, parent, source)
+    return await execute(core.workbench_browse_library(request.state.user.id, parent, source))
 
 
 @router.post("/library")
 async def change_library(request: Request, body: LibraryChange):
-    uid = request.state.user.id
-    name = core.workbench_change(body, uid, operations.check, fail)
-    return await asyncio.to_thread(core.library_change_request, library_root(), uid, body, name)
+    return await execute(core.workbench_change_library(request.state.user.id, body))
 
 
 @router.get("/library/zip")
@@ -231,11 +217,7 @@ async def download_asset(ident: str, request: Request, preview: bool = False):
 
 @router.get("/jobs")
 async def list_jobs(request: Request):
-    path = spool.root()
-    folders = spool.jobs(path) if path is not None else ()
-    items = core.media_job_list(folders, request.state.user.id, spool.read,
-                                lambda folder: (folder / "purge").exists(), describe)
-    return core.media_job_page(items)
+    return core.workbench_list_jobs(request.state.user.id)
 
 
 @router.get("/updates/{kind}")
@@ -247,23 +229,11 @@ async def updates(kind: Literal["download", "edit"]):
 
 
 async def check_library(request, path, sources=()):
-    uid = request.state.user.id
-    entries = await asyncio.to_thread(library.read, path, uid)
-    return core.workbench_library_access(request, uid, entries, sources, (auth.recheck, operations.check, library.usage),
-                                         fail)
+    return await execute(core.workbench_load_library(request.state.user.id, path, (request, sources)))
 
 
 def check_queue(path, uid, inputs=0):
-    # Staging and start run on this event loop. An in-flight upload owns its reservation.
-    def cancel(folder, status_file):
-        (folder / "cancel").touch()
-        spool.write(status_file, {"state": "cancelled"})
-
-    def age(file):
-        return time.time() - file.stat().st_mtime
-
-    if error := core.media_check_queue(path, uid, inputs, spool, STAGED, (age, cancel, shutil.disk_usage)):
-        raise HTTPException(*error)
+    core.workbench_queue(path, uid, inputs)
 
 
 def stage(folder, job, *, phase="uploading"):
@@ -292,26 +262,10 @@ def uploading(path):
 
 @router.put("/jobs/{ident}/input", status_code=204)
 async def upload(ident: str, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    path, job = owned(request, ident)
-    uploading(path)
     def filename():
         return relative(unquote(request.headers.get("x-studio-filename", "")))
 
-    target, temp, limit, reserve = core.media_upload_plan(path, job, spool, FILE_MAX, filename, fail)
-    STAGED.add(path)
-    try:
-        with temp.open("xb") as output:
-            size = await execute(core.workbench_copy_input(request, output, path, temp, limit, reserve))
-        core.workbench_finish_input(request, uid, size, (path, temp, target),
-                                    (auth.recheck, operations.check, os.utime), fail, HTTPException)
-    except OSError as error:
-        if error.errno in spool.SPACE_ERRORS:
-            fail(507, "media_space", "Недостаточно места для обработки медиа")
-        raise HTTPException(503, forms.STORAGE) from None
-    finally:
-        core.media_close_upload(path, temp, STAGED, spool.write)
+    await execute(core.workbench_upload_input(request, ident, filename))
     return Response(status_code=204)
 
 
@@ -339,14 +293,12 @@ async def stop(ident: str, request: Request, uploading_only: bool = False):
 
 @router.get("/jobs/{ident}/result")
 async def result(ident: str, request: Request, file: int | None = None, changed: bool = False):
-    path, job = owned(request, ident)
-    names = core.workbench_results(path, spool, False, fail)
-    if file is None and names:
-        entries = await asyncio.to_thread(core.workbench_result_archive, path, job, names, changed)
-        return StreamingResponse(_archive(request, entries),
+    job, archive, contents = await execute(core.workbench_download_result(request, ident, file, changed))
+    if archive:
+        return StreamingResponse(_archive(request, contents),
                                  media_type="application/zip",
                                  headers=core.media_result_headers("media.zip", True))
-    target, size, headers = await asyncio.to_thread(core.workbench_result_file, path, names, file)
+    target, size, headers = contents
     return media.ranged_file(target, size, "application/octet-stream", request, headers,
                              lambda: lock_policy.stream_live(request.state.digest, job["owner"], {"media"}),
                              opener=spool.open_regular)
@@ -364,10 +316,8 @@ def transcribe_type(filename):
     return core.media_transcribe_type(filename, forms.AUDIO_EXT, TRANSCRIBE_EXTRA)
 
 
-async def result_bytes(path):
-    with spool.open_regular(path) as stream:
-        while chunk := await audio.file_io(stream.read, 1 << 20):
-            yield chunk
+def result_bytes(path):
+    return stream(core.workbench_result_bytes(path))
 
 
 def finished_file(request, ident, file):
@@ -377,25 +327,12 @@ def finished_file(request, ident, file):
 
 @router.post("/jobs/{ident}/result/{file}/send", status_code=201)
 async def send_result(ident: str, file: int, body: ResultDestination, request: Request):
-    target, raw_name = finished_file(request, ident, file)
-    uid = request.state.user.id
-    try:
-        return await execute(core.workbench_send_result(uid, request, body, target, raw_name))
-    except FileNotFoundError:
-        fail(404, "not_found", "Файл не найден")
-    except media.TooBig:
-        fail(413, "too_large", "файл больше 1 ГиБ")
-    except media.StorageError:
-        raise HTTPException(503, forms.STORAGE) from None
+    return await execute(core.workbench_publish_result(request, ident, file, body))
 
 
 @router.post("/jobs/{ident}/result/{file}/transcribe", status_code=202)
 async def transcribe(ident: str, file: int, request: Request):
-    target, filename = finished_file(request, ident, file)
-    name, mime, conn, model, language, length = core.workbench_recording(
-        request, target, filename, (transcribe_type, quote, transcripts), fail, forms.NOT_AUDIO)
-    return await transcripts.enqueue_stream(request, result_bytes(target), name, mime, conn, model, language,
-                                            length=length)
+    return await execute(core.workbench_transcribe_result(request, ident, file))
 
 
 def _archive(request, entries):

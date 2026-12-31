@@ -156,13 +156,7 @@ class Brief(BaseModel):
 
 
 async def evidence(uid, body, query, request):
-    if not body.bases or not query:
-        return {}
-    async with records.SEARCH_SLOTS:
-        result, hits = await execute(core.work_collect_evidence(uid, body, query, request))
-    auth.recheck(request)
-    core.work_evidence(uid, result, hits, records.document)
-    return result
+    return await execute(core.work_find_evidence(uid, body, query, request))
 
 
 def _lookup(reader, uid, bases, queries, today):
@@ -172,25 +166,11 @@ def _lookup(reader, uid, bases, queries, today):
 
 @router.post("/items/{ident}/brief")
 async def brief(ident: str, body: Brief, request: Request):
-    uid = request.state.user.id
-    work = store(uid)
-    item = work.item(ident)
-    item["note"] = Note.model_validate(item["note"]).model_dump(mode="json")
-    query = core.work_query(item["note"], body.query)
-    sources = await evidence(uid, body, query, request)
-    return core.work_brief(work, item, body, query, sources)
+    return await execute(core.work_prepare_brief(request.state.user.id, ident, body, request))
 
 
 @router.post("/items/{ident}/package")
 async def package(ident: str, request: Request):
-    uid = request.state.user.id
-    work = store(uid)
-    item = work.item(ident)
-    note = Note.model_validate(item["note"])
-    plan = core.WorkPackage(note.model_dump(mode="json"), HTTPException)
-    result = BytesIO()
-    with ZipFile(result, "w") as archive:
-        await execute(core.work_collect_package(uid, request, plan, archive, result, MAX_PACKAGE))
-    plan.verify(work, item, records.document)
-    return Response(result.getvalue(), media_type="application/zip", headers={
+    result = await execute(core.work_prepare_package(request.state.user.id, ident, request, MAX_PACKAGE))
+    return Response(result, media_type="application/zip", headers={
         "Content-Disposition": media.disposition("documents.zip"), "Cache-Control": "no-store"})

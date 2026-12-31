@@ -491,7 +491,7 @@ fn provider_saved_presets<'py>(
 }
 
 #[pyfunction]
-fn provider_write_preset<'py>(
+pub(super) fn provider_write_preset<'py>(
     db: &Obj<'py>,
     uid: i64,
     section: &str,

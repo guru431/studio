@@ -54,20 +54,9 @@ def restrict_sockets(office):
     """Локальный конвертер офиса использует Unix-сокет. У парсеров и FFmpeg сетевых клиентов нет."""
     seccomp = ctypes.CDLL("libseccomp.so.2")
     seccomp.seccomp_init.restype = ctypes.c_void_p
+    rule = ArgCompare(0, 1, socket.AF_UNIX, 0)  # SCMP_CMP_NE
     ctx = ctypes.c_void_p(seccomp.seccomp_init(0x7fff0000))  # SCMP_ACT_ALLOW
-    if not ctx:
-        raise OSError("seccomp init")
-    try:
-        rule = ArgCompare(0, 1, socket.AF_UNIX, 0)  # SCMP_CMP_NE
-        for name in (b"socket", b"socketpair"):
-            nr = seccomp.seccomp_syscall_resolve_name(name)
-            if nr < 0 or seccomp.seccomp_rule_add_array(ctx, 0x00050000 | errno.EACCES, nr,
-                                                       int(office), ctypes.byref(rule) if office else None) < 0:
-                raise OSError("seccomp rule")
-        if seccomp.seccomp_load(ctx) < 0:
-            raise OSError("seccomp load")
-    finally:
-        seccomp.seccomp_release(ctx)
+    core.worker_filter_sockets(seccomp, ctx, ctypes.byref(rule) if office else None, errno.EACCES)
 
 
 def allowed_paths(work, *, media_tools=True, office=True, document_code=None):
@@ -76,25 +65,7 @@ def allowed_paths(work, *, media_tools=True, office=True, document_code=None):
 
 
 def restrict(work, *, media_tools=True, office=True, document_code=None):
-    library = libc()
-    mask = ctypes.c_uint64(IO)
-    rules = checked(library.syscall(444, ctypes.byref(mask), ctypes.sizeof(mask), 0))
-    try:
-        permissions = allowed_paths(work, media_tools=media_tools, office=office, document_code=document_code)
-        for path, rights in permissions.items():
-            if not path.exists():
-                continue
-            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
-            try:
-                checked(library.syscall(445, rules, 1, ctypes.byref(PathRule(rights, fd)), 0))
-            finally:
-                os.close(fd)
-        checked(library.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
-        if not media_tools:
-            restrict_sockets(office)
-        checked(library.syscall(446, rules, 0))
-    finally:
-        os.close(rules)
+    core.worker_restrict_paths(sys.modules[__name__], work, media_tools, office, document_code)
 
 
 def main(argv, resource):

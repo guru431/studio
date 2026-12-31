@@ -180,13 +180,7 @@ def _tree_path(pid, row):
 
 @router.get("/locate/{mid}")
 async def locate(pid: str, mid: str, request: Request):
-    uid = request.state.user.id
-    chat_projects.access(uid, pid)
-    result = core.project_locate_media(state.DB, uid, pid, mid, clock.NOW(), CHAT_FILES,
-                                       (_readable, _tree_path, _chat_files, _visible))
-    if result is None:
-        raise _error(404, "gone", "файл или папка не найдены")
-    return result
+    return core.chat_project_locate(request, pid, mid)
 
 
 def _pending_index(pid=None, *, after=0):
@@ -213,11 +207,7 @@ def index_project_files(pid=None):
 
 
 async def stop_indexer():
-    global INDEXER
-    if INDEXER is not None:
-        INDEXER.cancel()
-        await asyncio.gather(INDEXER, return_exceptions=True)
-        INDEXER = None
+    await execute(core.chat_stop_indexer())
 
 
 @router.get("/index")
@@ -298,8 +288,7 @@ async def add_from_section(pid: str, body: SourceIn, request: Request):
 
 
 def _require_deletable(uid, row):
-    if not core.dialog_project_deletable(uid, row, _readable, lock_policy.require_media):
-        raise _error(404, "gone", "файл не найден")
+    core.chat_project_deletable(uid, row)
 
 
 def _selection(pid, ids):
@@ -362,11 +351,7 @@ async def remove(pid: str, item_id: str, request: Request):
 
 
 def _asset(uid: int, pid: str, item_id: str):
-    checks = chat_projects.access, _chat_files, _entry, lock_policy.require_media, _readable
-    fields = core.project_resolve_asset(uid, pid, item_id, checks)
-    if fields is None:
-        raise _error(404, "gone", "файл не найден")
-    return fields
+    return core.chat_project_asset(uid, pid, item_id)
 
 
 @router.get("/preview/{item_id}")

@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 #[pyfunction]
-fn chat_project_action(task: Value, action: String, args: Py<PyDict>) -> Task {
+pub(crate) fn chat_project_action(task: Value, action: String, args: Py<PyDict>) -> Task {
     Task::new(move |io| async move {
         let (op, project, plan) = Python::attach(|py| -> PyResult<_> {
             let (op, pid, plan) = project_tool_start(task.bind(py), &action, args.bind(py))?;

@@ -13,18 +13,15 @@
 пишутся.
 """
 import logging
-import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, ValidationError
 
-import clock
 import forms
-import sections
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/roles")
@@ -75,67 +72,38 @@ class DefaultIn(RoleIn):
 
 async def read(request: Request, model: type[BaseModel]):
     """Тело с отказом словами раздела: разбор FastAPI ответил бы общим «неверные данные запроса»."""
-    try:
-        return model.model_validate_json(await forms.read_body(request, BODY_MAX))
-    except ValidationError:
-        raise HTTPException(422, INPUT) from None
+    return await execute(core.chat_library_input(request, model, False))
 
 
 # ---- умолчания -------------------------------------------------------------------
 
 def seed_defaults() -> None:
     """Один раз на базу (при старте службы): встроенный набор — в умолчания администратора."""
-    with sections.transaction():
-        added = core.library_seed_roles(state.DB, SEEDED, BUILTIN, clock.NOW)
-    if added is not None:
-        log.info("роли: умолчания засеяны, %d", added)
+    core.chat_library_seed(False)
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
     return core.library_default_list(state.DB, lang, False)
 
 
-def _default(did: int):
-    row = core.library_default_role(state.DB, did)
-    if row is None:
-        raise HTTPException(404, GONE)
-    return row
-
-
 def create_default(lang: str, name: str, text: str) -> dict:
-    with sections.transaction():
-        did = core.library_insert_role(state.DB, None, lang, (name, text), MAX_ROLES, None, clock.NOW)
-        if did is None:
-            raise HTTPException(422, FULL)
-    log.info("умолчание роли %d создано", did)
-    return core.role_rows([_default(did)], True)[0]
+    return core.chat_default_role(None, lang, name, text)
 
 
 def update_default(did: int, name: "str | None", text: "str | None") -> dict:
-    row = _default(did)
-    core.library_edit_role(state.DB, row, name, text, clock.NOW(), did, True)
-    log.info("умолчание роли %d изменено", did)
-    return core.role_rows([_default(did)], True)[0]
+    return core.chat_default_role(did, None, name, text)
 
 
 def delete_default(did: int) -> None:
-    if not core.library_remove_role_default(state.DB, did):
-        raise HTTPException(404, GONE)
-    log.info("умолчание роли %d удалено", did)
+    core.chat_default_delete(did, False)
 
 
 # ---- библиотека учётки -----------------------------------------------------------
 
-def _install(uid: int, lang: str, *, refill: bool) -> int | None:
-    with sections.transaction():
-        return core.library_install_roles(state.DB, uid, lang, refill, MAX_ROLES, lambda: uuid.uuid4().hex, clock.NOW)
-
 
 def list_for(uid: int, lang: str) -> list[dict]:
     """Библиотека учётки; первое чтение засевает её умолчаниями языка `lang` — один раз."""
-    if (added := _install(uid, lang, refill=False)) is not None:
-        log.info("роли учётки %d: засеяно %d", uid, added)
-    return core.library_account_roles(state.DB, uid)
+    return core.chat_role_list(uid, lang, False)
 
 
 def get(uid: int, role_id: str) -> "dict | None":
@@ -143,34 +111,21 @@ def get(uid: int, role_id: str) -> "dict | None":
 
 
 def create(uid: int, name: str, text: str) -> dict:
-    # без await от проверки до записи: предел не гоняется с другой вкладкой
-    role_id = core.library_insert_role(state.DB, uid, None, (name, text), MAX_ROLES, lambda: uuid.uuid4().hex, clock.NOW)
-    if role_id is None:
-        raise HTTPException(422, FULL)
-    log.info("роль %s создана", role_id[:8])
-    return get(uid, role_id)
+    return core.chat_role_save(uid, None, name, text)
 
 
 def update(uid: int, role_id: str, name: "str | None", text: "str | None") -> dict:
-    role = core.dialog_update_role(state.DB, uid, role_id, name, text, clock.NOW)
-    if role is None:
-        raise HTTPException(404, GONE)
-    log.info("роль %s изменена", role_id[:8])
-    return role
+    return core.chat_role_save(uid, role_id, name, text)
 
 
 def delete(uid: int, role_id: str) -> None:
     """Диалоги с этой ролью остаются без роли (триггер `chat_roles_delete`)."""
-    if not core.library_remove_role(state.DB, role_id, uid):
-        raise HTTPException(404, GONE)
-    log.info("роль %s удалена", role_id[:8])
+    core.chat_library_delete(uid, role_id, False)
 
 
 def add_defaults(uid: int, lang: str) -> list[dict]:
     """Недостающие умолчания языка — по `origin`: удалённые из библиотеки возвращаются, правленые не дублируются."""
-    added = _install(uid, lang, refill=True)
-    log.info("роли учётки %d: добавлено умолчаний %d", uid, added)
-    return core.library_account_roles(state.DB, uid)
+    return core.chat_role_list(uid, lang, True)
 
 
 # ---- API учётки ------------------------------------------------------------------

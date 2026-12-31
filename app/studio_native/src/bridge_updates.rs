@@ -66,7 +66,7 @@ fn bridge_socket_frame<'py>(
 }
 
 #[pyfunction]
-fn bridge_reconnected<'py>(
+pub(super) fn bridge_reconnected<'py>(
     link: &Obj<'py>,
     frame: &Obj<'py>,
     state: Maps<'py>,

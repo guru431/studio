@@ -12,14 +12,14 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyclass]
-struct WorkerPipe {
+pub(super) struct WorkerPipe {
     tail: Vec<u8>,
 }
 
 #[pymethods]
 impl WorkerPipe {
     #[new]
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { tail: Vec::new() }
     }
 
@@ -38,7 +38,7 @@ impl WorkerPipe {
 
     // В основном цикле байты строки не превращаются в Python bytes и список строк.
     // Пустой блок означает EOF, в том числе для последней строки без перевода строки.
-    fn consume(
+    pub(super) fn consume(
         &mut self,
         block: &[u8],
         job: &Value<'_>,
@@ -74,7 +74,7 @@ pub(super) struct WorkerSchedule {
 #[pymethods]
 impl WorkerSchedule {
     #[new]
-    fn new(start: f64, lifetime: f64) -> Self {
+    pub(super) fn new(start: f64, lifetime: f64) -> Self {
         Self {
             start,
             lifetime,

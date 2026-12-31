@@ -6,13 +6,9 @@ from urllib.parse import unquote
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-import auth
-import documents
-import file_tools
-import forms
 import pdf_tools
 import state
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/my-files/tools")
 PROTOCOL = "2025-06-18"
@@ -51,37 +47,10 @@ def catalog():
 
 
 async def call(request, name, args):
-    pdf, operation, files, options = core.file_rpc_invocation(name, args, FILES, PDF, documents.DOC_MAX,
-                                                             documents.clean_name, PdfOptions)
-    if pdf:
-        result = await pdf_tools.execute_pdf(operation, request, files, **options)
-    else:
-        result = await file_tools.execute_files(operation, request, files, options)
-    if isinstance(result, Response):
-        return core.file_rpc_download(result.headers["content-disposition"], result.body, unquote)
-    return result
+    return await execute(core.file_rpc_call(request, name, args))
 
 
 @router.post("/mcp")
 async def mcp(request: Request):
-    issue = core.file_rpc_access(os.getenv("STUDIO_AITOOLS_MCP"), request.headers.get("origin", ""), state.CFG.origin)
-    if issue is not None:
-        raise HTTPException(issue)
-    raw = await forms.read_body(request, 30 << 20)
-    auth.recheck(request)
-    response, invocation = core.file_rpc_request(raw, PROTOCOL, PROMPTS, catalog, request, auth.recheck, Response)
-    if invocation is None:
-        return response
-    ident, name, arguments = invocation
-    try:
-        value = await call(request, name, arguments)
-    except (ValueError, KeyError, TypeError, RecursionError):
-        return core.file_rpc_result(ident, None, failed=False, invalid=True)
-    except HTTPException as exc:
-        response = core.file_rpc_failure(ident, exc)
-        if response is None:
-            raise
-    else:
-        response = core.file_rpc_result(ident, value, failed=False, invalid=False)
-    auth.recheck(request)
-    return response
+    return await execute(core.file_rpc_handle(request, os.getenv("STUDIO_AITOOLS_MCP"),
+                                             request.headers.get("origin", ""), state.CFG.origin))

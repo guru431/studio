@@ -100,7 +100,7 @@ fn cleaner_public_endpoint<'py>(
 }
 
 #[pyfunction]
-fn cleaner_speech_blocked<'py>(
+pub(super) fn cleaner_speech_blocked<'py>(
     uid: i64,
     dialog: &Obj<'py>,
     conn: &Obj<'py>,
@@ -214,7 +214,7 @@ fn cleaner_restore_settings<'py>(
 }
 
 #[pyfunction]
-fn cleaner_chat_connection<'py>(
+pub(super) fn cleaner_chat_connection<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     uid: &Obj<'py>,

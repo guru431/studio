@@ -86,7 +86,7 @@ pub(super) fn disk_collections<'py>(tree: &Value<'py>) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn disk_root_error(
+pub(super) fn disk_root_error(
     status: u16,
     tree: &Value<'_>,
 ) -> PyResult<Option<(u16, &'static str, &'static str)>> {

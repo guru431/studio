@@ -485,7 +485,136 @@ fn work_collect_evidence(uid: i64, body: Value, query: Value, request: Value) ->
     })
 }
 
+#[pyfunction]
+fn collect_with_slot(_slot: Value, uid: i64, body: Value, query: Value, request: Value) -> Task {
+    work_collect_evidence(uid, body, query, request)
+}
+
+#[pyfunction]
+fn work_find_evidence(uid: i64, body: Value, query: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let enabled = Python::attach(|py| -> PyResult<bool> {
+            Ok(body.bind(py).getattr("bases")?.is_truthy()? && query.is_truthy(py)?)
+        })?;
+        if !enabled {
+            return Ok(Python::attach(|py| PyDict::new(py).into_any().unbind()));
+        }
+        let found = io
+            .wait(|py| {
+                let slots = py.import("knowledge_records")?.getattr("SEARCH_SLOTS")?;
+                py.import("studio_native")?.call_method1(
+                    "within",
+                    (
+                        slots,
+                        wrap_pyfunction!(collect_with_slot, py)?,
+                        uid,
+                        body,
+                        query,
+                        &request,
+                    ),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            let result = found.bind(py).get_item(0)?;
+            let hits = found.bind(py).get_item(1)?;
+            py.import("auth")?.call_method1("recheck", (request,))?;
+            work_evidence(
+                uid,
+                result.cast()?,
+                &hits,
+                &py.import("knowledge_records")?.getattr("document")?,
+            )?;
+            Ok(result.unbind())
+        })
+    })
+}
+
+type Note = (Py<WorkRecords>, Py<PyDict>, Value);
+
+fn note(py: Python<'_>, uid: i64, id: &str) -> PyResult<Note> {
+    let app = py.import("work_notes")?;
+    let records = app
+        .call_method1("store", (uid,))?
+        .extract::<Py<WorkRecords>>()?;
+    let item = records.get().item(py, id, false, false)?;
+    let model = app
+        .getattr("Note")?
+        .call_method1("model_validate", (item.as_any().get_item("note")?,))?;
+    let note = model.call_method("model_dump", (), Some(&obj!(py,"mode"=>"json")))?;
+    Ok((records, item.unbind(), note.unbind()))
+}
+
+#[pyfunction]
+fn work_prepare_brief(uid: i64, id: String, body: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (records, item, query) = Python::attach(|py| -> PyResult<_> {
+            let (records, item, note) = note(py, uid, &id)?;
+            item.bind(py).set_item("note", &note)?;
+            let query = work_query(note.bind(py), body.bind(py).getattr("query")?.extract()?)?;
+            Ok((records, item, query))
+        })?;
+        let sources = io
+            .wait(|py| {
+                py.import("work_notes")?
+                    .call_method1("evidence", (uid, &body, &query, request))
+            })
+            .await?;
+        Python::attach(|py| {
+            let result = work_brief(
+                records.get(),
+                item.bind(py),
+                body.bind(py),
+                &query,
+                sources.bind(py).cast()?,
+            )?;
+            Ok(result.into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn work_prepare_package(uid: i64, id: String, request: Value, limit: usize) -> Task {
+    Task::new(move |io| async move {
+        let (records, item, plan, output, archive) = Python::attach(|py| -> PyResult<_> {
+            let (records, item, note) = note(py, uid, &id)?;
+            let app = py.import("work_notes")?;
+            let plan = Py::new(
+                py,
+                WorkPackage::new(note.bind(py), &app.getattr("HTTPException")?)?,
+            )?;
+            let output = app.call_method0("BytesIO")?;
+            let archive = app.call_method1("ZipFile", (&output, "w"))?;
+            Ok((records, item, plan, output.unbind(), archive.unbind()))
+        })?;
+        let collected = io
+            .wait(|py| {
+                let op = work_collect_package(
+                    uid,
+                    request,
+                    plan.clone_ref(py),
+                    archive.clone_ref(py),
+                    output.clone_ref(py),
+                    limit,
+                );
+                py.import("studio_native")?.call_method1("execute", (op,))
+            })
+            .await;
+        Python::attach(|py| {
+            archive.call_method0(py, "close")?;
+            collected?;
+            let document = py.import("knowledge_records")?.getattr("document")?;
+            plan.try_borrow(py)?
+                .verify(records.get(), item.bind(py), &document)?;
+            output.call_method0(py, "getvalue")
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(work_find_evidence, m)?)?;
+    m.add_function(wrap_pyfunction!(work_prepare_brief, m)?)?;
+    m.add_function(wrap_pyfunction!(work_prepare_package, m)?)?;
     m.add_function(wrap_pyfunction!(work_collect_package, m)?)?;
     m.add_function(wrap_pyfunction!(work_lookup, m)?)?;
     m.add_function(wrap_pyfunction!(work_collect_evidence, m)?)?;

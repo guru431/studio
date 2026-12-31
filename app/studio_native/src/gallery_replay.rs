@@ -146,7 +146,7 @@ pub(super) fn photo_restart_job<'py>(
 }
 
 #[pyfunction]
-fn photo_shutdown(
+pub(super) fn photo_shutdown(
     jobs: &Value<'_>,
     interrupted: &str,
     restarting: &str,

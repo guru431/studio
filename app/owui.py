@@ -48,7 +48,6 @@ import clock
 import cleaner_route
 import documents
 import lock_policy
-import media
 import operations
 import owui_link
 from owui_link import CLOSED_WATCH as _CLOSED_WATCH, OFFLINE, RELOGIN
@@ -260,13 +259,7 @@ async def _confirm(acc, sha256: str | None, pinned: str | None = None) -> str:
     """PEM сертификата сервера, если его отпечаток — `sha256`; иначе 409 `certificate` с отпечатком сервера. Сервер
     показал ровно закреплённый `pinned`, а проверку он не прошёл — 502 `owui_certificate`: подтверждать нечего, иначе
     владелец подтверждал бы тот же отпечаток без конца."""
-    try:
-        der = await upstream.fetch_certificate(acc, acc.base_url)
-    except upstream.UpstreamRefused as e:
-        raise HTTPException(422, {"code": "unlisted", "message": upstream.refused_words(e, acc)}) from None
-    except (OSError, TimeoutError):
-        raise HTTPException(503, OFFLINE) from None
-    return _replies.certificate(acc, der, (pinned, sha256), (ssl, _certificate_info), (CERT_WORDS, PINNED_BROKEN))
+    return await execute(core.owui_fetch_certificate(acc, sha256, pinned))
 
 
 @asynccontextmanager
@@ -323,15 +316,7 @@ async def _session(acc, login_token: str) -> dict:
 
 async def _config_trusting(acc, sha256: str | None) -> Account:
     """`_config` с версией в снимке; сертификат https, не принятый системными корнями, — по отпечатку `sha256`."""
-    try:
-        version = await _config(acc)
-    except httpx.HTTPError as e:
-        if not _untrusted(e) or acc.cert_pem:
-            raise
-        acc = acc.with_certificate(await _confirm(acc, sha256))
-        async with _errors(acc):
-            version = await _config(acc)
-    return acc.with_version(version)
+    return await execute(core.owui_configure(acc, sha256))
 
 
 def _attempt(uid: int):
@@ -341,26 +326,11 @@ def _attempt(uid: int):
 
 async def _revoke(acc) -> None:
     """Отозвать сессию учётки в Open WebUI — по возможности: недоступный сервер или `relogin` удалению не мешают."""
-    try:
-        session_id = _owui_id(owui_tokens.load(acc.id).session_id, NO_CHAT)
-        response = await asyncio.wait_for(
-            call(acc, "DELETE", f"/api/v1/auths/sessions/{session_id}", timeout=REVOKE_SEC), REVOKE_SEC)
-        log.info("owui %d: отзыв сессии — код %d", acc.id, response.status_code)
-    except Exception as e:                     # любой отказ: строку всё равно удаляют
-        code = e.detail.get("code") if isinstance(e, HTTPException) and isinstance(e.detail, dict) else None
-        log.info("owui %d: сессия не отозвана (%s)", acc.id, code or type(e).__name__)
+    await execute(core.owui_end_session(acc, None))
 
 
 async def _revoke_issued(acc, session_id: str, token: str | None) -> None:
-    target = acc.revoke(session_id, token, REVOKE_SEC)
-    if target is None:
-        return
-    url, options = target
-    try:
-        response = await upstream.request(acc, "DELETE", url, **options)
-        log.info("owui %d: отзыв сессии — код %d", acc.id, response.status_code)
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        log.info("owui %d: сессия не отозвана (%s)", acc.id, type(e).__name__)
+    await execute(core.owui_end_session(acc, (session_id, token)))
 
 
 async def drop_user(uid: int, *, revoke: bool = True) -> None:
@@ -377,17 +347,12 @@ _owui_id = _replies.identifier
 
 @router.get("/accounts/{aid}/tree")
 async def tree(aid: int, request: Request):
-    acc = load(request.state.user.id, aid)
-    pinned, folders, chats = await asyncio.gather(
-        call(acc, "GET", "/api/v1/chats/pinned"), call(acc, "GET", "/api/v1/folders/"),
-        call(acc, "GET", "/api/v1/chats/", params={"page": 1}))
-    return core.owui_tree_view(acc, pinned, folders, chats, _chats, _replies.folders)
+    return await execute(core.owui_tree(load(request.state.user.id, aid)))
 
 
 @router.get("/accounts/{aid}/chats")
 async def chat_page(aid: int, request: Request, page: int = Query(1, ge=1, le=10000)):
-    acc = load(request.state.user.id, aid)
-    return {"chats": _chats(acc, await call(acc, "GET", "/api/v1/chats/", params={"page": page}))}
+    return await execute(core.owui_list_chats(load(request.state.user.id, aid), page, None))
 
 
 @router.get("/accounts/{aid}/folders/{fid}/chats")
@@ -398,11 +363,7 @@ async def folder_chats(aid: int, fid: str, request: Request):
 
 @router.post("/accounts/{aid}/search")
 async def search(aid: int, body: SearchIn, request: Request):
-    acc = load(request.state.user.id, aid)
-    text = body.text.strip()
-    if not text:
-        return {"chats": []}
-    return {"chats": _chats(acc, await call(acc, "GET", "/api/v1/chats/search", params={"text": text}))}
+    return await execute(core.owui_list_chats(load(request.state.user.id, aid), None, body.text))
 
 
 @router.get("/accounts/{aid}/models")
@@ -420,10 +381,7 @@ async def read_chat(acc, chat: str) -> dict:
 
 @router.get("/accounts/{aid}/chats/{chat}", response_model=dict[str, Any])
 async def chat_view(aid: int, chat: str, request: Request):
-    acc = load(request.state.user.id, aid)
-    view = await read_chat(acc, chat)
-    tasks = await call(acc, "GET", f"/api/tasks/chat/{chat}")
-    return _replies.activity(view, tasks, upstream.json_body)
+    return await execute(core.owui_chat_activity(load(request.state.user.id, aid), chat))
 
 
 def chat_lock(aid: int, chat: str) -> asyncio.Lock:
@@ -448,14 +406,10 @@ async def pin_chat(aid: int, chat: str, body: ChatPinIn, request: Request):
 
 @router.delete("/accounts/{aid}/chats/{chat}", status_code=204)
 async def delete_chat(aid: int, chat: str, request: Request):
-    from chat_shares import OWUI
-
     acc = load(request.state.user.id, aid)
     chat = _owui_id(chat, NO_CHAT)
     async with chat_lock(aid, chat):
-        auth.recheck(request)
-        response = await call(acc, "DELETE", f"/api/v1/chats/{chat}")
-        _replies.deleted_chat(state.DB, acc, chat, response, owui_link.forget_chat, OWUI)
+        await execute(core.owui_remove_chat(acc, chat, request))
 
 
 class _Relay(StreamingResponse):
@@ -483,10 +437,7 @@ async def file_content(aid: int, fid: str, request: Request):
     acc = load(request.state.user.id, aid)
     fid = _owui_id(fid, NO_FILE)
     async with AsyncExitStack() as stack:
-        response = await _open(acc, f"/api/v1/files/{fid}/content", stack)
-        mime, headers = _replies.file(acc, response)
-        chunks = stream(core.owui_stream_file(response, acc, request, media.CHUNK))
-        return _Relay(stack.pop_all(), chunks, media_type=mime, headers=headers)
+        return await execute(core.owui_relay(acc, fid, request, stack))
 
 
 # ---- отправка ------------------------------------------------------------------------------------------------------
@@ -518,11 +469,7 @@ def require_delivery():
 
 
 async def _send(acc, body: SendIn, chat: str | None, parent: str | None, request: Request) -> tuple[str | None, str, bool]:
-    if not body.files:
-        return await _send_turn(acc, body, chat, parent, request)
-    async with _file_lock(acc.id):
-        auth.recheck(request)
-        return await _send_turn(acc, body, chat, parent, request)
+    return await execute(core.owui_send_checked(acc, body, chat, parent, request))
 
 
 async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
@@ -536,17 +483,12 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
 
 @router.post("/accounts/{aid}/chats", status_code=201)
 async def new_chat(aid: int, body: SendIn, request: Request):
-    acc = load(request.state.user.id, aid)
-    chat, message_id, _ = await _send(acc, body, None, None, request)
-    return {"chat_id": chat, "message_id": message_id}
+    return await execute(core.owui_message(load(request.state.user.id, aid), body, None, request))
 
 
 @router.post("/accounts/{aid}/chats/{chat}/messages")
 async def send_message(aid: int, chat: str, body: ContinueIn, request: Request):
-    acc = load(request.state.user.id, aid)
-    chat = _owui_id(chat, NO_CHAT)
-    _, message_id, queued = await _send(acc, body, chat, _owui_id(body.parent_id, NO_CHAT), request)
-    return {"message_id": message_id, "queued": queued}
+    return await execute(core.owui_message(load(request.state.user.id, aid), body, chat, request))
 
 
 @router.post("/accounts/{aid}/chats/{chat}/stop", status_code=204)
@@ -586,9 +528,7 @@ async def discard_file(aid: int, fid: str, request: Request):
     acc = load(request.state.user.id, aid)
     fid = _owui_id(fid, NO_FILE)
     async with _file_lock(aid):
-        auth.recheck(request)
-        await _delete_remote_file(acc, fid, draft=True)
-        core.owui_forget_draft(state.DB, aid, fid)
+        await execute(core.owui_remove_draft(acc, aid, fid, request))
     return Response(status_code=204)
 
 
@@ -600,11 +540,7 @@ async def upload(aid: int, request: Request):
     страница Open WebUI грузит без обработки (`?process=false`) и не ждёт — так и здесь: её статус остаётся
     `pending`, а обработка картинки как документа кончается `failed`."""
     acc = load(request.state.user.id, aid)
-    require_delivery()
-    names = unquote, documents.clean_name
-    incoming = await execute(core.owui_receive_file(request, FILE_MAX, names))
-    published = await execute(core.owui_publish_file(acc, request, incoming))
-    return published if published is not None else Response(status_code=204)
+    return await execute(core.owui_upload(acc, request, FILE_MAX, (unquote, documents.clean_name)))
 
 
 # ---- поток на страницу ---------------------------------------------------------------------------------------------
@@ -673,13 +609,7 @@ async def connect(body: ConnectIn, request: Request):
 async def _login_flow(uid, account, body, email, existing, known):
     """Отдельная попытка входа. На новом подключении привязку сертификата подтверждает владелец."""
     with _attempt(uid):
-        if not existing:
-            async with _errors(account):
-                account = await _config_trusting(account, body.cert_sha256)
-        async with _errors(account):
-            if existing:
-                account = await _config_trusting(account, None)
-            return await execute(core.owui_issue_session(account, uid, email, body.password, existing, known))
+        return await execute(core.owui_authenticate(uid, account, body, email, existing, known))
 
 
 @router.patch("/accounts/{aid}")

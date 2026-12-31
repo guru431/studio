@@ -101,9 +101,7 @@ def waiting_step(kind: str, view: dict) -> dict:
     """Шаг вызова, на котором ход встал на паузу (`waiting`): вопрос или инструмент видны странице сразу. Текст — уже
     для снятой паузы (вопрос с UNANSWERED, вызов с аргументами — NOT_RUN): пока пауза открыта, модели он не уходит
     (продолжение берёт сообщения из payload и пишет вместо шага итог), снятую — отдаёт следующий ход (`_unanswer`)."""
-    if kind == "ask":
-        return core.question_step(view, None, UNANSWERED, True)
-    return core.pending_step(view, True, MEMORY_REFUSED, NOT_RUN)
+    return core.chat_pending_step(kind, view, None, None)
 
 
 def _unanswer(message_id: str) -> None:
@@ -113,10 +111,7 @@ def _unanswer(message_id: str) -> None:
 
 
 def _payload(row, column: str = "payload") -> "dict | None":
-    try:
-        return core.json_decode(security.decrypt(row[column].encode("ascii")))
-    except (InvalidToken, ValueError):
-        return None
+    return core.chat_pending_content(row, column)
 
 
 def _expire(row) -> None:
@@ -143,9 +138,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
 
 def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dict:
     """Шаг вызова, на котором стояла пауза, когда его не запускают: отказ подтверждению или ответ на вопрос."""
-    if kind == "ask":
-        return answer_step(view, action, answer)
-    return core.pending_step(view, False, MEMORY_REFUSED, REFUSED)
+    return core.chat_pending_step(kind, view, action, answer)
 
 
 # ---- push и напоминание о ждущей карточке (спека 2026-11-25, п. 20) ----------------------------------------
@@ -153,10 +146,7 @@ def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dic
 def notify(user_id: int, chat_id: str) -> None:
     """Ход встал на паузу: push вида `ask` без содержимого (ни вопроса, ни инструмента) в диалог — сессиям, чья
     страница не на экране, и устройствам, где вид не снят и не идут тихие часы. Диалог в корзине — молча."""
-    if core.dialog_visible(state.DB, chat_id) is None:
-        return
-    push.notify_later(user_id, push.DECISION_NOTICE, f"chat/{chat_id}", f"chat-ask-{chat_id}", title=push.STUDIO,
-                      quiet=True, kind="ask")
+    core.chat_notify_pending(user_id, chat_id)
 
 
 def remind() -> None:
@@ -167,19 +157,11 @@ def remind() -> None:
     повтор, а не съедают его. Устройство, чья страница на экране, — как взгляд: его отсчёт начинается заново.
     Пауза невыбранного варианта ответа (`messages.unchosen`: карточки не видно) не напоминает. Счёт — в памяти
     (SENT): перезапуск службы начинает его заново, отсчёт — не раньше STARTED."""
-    now = clock.NOW()
-    with sections.transaction():
-        core.dialog_expire_pending(state.DB, now, PENDING_TTL_SEC, _expire)
-    core.dialog_dispatch_reminders(state.DB, SENT, (now, STARTED, REMIND_TIMES), PENDING_TTL_SEC, push)
+    core.chat_remind()
 
 
 async def _reminders() -> None:
-    while True:
-        await clock.SLEEP(REMIND_TICK_SEC)
-        try:
-            remind()
-        except Exception as e:           # noqa: BLE001 — напоминания не должны вставать
-            log.warning("напоминания чата: сбой (%s)", type(e).__name__)
+    await execute(core.chat_reminder_loop())
 
 
 def start_reminders() -> asyncio.Task:
@@ -191,6 +173,4 @@ def start_reminders() -> asyncio.Task:
 def answer_step(view: dict, action: str, answer: "str | None") -> dict:
     """Шаг ответа на вопрос: модели — JSON `{"question", "answer": текст}`, отказ — `{"question", "answer": null,
     "note": NO_ANSWER}`: вопрос — в результате, следующие ходы видят его в истории (chat_core.compose)."""
-    if action == "answer":
-        return core.question_step(view, answer, None, False)
-    return core.question_step(view, None, NO_ANSWER, False)
+    return core.chat_pending_step("ask", view, action, answer)

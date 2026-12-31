@@ -310,23 +310,14 @@ def forget_user(user_id: int) -> None:
 async def settle_user(user_id: int) -> bool:
     """Ждать конца заданий пользователя (после forget_user они сами освобождают карту) не дольше
     SETTLE_SEC; True — все кончились."""
-    deadline = clock.NOW() + SETTLE_SEC
-    while core.photo_tasks(JOBS.values(), user_id):
-        if clock.NOW() >= deadline:
-            return False
-        await clock.SLEEP(1)
-    return True
+    return await execute(core.photo_settle_owner(user_id))
 
 
 async def stop() -> None:
     """Остановка службы: идущие задания отменяются и успевают записать итог до закрытия базы; строки
     серии в очереди — «прервано перезапуском» здесь же: откат install.sh вернул бы код, чей recover()
     о `queued` не знает, и строки остались бы неудаляемыми. Итог — RESTARTING (п. 10 шапки), у повтора — INTERRUPTED."""
-    tasks = core.photo_tasks(JOBS.values())   # у серии задача одна на все строки
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
-    core.photo_shutdown(JOBS.values(), INTERRUPTED, RESTARTING, clock.NOW, _store)
+    await execute(core.photo_stop_all())
 
 
 # ---- ввод: форма, фото, маска --------------------------------------------------
@@ -445,14 +436,7 @@ async def description_received(job_id: str, request: Request):
 @router.post("/translations", status_code=202)
 async def create_translation(request: Request):
     """Промпт на английский: поле фото заменит ответ модели, выбранной для перевода промптов."""
-    uid = request.state.user.id
-    conn, model = _photo_operation(uid, "description", "translate")
-    ensure_idle(uid)
-    try:
-        body = TranslationIn.model_validate_json(await forms.read_body(request, JSON_MAX))
-    except ValidationError:
-        raise HTTPException(422, {"code": "input", "message": "нужен промпт до 24000 знаков"}) from None
-    return core.photo_launch_text(uid, (conn, model), body.prompt, None)
+    return await execute(core.photo_translate_prompt(request.state.user.id, request))
 
 
 @router.get("/translations/{job_id}")
@@ -514,13 +498,7 @@ async def variants(image_id: str, request: Request):
 async def cancel_job(job_id: str, request: Request):
     """Запрос к шлюзу не обрывается (обрыв до slot-gate не доходит): задание ждёт его конца,
     выбрасывает картинку и освобождает карту само — см. run_job. Описание отменяется так же."""
-    uid = request.state.user.id
-    if remote := _mcp_photo_row(uid, job_id, status=True):
-        from mcp_sections import cancel_gallery
-        await cancel_gallery(uid, "photo", remote["mcp_job_id"])
-        return {"state": _mcp_photo_out(_mcp_photo_row(uid, job_id, status=True))["state"]}
-    # При отмене серии снимаем весь остаток, даже если нажатая строка уже кончилась.
-    return core.photo_cancel_series(uid, job_id, JOBS, _prune, _row, _cancel)
+    return await execute(core.photo_cancel_request(request.state.user.id, job_id))
 
 
 @router.delete("/{image_id}", status_code=204)
@@ -531,7 +509,6 @@ async def delete_image(image_id: str, request: Request):
                                 (_mcp_photo_row, _mcp_photo_out, _row, clock.NOW), HTTPException):
         log.info("картинка %s: в корзине", image_id[:8])
     return Response(status_code=204)
-
 
 
 async def purge(user_id: int, item_id: str) -> None:
@@ -562,23 +539,11 @@ async def free_models(conn: Connection) -> bool:
 
 
 async def _prepare_slots(conn, job, strict):
-    try:
-        async with asyncio.timeout(RELEASE_BUDGET_SEC):
-            await execute(core.photo_prepare_slots(conn, job, strict))
-    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused) as exc:
-        if strict:
-            raise core.photo_gateway_failure(conn, exc, None, True) from None
-        return False
-    return True
+    return await execute(core.photo_release_slots(conn, job, strict))
 
 
 async def release_description(conn: Connection, model: str | None = None) -> httpx.Response | None:
-    model = model or model_options.operation(conn, "photo", "description")
-    if model is not None:
-        option = model_options.get(conn, "photo", model)
-        release_id = option.get("release_id") or model_options.api_id(conn, "photo", model)
-        return await _slot(conn, "/images/descriptions/release", SHORT_TIMEOUT_SEC, json={"model": release_id})
-    return None
+    return await execute(core.photo_release_description(conn, model))
 
 
 def _png(body: dict, *, external=False) -> "tuple[bytes, int | None]":

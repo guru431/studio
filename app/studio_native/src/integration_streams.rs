@@ -12,49 +12,61 @@ use pyo3::types::PyDict;
 
 #[pyfunction]
 fn cleaner_read_events(feed: Py<CleanerEvents>, response: Value, refused: Value) -> Task {
-    Task::new(move |io| async move {
-        let lines = Python::attach(|py| {
-            if !response.bind(py).getattr("is_success")?.is_truthy()? {
-                return Err(PyErr::from_value(
-                    refused
-                        .bind(py)
-                        .call1(("Не удалось прочитать ответ Cleaner", 502))?,
-                ));
-            }
-            response
-                .bind(py)
-                .call_method0("aiter_lines")?
-                .call_method0("__aiter__")
-                .map(Bound::unbind)
-        })?;
-        while let Some(line) = io.next(&lines).await? {
-            let item = Python::attach(|py| {
-                let mut feed = feed.try_borrow_mut(py)?;
-                match feed.feed(line.bind(py).cast()?) {
-                    Err(e) if e.is_instance_of::<PyValueError>(py) => Err(PyErr::from_value(
-                        refused.bind(py).call1((e.value(py).str()?, 502))?,
-                    )),
-                    other => other?.map(|event| event.into_py_any(py)).transpose(),
-                }
-            })?;
-            if let Some(item) = item {
-                io.emit(item).await?;
-            }
+    Task::new(move |io| async move { forward_cleaner(&io, &feed, response, refused).await })
+}
+
+pub(crate) async fn forward_cleaner(
+    io: &Io,
+    feed: &Py<CleanerEvents>,
+    response: Value,
+    refused: Value,
+) -> PyResult<Value> {
+    let lines = Python::attach(|py| {
+        if !response.bind(py).getattr("is_success")?.is_truthy()? {
+            return Err(PyErr::from_value(
+                refused
+                    .bind(py)
+                    .call1(("Не удалось прочитать ответ Cleaner", 502))?,
+            ));
         }
-        Python::attach(|py| {
-            if !feed.try_borrow(py)?.done {
-                return Err(PyErr::from_value(refused.bind(py).call1((
-                    "Cleaner оборвал ответ: сохранена полученная часть",
-                    502,
-                ))?));
+        response
+            .bind(py)
+            .call_method0("aiter_lines")?
+            .call_method0("__aiter__")
+            .map(Bound::unbind)
+    })?;
+    while let Some(line) = io.next(&lines).await? {
+        let item = Python::attach(|py| {
+            let mut feed = feed.try_borrow_mut(py)?;
+            match feed.feed(line.bind(py).cast()?) {
+                Err(e) if e.is_instance_of::<PyValueError>(py) => Err(PyErr::from_value(
+                    refused.bind(py).call1((e.value(py).str()?, 502))?,
+                )),
+                other => other?.map(|event| event.into_py_any(py)).transpose(),
             }
-            Ok(py.None())
-        })
+        })?;
+        if let Some(item) = item {
+            io.emit(item).await?;
+        }
+    }
+    Python::attach(|py| {
+        if !feed.try_borrow(py)?.done {
+            return Err(PyErr::from_value(refused.bind(py).call1((
+                "Cleaner оборвал ответ: сохранена полученная часть",
+                502,
+            ))?));
+        }
+        Ok(py.None())
     })
 }
 
 #[pyfunction]
-fn owui_stream_file(response: Value, account: Value, request: Value, chunk: usize) -> Task {
+pub(crate) fn owui_stream_file(
+    response: Value,
+    account: Value,
+    request: Value,
+    chunk: usize,
+) -> Task {
     Task::new(move |io| async move {
         let blocks = Python::attach(|py| {
             let sizes = obj!(py, "chunk_size" => chunk);
@@ -134,7 +146,7 @@ fn owui_event_feed(
 /// На внешнем потоке проверяется верхняя граница. При сохранении в историю
 /// дополнительно отклоняется пустой поток, включая поток пустых блоков.
 #[pyfunction]
-fn mcp_file_bytes(source: Value, maximum: Option<usize>) -> Task {
+pub(crate) fn mcp_file_bytes(source: Value, maximum: Option<usize>) -> Task {
     Task::new(move |io| async move {
         let iter = Python::attach(|py| source.call_method0(py, "__aiter__"))?;
         let mut size = 0usize;

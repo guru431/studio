@@ -35,7 +35,7 @@ fn expired(refuse: &Obj<'_>) -> PyErr {
 }
 
 #[pyfunction]
-fn workspace_visualization<'py>(
+pub(super) fn workspace_visualization<'py>(
     request: &Obj<'py>,
     target: (i64, Obj<'py>),
     body: &Obj<'py>,
@@ -127,7 +127,7 @@ fn workspace_frame_ready<'py>(
 }
 
 #[pyfunction]
-fn workspace_web_kind(path: &str, refuse: &Obj<'_>) -> PyResult<&'static str> {
+pub(super) fn workspace_web_kind(path: &str, refuse: &Obj<'_>) -> PyResult<&'static str> {
     preview_web_kind(path).ok_or_else(|| {
         denied(
             refuse,
@@ -139,7 +139,7 @@ fn workspace_web_kind(path: &str, refuse: &Obj<'_>) -> PyResult<&'static str> {
 }
 
 #[pyfunction]
-fn workspace_web_document<'py>(
+pub(super) fn workspace_web_document<'py>(
     request: &Obj<'py>,
     target: (i64, Obj<'py>),
     kind: &Obj<'py>,

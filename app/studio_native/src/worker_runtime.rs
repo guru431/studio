@@ -145,7 +145,7 @@ fn worker_new_state(
 }
 
 #[pyfunction]
-fn worker_open_job<'py>(
+pub(super) fn worker_open_job<'py>(
     directory: &V<'py>,
     job: &V<'py>,
 ) -> PyResult<(String, bool, bool, V<'py>)> {
@@ -158,7 +158,7 @@ fn worker_open_job<'py>(
 }
 
 #[pyfunction]
-fn worker_path_env<'py>(
+pub(super) fn worker_path_env<'py>(
     job: &V<'py>,
     base: &D<'py>,
     home: &V<'py>,
@@ -184,7 +184,7 @@ fn worker_path_env<'py>(
 }
 
 #[pyfunction]
-fn worker_quota(job: &V<'_>, entries: &V<'_>, library: &V<'_>) -> PyResult<()> {
+pub(super) fn worker_quota(job: &V<'_>, entries: &V<'_>, library: &V<'_>) -> PyResult<()> {
     let available = library
         .call_method1("usage", (entries,))?
         .get_item("free")?;
@@ -205,6 +205,17 @@ fn worker_step(
     now: &V<'_>,
     mut schedule: PyRefMut<'_, WorkerSchedule>,
 ) -> PyResult<(&'static str, bool)> {
+    poll_worker(job, reader, index, count, now, &mut schedule)
+}
+
+pub(super) fn poll_worker(
+    job: &V<'_>,
+    reader: &V<'_>,
+    index: usize,
+    count: usize,
+    now: &V<'_>,
+    schedule: &mut WorkerSchedule,
+) -> PyResult<(&'static str, bool)> {
     if reader.call_method0("done")?.is_truthy()? {
         reader.call_method0("result")?;
     }
@@ -222,7 +233,7 @@ fn worker_step(
 }
 
 #[pyfunction]
-fn worker_edit_commands<'py>(
+pub(super) fn worker_edit_commands<'py>(
     job: &V<'py>,
     options: &V<'py>,
     services: &D<'py>,
@@ -290,7 +301,7 @@ pub(super) fn worker_repeat_command<'py>(
 }
 
 #[pyfunction]
-fn worker_finish_job(
+pub(super) fn worker_finish_job(
     job: &V<'_>,
     files: &Bound<'_, PyList>,
     failed: bool,
@@ -321,7 +332,12 @@ fn worker_finish_job(
 }
 
 #[pyfunction]
-fn worker_expire_audio(directory: &V<'_>, now: f64, lifetime: f64, rmtree: &V<'_>) -> PyResult<()> {
+pub(super) fn worker_expire_audio(
+    directory: &V<'_>,
+    now: f64,
+    lifetime: f64,
+    rmtree: &V<'_>,
+) -> PyResult<()> {
     let folders = directory.call_method1("glob", ("job-*",))?;
     for folder in worker_expired(&folders, now, lifetime)? {
         remove(&folder, rmtree)?;
@@ -330,7 +346,7 @@ fn worker_expire_audio(directory: &V<'_>, now: f64, lifetime: f64, rmtree: &V<'_
 }
 
 #[pyfunction]
-fn worker_restore_library(
+pub(super) fn worker_restore_library(
     path: &V<'_>,
     job: &V<'_>,
     status: &V<'_>,
@@ -362,7 +378,7 @@ fn worker_restore_library(
 }
 
 #[pyfunction]
-fn worker_cancel_staged(path: &V<'_>, work: &V<'_>, rmtree: &V<'_>) -> PyResult<()> {
+pub(super) fn worker_cancel_staged(path: &V<'_>, work: &V<'_>, rmtree: &V<'_>) -> PyResult<()> {
     child(path, "cookies.txt")?.call_method(
         "unlink",
         (),

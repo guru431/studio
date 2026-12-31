@@ -87,25 +87,14 @@ class ProfileIn(BaseModel):
         return core.profile_models(value, sections.MODELS_MAX, sections.MODEL_MAX)
 
 
-def _no_cleaner(conn: connections.Connection) -> None:
-    if conn.cleaner:
-        raise HTTPException(422, {"code": "cleaner", "message": "у подключения Cleaner профиля нет"})
-
-
 def get(owner_id: int | None, conn_id: int) -> dict:
     """Профиль своего подключения (`owner_id` None — общее, для администратора); чужое — 404."""
-    conn = connections.get(owner_id, conn_id, own=True)
-    _no_cleaner(conn)
-    return core.provider_profile_document(state.DB, conn, None, clock.NOW, capabilities.profile)
+    return core.chat_profile(owner_id, conn_id, None)
 
 
 def put(owner_id: int | None, conn_id: int, body: ProfileIn) -> dict:
     """Профиль целиком; пустой — строка удаляется (`profile_set` снова ложь)."""
-    conn = connections.get(owner_id, conn_id, own=True)
-    _no_cleaner(conn)
-    view = core.provider_profile_document(state.DB, conn, body, clock.NOW, capabilities.profile)
-    log.info("подключение %d: профиль сохранён", conn.id)
-    return view
+    return core.chat_profile(owner_id, conn_id, body)
 
 
 def is_set(conn: connections.Connection) -> bool:
@@ -147,16 +136,14 @@ thinking_params = core.thinking_params
 def max_images(conn: connections.Connection, model: "str | None" = None) -> int:
     """Картинок на весь запрос к подключению: `max_images` профиля (модели, иначе подключения), иначе
     DEFAULT_MAX_IMAGES."""
-    return model_params(conn, model).get("max_images", DEFAULT_MAX_IMAGES)
+    return core.chat_profile_capacity(conn, model, False)
 
 
 def max_tools(conn: connections.Connection, model: str | None = None) -> int:
     """Инструментов MCP на запрос хода к подключению (отбор — `mcp_client.Tools.discover`; встроенные и «Интернета»
     идут сверх него): `max_tools` профиля (модели, иначе подключения), иначе локальной модели хода
     (`sections.is_local`) — `mcp_client.LOCAL_MAX_TOOLS`, иначе `mcp_client.MAX_TOOLS`."""
-    import mcp_client                      # здесь, не при загрузке: mcp_client сам зовёт profiles в ходе
-    saved = model_params(conn, model).get("max_tools")
-    return core.profile_tool_count(conn, model, saved, mcp_client.LOCAL_MAX_TOOLS, mcp_client.MAX_TOOLS, sections.is_local)
+    return core.chat_profile_capacity(conn, model, True)
 
 
 def text_of(conn: connections.Connection) -> str:
@@ -172,8 +159,7 @@ def refusal(text: str, params: dict, *, sampling=()) -> "str | None":
     """Слова отказа, если ответ 400 называет отправленный параметр профиля вместе с признаком отказа
     (`REJECTED`); иначе None. Одного имени мало: ошибка длины контекста vLLM называет `max_tokens`. Параметр уровня
     рассуждения (`reasoning_effort`, `reasoning`) — слова EFFORT_REFUSED: он не из профиля, а из выбора диалога."""
-    name = core.rejected_param(text, params, REJECTED)
-    return core.profile_refusal(name, sampling, EFFORT_PARAMS, (EFFORT_REFUSED, SAMPLING_REFUSED, REFUSED))
+    return core.chat_profile_refusal(text, params, sampling)
 
 
 # ---- API своего профиля ---------------------------------------------------------

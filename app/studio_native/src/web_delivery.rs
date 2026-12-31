@@ -98,7 +98,7 @@ fn web_fetch(
 }
 
 #[pyfunction(signature=(url, response, redirects, torrent, feeds=None))]
-fn web_page_response(
+pub(super) fn web_page_response(
     url: &str,
     response: &Obj<'_>,
     redirects: &Obj<'_>,
@@ -186,7 +186,7 @@ pub(crate) fn web_video_retry(outcome: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn web_video_output<'py>(
+pub(super) fn web_video_output<'py>(
     outcome: &Obj<'py>,
     words: &Obj<'py>,
     error: &Obj<'py>,

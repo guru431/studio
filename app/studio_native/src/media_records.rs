@@ -115,7 +115,7 @@ pub(super) fn media_archive_expire(archives: &Dict<'_>, now: f64, ttl: f64) -> P
 }
 
 #[pyfunction]
-fn media_archive_create<'py>(
+pub(super) fn media_archive_create<'py>(
     archives: &Dict<'py>,
     uid: &Value<'py>,
     token: &Value<'py>,

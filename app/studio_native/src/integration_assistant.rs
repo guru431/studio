@@ -279,7 +279,45 @@ fn mcp_run_chat(
     })
 }
 
+#[pyfunction]
+fn mcp_ask_chat(
+    py: Python<'_>,
+    scope: (Value, Value),
+    model: Value,
+    messages: Value,
+    destination: (Value, Value),
+    options: (Py<PyDict>, bool),
+    accepted: Value,
+) -> PyResult<Task> {
+    let (uid, sid) = scope;
+    let (target, tool) = destination;
+    let app = py.import("mcp_sections")?;
+    app.call_method0("require_chat_policy")?;
+    let client = app.getattr("mcp")?;
+    let item = client.call_method1("row", (&uid, &sid))?;
+    let query = crate::mcp_chat_service::mcp_chat_request(
+        sid.bind(py),
+        &item,
+        target.bind(py),
+        model.bind(py),
+        messages.bind(py).cast()?,
+        tool.bind(py).cast()?,
+        (options.0.into_bound(py), options.1),
+    )?;
+    let session = client.call_method("Session", (&item,), Some(&obj!(py, "uid"=>&uid)))?;
+    Ok(mcp_run_chat(
+        session.unbind(),
+        uid,
+        sid,
+        item.unbind(),
+        target,
+        query.into_any().unbind(),
+        accepted,
+    ))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_ask_chat, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_handshake, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_lookup_window, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_lookup_source, m)?)?;

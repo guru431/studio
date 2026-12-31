@@ -25,7 +25,6 @@
 """
 from code_transport import agent_access
 from pydantic import BaseModel
-import asyncio
 import bridge
 import clock
 import code_chats
@@ -36,7 +35,7 @@ import code_visualizations
 import mirror_groups
 import project_access
 import state
-from studio_native import core
+from studio_native import core, execute
 import studio_cli
 from code_chats import (
     HISTORY_PAGE, HISTORY_TAIL, IMAGES_MAX, NEW_CHATS, NEW_CHATS_PER_MIN, TEXT_MAX, TOO_MANY,
@@ -72,26 +71,13 @@ class NewProject(BaseModel):
 
 @router.post("/agents/{aid}/open", status_code=204)
 async def open_agent(aid: int, body: Open, request: Request):
-    agent = own_agent(request, aid, shared=True)
-    op, fields, event = REMOTE.open(request, agent, body.pin)
-    try:
-        await code_transport.ask(request, aid, op, **fields)
-    except HTTPException as e:
-        if event and e.detail["code"] in ("pin", "pin_locked"):
-            _event(request, agent, "pin_fail")
-        raise
-    if event:
-        _event(request, agent, event)
+    await execute(core.workspace_open_device(request, aid, body.pin))
     return Response(status_code=204)
 
 
 @router.get("/agents/{aid}/projects")
 async def projects(aid: int, request: Request):
-    agent = own_agent(request, aid, shared=True)
-    items = (await code_transport.ask(request, aid, "projects", refresh=request.query_params.get("refresh") == "true")).get("items")
-    # Участнику — роль и срок выдачи, владельцу — путь проекта и число копий.
-    return core.agent_project_rows(state.DB, items, agent, request.state.user.id, project_access.LIVE, clock.NOW,
-                                   (mirror_groups.project_counts, PATH_MAX))
+    return await execute(core.workspace_list_projects(request, aid))
 
 
 @router.get("/agents/{aid}/project-roots")
@@ -110,14 +96,7 @@ async def project_create(aid: int, body: NewProject, request: Request):
 
 @router.get("/agents/{aid}/projects/{pid}/summary")
 async def project_summary(aid: int, pid: str, request: Request):
-    code_transport.project_request(request, aid, pid)
-    options, last = REMOTE.summary(bridge.LINKS.get(aid), request.query_params)
-    data = await code_transport.ask(request, aid, "project_summary", project=pid, **options)
-    result = core.project_status(data, options["code_size"])
-    if last:
-        listing = await code_transport.ask(request, aid, "chats", project=pid, refresh=options["refresh"])
-        result.update(core.project_last(listing))
-    return result
+    return await execute(core.workspace_project_summary(request, aid, pid))
 
 
 class McpSettings(BaseModel):
@@ -127,39 +106,25 @@ class McpSettings(BaseModel):
 @router.get("/agents/{aid}/projects/{pid}/mcp")
 async def mcp_settings(aid: int, pid: str, request: Request,
                        engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
-    code_transport.project_request(request, aid, pid, owner=True, capability="mcp")
-    args = REMOTE.mcp(aid, pid, engine, None, bridge.ENGINE_FEATURES, require_engine_feature)
-    return _relay(await code_transport.ask(request, aid, "mcp_get", **args))
+    return _relay(await execute(core.workspace_project_mcp(request, aid, pid, engine, None)))
 
 
 @router.put("/agents/{aid}/projects/{pid}/mcp")
 async def save_mcp_settings(aid: int, pid: str, body: McpSettings, request: Request,
                             engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
-    code_transport.project_request(request, aid, pid, owner=True, capability="mcp")
-    args = REMOTE.mcp(aid, pid, engine, body.config, bridge.ENGINE_FEATURES, require_engine_feature)
-    return _relay(await code_transport.ask(request, aid, "mcp_save", **args))
+    return _relay(await execute(core.workspace_project_mcp(request, aid, pid, engine, body.config)))
 
 
 @router.get("/agents/{aid}/info")
 async def computer_info(aid: int, request: Request):
-    from computer_info import clean
-
-    own_agent(request, aid)
-    require_capability(aid, "computer_info")
-    data = await code_transport.ask(request, aid, "computer_info")
-    link = bridge.LINKS.get(aid)
-    return _BridgeJSON(clean(data, connection_ip=link.ip if link is not None else None),
-                       headers={"Cache-Control": "no-store"})
+    data = await execute(core.workspace_machine_report(request, aid, "computer_info"))
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
 @router.get('/agents/{aid}/terminal')
 async def terminal_info(aid: int, request: Request):
-    from terminal_links import clean
-
-    project_access.owner(request, aid)
-    REMOTE.terminal(aid, bridge.LINKS, require_capability)
-    data = await code_transport.ask(request, aid, 'terminal_info')
-    return _BridgeJSON(REMOTE.terminal_links(data, clean), headers={'Cache-Control': 'no-store'})
+    data = await execute(core.workspace_terminal_request(request, aid, None))
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
 class TerminalFrame(BaseModel, extra="forbid", strict=True):
@@ -173,12 +138,7 @@ class TerminalFrame(BaseModel, extra="forbid", strict=True):
 
 @router.post("/agents/{aid}/terminal")
 async def terminal_exchange(aid: int, body: TerminalFrame, request: Request):
-    project_access.owner(request, aid)
-    require_capability(aid, "bridge_terminal")
-    if (body.action != "io" and body.data) or (body.action == "start" and body.seq) or len(body.data) % 4:
-        raise _refuse(422, "invalid", "Проверьте параметры терминала")
-    data = await code_transport.ask(request, aid, "terminal_io", **body.model_dump(),
-                                    passive=body.action != "start" and not body.data)
+    data = await execute(core.workspace_terminal_request(request, aid, body))
     return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
@@ -238,92 +198,55 @@ async def phone_pause(aid: int, pid: str, chat: str, request: Request, body: Pho
 
 @router.post("/agents/{aid}/studio-cli/install")
 async def install_studio_cli(aid: int, request: Request):
-    core.device_cli_install(request, aid, bridge.LINKS, (project_access.owner, studio_cli.require, _refuse))
-    data = await code_transport.ask(request, aid, "studio_install", studio_allowed=True)
-    return REMOTE.installation(bridge.LINKS.get(aid), data)
+    return await execute(core.workspace_install_cli(request, aid))
 
 
 @router.get('/agents/{aid}/software')
 async def software_versions(aid: int, request: Request, refresh: bool = False, inventory: bool = False):
-    from computer_info import software
-
-    own_agent(request, aid)
-    require_capability(aid, 'software_versions')
-    return _BridgeJSON(software(await code_transport.ask(request, aid, 'software_versions', refresh=refresh, passive=not refresh),
-                                inventory=inventory),
-                       headers={'Cache-Control': 'no-store'})
+    data = await execute(core.workspace_software(request, aid, refresh, inventory, None))
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
 @router.get('/agents/{aid}/self-check')
 async def self_check(aid: int, request: Request):
     """Самопроверка моста — только владельцу после PIN; ответ не сохраняется и в журнал не пишется."""
-    from computer_info import self_check as clean
-
-    own_agent(request, aid)
-    require_capability(aid, 'self_check')
-    return _BridgeJSON(clean(await code_transport.ask(request, aid, 'self_check')), headers={'Cache-Control': 'no-store'})
+    data = await execute(core.workspace_machine_report(request, aid, "self_check"))
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
 @router.get('/agents/{aid}/log')
 async def agent_log(aid: int, request: Request):
     """Последние строки `agent.log` — ретрансляция владельцу после PIN, без записи в базу и журнал."""
-    from computer_info import log_lines
-
-    own_agent(request, aid)
-    require_capability(aid, 'agent_log')
-    return _BridgeJSON(log_lines(await code_transport.ask(request, aid, 'agent_log')), headers={'Cache-Control': 'no-store'})
+    data = await execute(core.workspace_machine_report(request, aid, "agent_log"))
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
 @router.post('/agents/{aid}/software/{tool}/update')
 async def software_update(aid: int, tool: str, request: Request, installation: str | None = None, inventory: bool = False):
-    from computer_info import INSTALLATION, SOFTWARE, software
-
-    own_agent(request, aid)
-    selector = REMOTE.software(aid, tool, installation, (SOFTWARE, INSTALLATION), require_capability)
-    return _BridgeJSON(software(await code_transport.ask(request, aid, 'software_update', software=tool, **selector), inventory=inventory),
-                       headers={'Cache-Control': 'no-store'})
+    data = await execute(core.workspace_software(request, aid, None, inventory, (tool, installation)))
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
 @router.post('/agents/{aid}/software/cancel')
 async def software_update_cancel(aid: int, request: Request, inventory: bool = False):
-    from computer_info import software
-
-    own_agent(request, aid)
-    require_capability(aid, 'software_versions')
-    return _BridgeJSON(software(await code_transport.ask(request, aid, 'software_update_cancel'), inventory=inventory),
-                       headers={'Cache-Control': 'no-store'})
+    data = await execute(core.workspace_software(request, aid, None, inventory, None))
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/agents/{aid}/update")
 async def update_agent(aid: int, request: Request):
-    import agents
-    import agent_release
-
-    own_agent(request, aid)
-    require_capability(aid, "agent_update")
-    release = await asyncio.to_thread(agent_release.release, agents.AGENT_ZIP)
-    if release is None:
-        raise _refuse(409, "no_agent", "архива моста нет на сервере — требуется выкладка")
-    return await code_transport.ask(request, aid, "agent_update", **release)
+    return await execute(core.workspace_update_bridge(request, aid, "agent_update"))
 
 
 @router.get("/agents/{aid}/update")
 async def agent_update_status(aid: int, request: Request):
-    own_agent(request, aid)
-    require_capability(aid, "agent_update")
-    return _update_status(await code_transport.ask(request, aid, "agent_update_status"))
+    return await execute(core.workspace_update_bridge(request, aid, "agent_update_status"))
 
 
 @router.delete("/agents/{aid}/update")
 async def cancel_agent_update(aid: int, request: Request):
     """«Отменить обновление»: права — как у запуска (владелец, открытый PIN компьютера, CSRF)."""
-    own_agent(request, aid)
-    require_capability(aid, "agent_update")
-    require_capability(aid, "agent_update_cancel")
-    return _update_status(await code_transport.ask(request, aid, "agent_update_cancel"))
-
-
-_update_status = core.update_status
+    return await execute(core.workspace_update_bridge(request, aid, "agent_update_cancel"))
 
 
 router.get("/agents/{aid}/access", status_code=204)(agent_access)

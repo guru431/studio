@@ -14,7 +14,7 @@ type D<'py> = Bound<'py, PyDict>;
 type Command<'py> = (Obj<'py>, D<'py>, usize, usize);
 
 #[pyclass(module = "studio_native._core")]
-struct WorkerCommands {
+pub(super) struct WorkerCommands {
     data: Py<PyAny>,
     kind: String,
     commands: Py<PyAny>,
@@ -27,9 +27,9 @@ struct WorkerCommands {
     index: usize,
     count: usize,
     #[pyo3(get)]
-    failed: bool,
+    pub(super) failed: bool,
     #[pyo3(get)]
-    reason: String,
+    pub(super) reason: String,
 }
 
 impl WorkerCommands {
@@ -55,7 +55,7 @@ impl WorkerCommands {
 #[pymethods]
 impl WorkerCommands {
     #[new]
-    fn new(
+    pub(super) fn new(
         data: Py<PyAny>,
         kind: String,
         commands: &Obj<'_>,
@@ -81,7 +81,7 @@ impl WorkerCommands {
         })
     }
 
-    fn current<'py>(&mut self, job: &Obj<'py>) -> PyResult<Option<Command<'py>>> {
+    pub(super) fn current<'py>(&mut self, job: &Obj<'py>) -> PyResult<Option<Command<'py>>> {
         let py = job.py();
         if self.index >= self.count {
             return Ok(None);
@@ -112,7 +112,12 @@ impl WorkerCommands {
 
     // True просит у Python проверенную версию yt-dlp. Если она та же, команда не
     // перезапускается и разбор исходной ошибки продолжается со следующей попытки.
-    fn completed(&mut self, job: &Obj<'_>, code: &Obj<'_>, reason: &str) -> PyResult<bool> {
+    pub(super) fn completed(
+        &mut self,
+        job: &Obj<'_>,
+        code: &Obj<'_>,
+        reason: &str,
+    ) -> PyResult<bool> {
         let py = job.py();
         if self.index >= self.count || self.current.is_none() {
             return Err(PyValueError::new_err("no command"));
@@ -165,7 +170,7 @@ impl WorkerCommands {
         Ok(false)
     }
 
-    fn refreshed(
+    pub(super) fn refreshed(
         &mut self,
         job: &Obj<'_>,
         updated: &Obj<'_>,

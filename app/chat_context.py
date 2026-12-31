@@ -11,7 +11,7 @@ import state
 import upstream
 from studio_native import core, execute
 from chat_core import (
-    EditTurnIn, _max_images, _turn_history, compose, fill_photos,
+    EditTurnIn, _max_images, compose, fill_photos,
 )
 from chat_limits import (
     ANSWERED, ANSWERED_MAX, ANSWERED_SEC, CONTEXT_KEEP, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC,
@@ -104,10 +104,7 @@ async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление или отключение учётки: идущие ответы пользователя останавливаются —
     модель не держит карту ради ответа, который уже некуда сохранить. Потоки — по user_id, а не по
     диалогам: поток диалога, который уже удалён, тоже его."""
-    cleaner.forget(user_id)
-    chats = core.dialog_active_ids(state.DB, user_id)
-    _stop_unstarted(chats)
-    await _cancel(core.dialog_streams(STREAMS, None, user_id, None, False))
+    await execute(core.chat_stop_user(user_id))
 
 
 async def stop_all() -> None:
@@ -133,14 +130,11 @@ def _known_links(chat_id: str) -> dict[str, str]:
 def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: EditTurnIn | None = None) -> list[str]:
     """Идущие сканы вложений хода и истории диалога (повтор сразу после «Остановить», пока документ
     отменяется): модели вложение уходит только готовым."""
-    import ocr
-    removed = edit.remove_attachment_ids if edit else ()
-    return core.dialog_pending_scans(state.DB, user_id, chat_id, atts, target, removed, ocr.pending)
+    return core.chat_scan_queue(user_id, chat_id, atts, target, edit)
 
 
 def _excerpt_limits(limit, ratio, extra):
-    budget = None if limit is None else limit - RESERVE_TOKENS
-    return budget, ratio, extra, knowledge.INLINE_TOKENS
+    return core.chat_excerpt_limits(limit, ratio, extra)
 
 
 def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, system: str, limit: "int | None",
@@ -153,10 +147,7 @@ def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, syste
     knowledge.INLINE_TOKENS. Документы знаний вложений — по решению: выдержкам `knowledge.adopt`, целым —
     `knowledge.release` (отметка «модель видит выдержки» у вложения — `knowledge.big_attachments`); `vectors` False —
     документ без векторов (`knowledge.vectors_for`)."""
-    history = _turn_history(chat_id, upto, model, cap)
-    notes = EXCERPT_GUESS if kbs else "", EXCERPT_GUESS
-    return history.plan(uid, system, _excerpt_limits(limit, ratio, extra), notes,
-                        (knowledge.adopt, knowledge.release, vectors))
+    return core.chat_choose_excerpts(uid, (chat_id, upto, model, cap), system, (limit, ratio, extra), kbs, vectors)
 
 
 async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Connection | None", system: str,

@@ -17,7 +17,7 @@ type Quad<'py> = (V<'py>, V<'py>, V<'py>, V<'py>);
 type Settings<'a> = (i32, bool, bool, &'a str, usize, i64, bool);
 
 #[pyfunction]
-fn document_child_request<'py>(
+pub(super) fn document_child_request<'py>(
     stream: &V<'py>,
     documents: &V<'py>,
     response: &V<'py>,
@@ -217,7 +217,7 @@ fn office_read_budget<'py>(archive: &V<'py>, name: &V<'py>, read: &V<'py>) -> Py
 }
 
 #[pyfunction]
-fn office_find_converter<'py>(
+pub(super) fn office_find_converter<'py>(
     root: &V<'py>,
     socket: &V<'py>,
     which: &V<'py>,

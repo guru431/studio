@@ -1,6 +1,5 @@
 """Only the Studio process has network access. The media worker reaches this broker over a Unix socket."""
 import asyncio
-import contextlib
 import hmac
 from dataclasses import dataclass
 import socket
@@ -42,96 +41,37 @@ async def addresses(host, port, *, public):
 
 
 async def connect(host, port, *, public, tls=False):
-    for address in await addresses(host, port, public=public):
-        try:
-            return await asyncio.wait_for(asyncio.open_connection(
-                address, port, ssl=(tls if isinstance(tls, ssl.SSLContext) else ssl.create_default_context()) if tls else None,
-                server_hostname=host if tls else None), 5)
-        except OSError:
-            continue
-    raise OSError("connect")
+    return await execute(core.broker_connect(host, port, public, tls))
 
 
 async def connect_proxy(proxy, parts, port):
-    tls = parts.scheme == "https"
-    if not proxy.relay:
-        return await connect(parts.hostname, port, public=not proxy.configured, tls=tls)
-    # The relay receives a validated IP. HTTPS authenticates the selected proxy by its original hostname.
-    relay = Proxy(proxy.relay, configured=True)
-    for address in await addresses(parts.hostname, port, public=not proxy.configured):
-        try:
-            reader, writer = await via_proxy(relay, address, port)
-        except (OSError, ValueError):
-            continue
-        try:
-            if tls:
-                await writer.start_tls(ssl.create_default_context(), server_hostname=parts.hostname,
-                                       ssl_handshake_timeout=5)
-        except BaseException as error:
-            writer.close()
-            if isinstance(error, OSError):
-                continue
-            raise
-        return reader, writer
-    raise OSError("connect")
+    return await execute(core.broker_connect_proxy(proxy, parts, port))
 
 
 async def via_proxy(proxy, host, port):
-    parts, port_of_proxy = core.broker_endpoint(proxy.url)
-    reader, writer = await connect_proxy(proxy, parts, port_of_proxy)
-    try:
-        if parts.scheme in ("http", "https"):
-            writer.write(core.proxy_connect(parts, host, port))
-            await writer.drain()
-            reply = await reader.readuntil(b"\r\n\r\n")
-            if not core.broker_http_ok(reply):
-                raise ValueError("upstream proxy")
-        else:
-            await socks_proxy(reader, writer, parts, host, port)
-        return reader, writer
-    except BaseException:
-        writer.close()
-        raise
+    return await execute(core.broker_via_proxy(proxy, host, port))
 
 
 async def socks_proxy(reader, writer, proxy, host, port):
-    tunnel = core.BrokerSocks(proxy, host, port)
-    reply = b""
-    while step := tunnel.advance(reply):
-        packet, size = step
-        if packet is not None:
-            writer.write(packet)
-            await writer.drain()
-        reply = await reader.readexactly(size)
+    await execute(core.broker_socks_proxy(reader, writer, proxy, host, port))
 
 
 async def service_request(raw, service, reader, writer):
     """Передать один HTTP-запрос локального клиента на выбранный сервер с ключом этого задания."""
-    host, port, tls, pin, length, expect, packet = core.service_packet(raw, service)
-    if pin:
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        tls.check_hostname = False
-        tls.verify_mode = ssl.CERT_NONE  # SPKI проверяется до передачи заголовков и тела.
-    remote, upstream = await connect(host, port, public=False, tls=tls)
-    try:
-        if pin:
-            peer = upstream.get_extra_info("ssl_object").getpeercert(binary_form=True)
-            key = x509.load_der_x509_certificate(peer).public_key().public_bytes(
-                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-            actual = core.base64_text(core.sha256_bytes(key))
-            if not hmac.compare_digest(actual, pin[8:]):
-                raise ValueError("service pin")
-        upstream.write(packet)
-        await upstream.drain()
-        if expect:
-            writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
-            await writer.drain()
+    await execute(core.broker_service_request(raw, service, reader, writer))
 
-        upload = asyncio.create_task(execute(core.broker_transfer(reader, upstream, length)))
-        download = asyncio.create_task(relay(remote, writer))
-        await execute(core.broker_exchange(upload, download))
-    finally:
-        upstream.close()
+
+def _pinned_context():
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls.check_hostname = False
+    tls.verify_mode = ssl.CERT_NONE  # Ядро проверяет SPKI до передачи заголовков и тела.
+    return tls
+
+
+def _peer_key(upstream):
+    peer = upstream.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    return x509.load_der_x509_certificate(peer).public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
 
 class Broker:
@@ -148,12 +88,7 @@ class Broker:
         self.socket.chmod(0o600)
 
     async def close(self):
-        self.server.close()
-        for task in self.clients.copy():
-            task.cancel()
-        await asyncio.gather(*self.clients, return_exceptions=True)
-        await self.server.wait_closed()
-        self.socket.unlink(missing_ok=True)
+        await execute(core.broker_shutdown(self))
 
     def cancel(self, token):
         self.loop.call_soon_threadsafe(self._cancel_tunnels, token)
@@ -163,48 +98,4 @@ class Broker:
             task.cancel()
 
     async def accept(self, reader, writer):
-        task = asyncio.current_task()
-        if not core.broker_client(self.clients, task):
-            writer.close()
-            return
-        upstream_writer = None
-        try:
-            async with asyncio.timeout(30) as admission:
-                identity = await reader.readexactly(33)
-                token, response, tunnel = core.broker_open(identity, self.job_allowed, self.policy, task, self.tunnels)
-                if response is not None:
-                    writer.write(response)
-                    await writer.drain()
-                    return
-                mode, allowed, proxy, service = tunnel
-                frame = core.broker_forward(await reader.readuntil(b"\r\n\r\n"), mode, allowed, DOWNLOAD_PORTS)
-                if mode == "S":
-                    admission.reschedule(asyncio.get_running_loop().time() + 1800)
-                    await service_request(frame, service, reader, writer)
-                    return
-                host, port, packet = frame
-                self.policy(token)
-                if proxy:
-                    # A hostname here would allow the proxy to resolve a different destination.
-                    ip = (await addresses(host, port, public=True))[0]
-                    upstream_reader, upstream_writer = await via_proxy(proxy, ip, port)
-                else:
-                    upstream_reader, upstream_writer = await connect(host, port, public=allowed is None)
-                if packet is None:
-                    writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                    await writer.drain()
-                else:
-                    upstream_writer.write(packet)
-                    await upstream_writer.drain()
-            async with asyncio.timeout(1800):
-                await exchange(reader, writer, upstream_reader, upstream_writer)
-        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
-            if upstream_writer is None:
-                with contextlib.suppress(OSError):
-                    writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    await writer.drain()
-        finally:
-            if upstream_writer is not None:
-                upstream_writer.close()
-            writer.close()
-            core.broker_finish(self.clients, self.tunnels, task)
+        await execute(core.broker_admit_client(self, reader, writer))

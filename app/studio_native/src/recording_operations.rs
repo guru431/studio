@@ -324,7 +324,7 @@ fn recording_done<'py>(row: &V<'py>, error: &V<'py>) -> PyResult<V<'py>> {
 }
 
 #[pyfunction]
-fn recording_edit<'py>(
+pub(super) fn recording_edit<'py>(
     db: &V<'py>,
     uid: i64,
     tid: &V<'py>,
@@ -349,7 +349,7 @@ fn recording_edit<'py>(
 }
 
 #[pyfunction]
-fn recording_remove_source<'py>(
+pub(super) fn recording_remove_source<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     tid: &V<'py>,

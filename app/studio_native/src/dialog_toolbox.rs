@@ -21,7 +21,7 @@ fn attr<'py>(item: &Obj<'py>, key: &str) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_tool_restricted(task: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn dialog_tool_restricted(task: &Obj<'_>) -> PyResult<bool> {
     let conn = attr(task, "conn")?;
     Ok(attr(task, "protected")?.is_truthy()?
         || !attr(task, "part")?.is_none()
@@ -74,7 +74,7 @@ fn dialog_tables_offered<'py>(
     Ok(!dialog_table_sources(db, task, maximum)?.is_empty())
 }
 #[pyfunction]
-fn dialog_table_call<'py>(
+pub(super) fn dialog_table_call<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     args: &Dict<'py>,
@@ -94,7 +94,7 @@ fn dialog_table_call<'py>(
     chat_table_result(text.extract()?, name.extract()?, args, limit).map(Some)
 }
 #[pyfunction]
-fn dialog_table_audit<'py>(
+pub(super) fn dialog_table_audit<'py>(
     inputs: (&str, &str),
     columns: (&str, &str, &str),
     criteria: &Dict<'py>,

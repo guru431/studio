@@ -187,7 +187,7 @@ pub(super) fn audio_job_error<'py>(
 }
 
 #[pyfunction]
-fn audio_cancel_item<'py>(
+pub(super) fn audio_cancel_item<'py>(
     uid: i64,
     id: &Obj<'py>,
     recording: bool,

@@ -65,7 +65,7 @@ import prompt_catalog
 import ocr_pdf
 import ocr_quality
 import ocr_render
-from studio_native import core, execute
+from studio_native import core, execute, stream
 import push
 import sections
 import speech
@@ -303,13 +303,7 @@ def find_lines(user_id: int, scan_id: str) -> bool:
     тем же правилам карты, что распознавание (`core.scan_run_pages`); прежний итог — в `layer_prior`, его вернёт `_finish`.
     Итог — поставлен ли в очередь: False — спрашивать нечего, выгрузка готова сразу. Документ идёт или без текста —
     409 (`_readable`), очередь полна — 409 `busy`."""
-    row = _readable(user_id, scan_id)
-    if not core.scan_launch_layer(
-            state.DB, user_id, scan_id, row, QUEUED, (_lines_conn, _private_scan, cleaner_route.refuse_ocr),
-            (operations.check, _check_queue, operations.capture), (LINES_FAILED, JOBS, Job), clock.NOW):
-        return False
-    log.info("распознавание %s: ищу строки для PDF", scan_id[:8])
-    return True
+    return core.scan_queue_layer(user_id, scan_id)
 
 
 def kick(user_id: int) -> None:
@@ -348,10 +342,8 @@ async def _read(user_id: int, media_id: str) -> bytes:
 
 async def _mcp_page(job: Job, png: bytes) -> str:
     try:
-        async with mcp_sections.media_tool(job.user_id, "ocr", job.mcp_source) as (session, tool, listed):
-            core.scan_check_target(job, session)
-            result = await mcp_sections.run_media(job.user_id, "ocr", job.mcp_source, session, tool, listed,
-                                                  png, "image/png", "page.png")
+        async with mcp_sections.media_tool(job.user_id, "ocr", job.mcp_source) as session:
+            result = await execute(core.scan_tool_request(session, job, png))
     except HTTPException as exc:
         raise PageFailed(core.translation_mcp_error(exc.detail, True)) from None
     try:
@@ -374,25 +366,16 @@ def _scanning() -> bool:
     return bool(EXTERNAL) or core.scan_has_running(state.DB, RUNNING)
 
 
-@asynccontextmanager
-async def borrowed(key: str, user_id: int, conn):
+_borrow_slot = asynccontextmanager(stream)
+
+
+def borrowed(key: str, user_id: int, conn):
     """Распознавание вне раздела (снимок перевода) — с картой, как документ: до — `speech.free_card`, слот —
     в LEASED, после — `_settle` (и после обычного исключения: ответ шлюза уже пришёл). Пока идёт — в EXTERNAL:
     `_scanning` истинна, release другого его не оборвёт; пока идёт его `_settle` — в RELEASING: `idle` ложна, ход
     чата не позовёт модель под арендой слота ocr. Оборванное (CancelledError) карту не освобождает, как `run`: его
     отпускает фоном stop_user."""
-    lease = core.ScanBorrow(key, user_id)
-    try:
-        with lease:
-            await speech.free_card(conn)
-            lease.acquired(conn)
-            yield
-    finally:
-        if lease.releasing:
-            try:
-                await _settle()
-            finally:
-                lease.released()
+    return _borrow_slot(core.scan_borrow_slot(key, user_id, conn))
 
 
 async def release_now(conn) -> dict:
@@ -406,16 +389,7 @@ settle_later = core.scan_settle_later
 
 async def settle_user(uid: int) -> bool:
     """Дать release личного подключения завершить запрос и повторы 409 до удаления ключа."""
-    plan = core.scan_release_tasks(uid)
-    if plan is None:
-        return True
-    tasks, budget = plan
-    try:
-        async with asyncio.timeout(budget):
-            await execute(core.scan_wait_release(uid, tasks))
-    except TimeoutError:
-        pass
-    return not core.scan_leased(LEASED, uid)
+    return await execute(core.scan_settle_owner(uid))
 
 
 async def run(job: Job) -> None:
@@ -625,12 +599,7 @@ async def retry_scan(sid: str, body: RetryIn, request: Request):
     """«Повторить страницу» (`page`) или «Распознать заново» (без `page`) кончившегося документа — `retry`. С
     `connection_id`/`model` (`sections.resolve`) другого движка, чем у документа, — новый документ (`again`): ответ —
     он; тот же движок — как без них. Страницу повторяют только движком документа."""
-    uid = request.state.user.id
-    sid, changed = core.scan_retry_request(uid, sid, _row(uid, sid), body, (_source, again, retry), HTTPException)
-    kick(uid)
-    if changed:
-        log.info("ocr %s: заново другим движком", sid[:8])
-    return _out(_row(uid, sid))
+    return core.scan_request_retry(request.state.user.id, sid, body)
 
 
 @router.delete("/{sid}", status_code=204)
@@ -644,13 +613,7 @@ async def delete(sid: str, request: Request):
 
 async def purge(user_id: int, item_id: str) -> None:
     """Страницы уходят каскадом. Проверять ссылки на файлы нужно перед каждым удалением."""
-    files = core.scan_discard_files(state.DB, user_id, item_id)
-    if files is None:
-        return
-    for media_id in files:
-        if not media.referenced(user_id, media_id):
-            await media.delete_async(user_id, media_id)
-    log.info("ocr %s: удалён", item_id[:8])
+    await execute(core.document_purge_record(user_id, item_id, False))
 
 
 async def remove(user_id: int, row) -> None:

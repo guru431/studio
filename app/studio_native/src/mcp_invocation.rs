@@ -36,7 +36,7 @@ fn mcp_request_headers<'py>(
 }
 
 #[pyfunction]
-fn mcp_require_contract<'py>(
+pub(super) fn mcp_require_contract<'py>(
     sid: &Obj<'py>,
     tools: &Obj<'py>,
     name: &Obj<'py>,

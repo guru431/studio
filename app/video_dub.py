@@ -30,14 +30,7 @@ def timed_cues(segments, duration):
 
 
 async def _sample(src, sample, span, start):
-    try:
-        actual = await audio.to_wav(src, sample, max_sec=span, start=start / 1000)
-        if actual >= 4.5:
-            return await audio.file_io(sample.read_bytes)
-    except audio.AudioError:
-        pass
-    finally:
-        await audio.remove_temp(sample)
+    return await execute(core.dubbing_cut_sample(src, sample, span, start))
 
 
 def audible(wav, seconds):
@@ -45,12 +38,7 @@ def audible(wav, seconds):
 
 
 async def vot_track(source, duration, target):
-    import wave
-    try:
-        await audio._operate("vot_voice", [source], target)
-        return await audio.file_io(audible, target, duration)
-    except (audio.AudioError, OSError, EOFError, wave.Error):
-        return False
+    return await execute(core.dubbing_voice_track(source, duration, target))
 
 
 async def create(job, source, compressed, segments, duration, store):

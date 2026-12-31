@@ -142,7 +142,7 @@ fn mirror_available_folders<'py>(
 }
 
 #[pyfunction]
-fn mirror_account_map<'py>(
+pub(super) fn mirror_account_map<'py>(
     db: &Obj<'py>,
     uid: i64,
     inventories: &Dict<'py>,
@@ -172,13 +172,17 @@ fn mirror_account_map<'py>(
 }
 
 #[pyfunction]
-fn mirror_catalog_agents<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Obj<'py>> {
+pub(super) fn mirror_catalog_agents<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Obj<'py>> {
     db.all("SELECT id, name, user_id, has_pin FROM agents WHERE user_id=? AND id IN (SELECT agent FROM mirror_copies) \
         ORDER BY id", (uid,))
 }
 
 #[pyfunction]
-fn mirror_device_pair<'py>(db: &Obj<'py>, source: i64, destination: i64) -> PyResult<Devices<'py>> {
+pub(super) fn mirror_device_pair<'py>(
+    db: &Obj<'py>,
+    source: i64,
+    destination: i64,
+) -> PyResult<Devices<'py>> {
     let mut origin = None;
     let mut target = None;
     let rows = db.run(

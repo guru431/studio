@@ -14,5 +14,4 @@ WEB_FILENAME = re.compile(r"\.(?:html?|svg)(?=$|[)\s`])", re.IGNORECASE)
 
 def collect(answer, requested=""):
     """Only completed, named file blocks or complete web documents are materialized. Ordinary snippets stay in chat."""
-    files = core.answer_files(answer, requested, MAX_FILES, WEB_PREVIEW_MAX, PARSER)
-    return [(name, "text/plain", data) for name, data in files]
+    return core.chat_answer_files(answer, requested)

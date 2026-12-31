@@ -136,7 +136,7 @@ impl TurnHistory {
         Ok(messages)
     }
 
-    fn plan<'py>(
+    pub(super) fn plan<'py>(
         &self,
         uid: &Value<'py>,
         system: &str,

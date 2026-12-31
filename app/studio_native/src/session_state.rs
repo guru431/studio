@@ -162,7 +162,7 @@ pub(super) fn admin_changed_fields(changes: &Dict<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn response_headers(
+pub(super) fn response_headers(
     headers: &Value<'_>,
     path: &str,
     shared: &Value<'_>,

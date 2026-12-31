@@ -83,58 +83,65 @@ fn photo_release_card(request: Value) -> Task {
 
 #[pyfunction]
 fn photo_prepare_slots(conn: Value, job: Value, strict: bool) -> Task {
-    Task::new(move |io| async move {
-        let slots = Python::attach(|py| -> PyResult<Vec<Value>> {
-            let targets = py
-                .import("images")?
-                .call_method1("release_targets", (&conn,))?;
-            let mut slots = targets.cast::<PyDict>()?.keys().extract::<Vec<Value>>()?;
-            if !job.is_none(py) && !strict {
-                let current = job
-                    .bind(py)
-                    .getattr("options")?
-                    .call_method1("get", ("release_id",))?;
-                if !current.is_none() {
-                    let current = current.extract::<&str>()?;
-                    slots.retain(|slot| slot.bind(py).extract::<&str>().ok() != Some(current));
-                }
+    Task::new(move |io| prepare_slots(io, conn, job, strict))
+}
+
+pub(crate) async fn prepare_slots(
+    io: crate::async_task::Io,
+    conn: Value,
+    job: Value,
+    strict: bool,
+) -> PyResult<Value> {
+    let slots = Python::attach(|py| -> PyResult<Vec<Value>> {
+        let targets = py
+            .import("images")?
+            .call_method1("release_targets", (&conn,))?;
+        let mut slots = targets.cast::<PyDict>()?.keys().extract::<Vec<Value>>()?;
+        if !job.is_none(py) && !strict {
+            let current = job
+                .bind(py)
+                .getattr("options")?
+                .call_method1("get", ("release_id",))?;
+            if !current.is_none() {
+                let current = current.extract::<&str>()?;
+                slots.retain(|slot| slot.bind(py).extract::<&str>().ok() != Some(current));
             }
-            Ok(slots)
-        })?;
-        for slot in slots {
-            let response = io
-                .wait(|py| py.import("images")?.call_method1("release", (&conn, slot)))
-                .await?;
-            Python::attach(|py| -> PyResult<()> {
-                if job.is_none(py) {
-                    return Ok(());
-                }
-                let status = response.bind(py).getattr("status_code")?;
-                if status.eq(200)? {
-                    return Ok(());
-                }
-                let app = py.import("images")?;
-                if strict {
-                    let reason = py
-                        .import("upstream")?
-                        .call_method1("gateway_error", (&response, &conn))?;
-                    let detail = format!("не удалось подготовить карту: {reason}");
-                    return Err(PyErr::from_value(
-                        app.call_method1("JobError", ("release", detail))?,
-                    ));
-                }
-                if !status.eq(409)? {
-                    let id = prefix(&job.bind(py).getattr("id")?)?;
-                    app.getattr("log")?.call_method1(
-                        "info",
-                        ("задание %s: release другой модели — код %s", id, status),
-                    )?;
-                }
-                Ok(())
-            })?;
         }
-        Ok(Python::attach(|py| py.None()))
-    })
+        Ok(slots)
+    })?;
+    for slot in slots {
+        let response = io
+            .wait(|py| py.import("images")?.call_method1("release", (&conn, slot)))
+            .await?;
+        Python::attach(|py| -> PyResult<()> {
+            if job.is_none(py) {
+                return Ok(());
+            }
+            let status = response.bind(py).getattr("status_code")?;
+            if status.eq(200)? {
+                return Ok(());
+            }
+            let app = py.import("images")?;
+            if strict {
+                let reason = py
+                    .import("upstream")?
+                    .call_method1("gateway_error", (&response, &conn))?;
+                let detail = format!("не удалось подготовить карту: {reason}");
+                return Err(PyErr::from_value(
+                    app.call_method1("JobError", ("release", detail))?,
+                ));
+            }
+            if !status.eq(409)? {
+                let id = prefix(&job.bind(py).getattr("id")?)?;
+                app.getattr("log")?.call_method1(
+                    "info",
+                    ("задание %s: release другой модели — код %s", id, status),
+                )?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Python::attach(|py| py.None()))
 }
 
 fn timeout<'py>(job: &Obj<'py>, app: &Obj<'py>) -> PyResult<Obj<'py>> {

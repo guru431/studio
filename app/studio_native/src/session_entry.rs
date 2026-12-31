@@ -427,7 +427,7 @@ fn authenticator_issue_challenge<'py>(
 }
 
 #[pyfunction]
-fn authenticator_verify_challenge<'py>(
+pub(super) fn authenticator_verify_challenge<'py>(
     token: &Obj<'py>,
     code: &Obj<'py>,
     ip: &Obj<'py>,
@@ -447,7 +447,7 @@ fn authenticator_verify_challenge<'py>(
 }
 
 #[pyfunction]
-fn authenticator_passkey<'py>(
+pub(super) fn authenticator_passkey<'py>(
     request: &Obj<'py>,
     data: &Obj<'py>,
     token: &Obj<'py>,
@@ -475,7 +475,7 @@ fn authenticator_passkey<'py>(
 }
 
 #[pyfunction]
-fn authenticator_setup<'py>(
+pub(super) fn authenticator_setup<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     digest: &Obj<'py>,
@@ -502,7 +502,7 @@ fn authenticator_setup<'py>(
 }
 
 #[pyfunction]
-fn passkey_verify_registration<'py>(
+pub(super) fn passkey_verify_registration<'py>(
     credential: &Obj<'py>,
     challenge: &Obj<'py>,
     rp: &Obj<'py>,
@@ -517,7 +517,7 @@ fn passkey_verify_registration<'py>(
 }
 
 #[pyfunction]
-fn passkey_save_registration<'py>(
+pub(super) fn passkey_save_registration<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     verified: &Obj<'py>,

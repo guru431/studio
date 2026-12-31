@@ -293,7 +293,7 @@ pub(super) fn mcp_save_upload<'py>(
 }
 
 #[pyfunction]
-fn mcp_history_record<'py>(
+pub(super) fn mcp_history_record<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &Obj<'py>,

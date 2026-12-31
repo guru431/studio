@@ -264,7 +264,7 @@ pub(super) fn web_video_subtitles<'py>(
 }
 
 #[pyfunction]
-fn catalogue_connection<'py>(
+pub(super) fn catalogue_connection<'py>(
     source: &str,
     route: &str,
     cookie: &Obj<'py>,
@@ -291,7 +291,7 @@ fn catalogue_connection<'py>(
 }
 
 #[pyfunction]
-fn catalogue_book_request<'py>(
+pub(super) fn catalogue_book_request<'py>(
     source: &str,
     query: &str,
     fmt: &str,
@@ -308,7 +308,7 @@ fn catalogue_book_request<'py>(
 }
 
 #[pyfunction]
-fn catalogue_book_rows<'py>(
+pub(super) fn catalogue_book_rows<'py>(
     source: &str,
     fmt: &str,
     base: &str,
@@ -323,7 +323,7 @@ fn catalogue_book_rows<'py>(
 }
 
 #[pyfunction]
-fn catalogue_profile<'py>(raw: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn catalogue_profile<'py>(raw: &Obj<'py>) -> PyResult<Obj<'py>> {
     let user = json_decode(raw)?.call_method1("get", ("user",))?;
     if user.is_truthy()? {
         Ok(user)
@@ -333,7 +333,7 @@ fn catalogue_profile<'py>(raw: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn catalogue_torrent_rows<'py>(
+pub(super) fn catalogue_torrent_rows<'py>(
     name: &str,
     category: &str,
     kinds: &Bound<'py, PySet>,
@@ -383,7 +383,7 @@ pub(super) fn catalogue_book_selection<'py>(
 }
 
 #[pyfunction]
-fn reference_transport<'py>(
+pub(super) fn reference_transport<'py>(
     url: &Obj<'py>,
     auth: &Obj<'py>,
     payload: Triple<'py>,

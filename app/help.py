@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 import mcp_client as mcp
 import mcp_sources
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/help")
@@ -62,34 +62,13 @@ def _topics(_stamp, path) -> list[dict]:
 async def guides(session) -> list[dict]:
     """Руководства сервера для пользователя: [{uri, name}]; сервер без возможности `resources` — пусто."""
     async with asyncio.timeout(mcp_sources.LIST_SEC):
-        found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC)
-        if not isinstance(found.capabilities.get("resources"), dict):
-            return []
-        return core.guide_resources(await session.resources(), MIME, NAME_MAX)
-
-
-async def _server(item, uid):
-    session = mcp.Session(item, uid=uid)
-    try:
-        resources = await guides(session)
-    except Exception as exc:                     # сбой одного сервера не роняет «Справку»; текст исключения — никуда
-        log.info("mcp %d: руководства не прочитаны (%s)", item["id"], type(exc).__name__)
-        return None
-    finally:
-        await session.close()
-    return {"sid": item["id"], "name": item["name"], "resources": resources} if resources else None
+        return await execute(core.help_resources(session))
 
 
 @router.get("")
 async def index(request: Request):
     """Разделы руководства Studio и руководства включённых серверов MCP учётки."""
-    uid = request.state.user.id
-    try:
-        titles = headings(guide())
-    except HTTPException:
-        titles = []
-    servers = await asyncio.gather(*(_server(item, uid) for item in mcp.servers(uid, enabled_only=True)))
-    return core.guide_index(titles, servers)
+    return await execute(core.help_index(request.state.user.id))
 
 
 @router.get("/studio")
@@ -99,13 +78,7 @@ async def studio_guide():
 
 @router.get("/topics")
 async def topics(lang: str = "ru"):
-    path = TOPIC_GUIDE.with_name("help-guide.en.md") if lang == "en" else TOPIC_GUIDE
-    if not path.is_file():
-        path = TOPIC_GUIDE
-    try:
-        return {"lang": "en" if path.name.endswith(".en.md") else "ru", "topics": _topics(path.stat().st_mtime_ns, path)}
-    except OSError:
-        raise mcp.refused(NOT_FOUND, "not_found", 404) from None
+    return core.help_topics(lang)
 
 
 class ServerGuideIn(BaseModel):
@@ -116,15 +89,4 @@ class ServerGuideIn(BaseModel):
 @router.post("/server")
 async def server_guide(body: ServerGuideIn, request: Request):
     """Текст руководства сервера: только ресурс, который сервер перечислил как руководство для пользователя."""
-    uid = request.state.user.id
-    session = mcp.Session(mcp.row(uid, body.sid), uid=uid)
-    try:
-        try:
-            listed = await guides(session)
-        except TimeoutError:
-            raise mcp.refused("MCP не ответил вовремя") from None
-        if body.uri not in {item["uri"] for item in listed}:
-            raise mcp.refused(NOT_FOUND, "not_found", 404)
-        return {"markdown": plain_links(await session.read_resource(body.uri))}
-    finally:
-        await session.close()
+    return await execute(core.help_read_resource(request.state.user.id, body))

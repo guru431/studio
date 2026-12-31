@@ -85,7 +85,7 @@ pub(super) fn gateway_options<'py>(
 }
 
 #[pyfunction]
-fn gateway_addresses<'py>(infos: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn gateway_addresses<'py>(infos: &Value<'py>) -> PyResult<List<'py>> {
     let found = PyDict::new(infos.py());
     for info in infos.try_iter()? {
         found.set_item(info?.get_item(4)?.get_item(0)?, infos.py().None())?;

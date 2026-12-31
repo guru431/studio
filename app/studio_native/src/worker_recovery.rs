@@ -48,6 +48,26 @@ fn worker_recover(
     restart: &Value<'_>,
     cancel: &Value<'_>,
 ) -> PyResult<()> {
+    restore_jobs(
+        folders,
+        startup,
+        now,
+        spool,
+        |path, job, status, snapshots| publish.call1((path, job, status, snapshots))?.is_truthy(),
+        restart,
+        |path| cancel.call1((path,)).map(drop),
+    )
+}
+
+pub(super) fn restore_jobs<'py>(
+    folders: &Value<'py>,
+    startup: bool,
+    now: f64,
+    spool: &Value<'py>,
+    publish: impl Fn(&Value<'py>, &Value<'py>, &Value<'py>, &Value<'py>) -> PyResult<bool>,
+    restart: &Value<'py>,
+    cancel: impl Fn(&Value<'py>) -> PyResult<()>,
+) -> PyResult<()> {
     let py = folders.py();
     let snapshots = PyDict::new(py);
     let status_of = spool.getattr("status")?;
@@ -95,9 +115,7 @@ fn worker_recover(
                 edit.is_truthy()? && edit.call_method1("get", ("dry_run",))?.is_truthy()?;
             if !dry_run
                 && job.contains("owner")?
-                && !publish
-                    .call1((&path, &job, &status, &snapshots))?
-                    .is_truthy()?
+                && !publish(&path, &job, &status, snapshots.as_any())?
             {
                 // На время сбоя импорта не удаляем старый результат даже при истёкшем TTL.
                 continue;
@@ -124,7 +142,7 @@ fn worker_recover(
                 )?;
             }
             Some("cancel") => {
-                cancel.call1((&path,))?;
+                cancel(&path)?;
                 if !state.eq("cancelled")? {
                     spool.call_method1("write", (file, obj!(py, "state" => "cancelled")))?;
                 }

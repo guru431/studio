@@ -167,7 +167,11 @@ pub(crate) fn mcp_publish_catalog<'py>(
 }
 
 #[pyfunction]
-fn mcp_contract_required(session: &Obj<'_>, method: &str, rule: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn mcp_contract_required(
+    session: &Obj<'_>,
+    method: &str,
+    rule: &Obj<'_>,
+) -> PyResult<bool> {
     Ok(method == "tools/call"
         && session.getattr("owner_id")?.is_none()
         && !rule

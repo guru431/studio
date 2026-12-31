@@ -19,7 +19,6 @@ sections-voice-design, 6.1 и 6.3–6.5; контракт шлюза свере�
   внешний сервис — `transcripts.DURATION_MAX`. Инструмент MCP — пометка `studio/limits` (`tool_limits`).
 - Звук, текст и имена в журнал не пишутся.
 """
-import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +26,7 @@ import httpx
 
 import model_options
 import upstream
+from async_file import file_io
 from studio_native import core, execute
 
 ASR_QUERY = {"diarize": "true", "word_timestamps": "true", "output_format": "json"}
@@ -91,11 +91,7 @@ def language_of(value) -> "str | None":
 
 
 async def _post(conn, url: str, timeout: float, **kw) -> httpx.Response:
-    try:
-        r = await upstream.request(conn, "POST", url, timeout=timeout, **kw)
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        raise core.speech_post_failure(conn, e) from None
-    return core.speech_gateway_reply(r, conn, upstream, (Busy, BadRequest, SpeechError))
+    return await execute(core.speech_send_request(conn, url, timeout, kw))
 
 
 def _segments(body: dict) -> list[Segment]:
@@ -112,17 +108,7 @@ def segments_from_srt(text: str) -> list[Segment]:
 
 async def read_recording(audio: Path) -> bytes:
     """Дочитать временную запись перед её уборкой даже при отмене задания."""
-    reading = asyncio.create_task(asyncio.to_thread(audio.read_bytes))
-    try:
-        return await asyncio.shield(reading)
-    finally:
-        # Отмена ожидания не закрывает файл в потоке. Уборка MP3 должна дождаться close,
-        # иначе Windows откажет в unlink; повторная отмена тоже не обрывает ожидание.
-        while not reading.done():
-            try:
-                await asyncio.shield(reading)
-            except asyncio.CancelledError:
-                pass
+    return await file_io(audio.read_bytes)
 
 
 async def _recognize(conn, model, data, mime, name, language, *, dictation):

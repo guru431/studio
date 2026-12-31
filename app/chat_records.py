@@ -36,11 +36,7 @@ def _mcp_chat_endpoint(item) -> tuple:
 
 def _check_mcp_history(tool, history):
     # compose() forwards user uploads. Assistant documents are download links to generated results.
-    refusal = core.turn_history_policy(history, mcp_sections.chat_attachments(tool))
-    if refusal == "attachments":
-        raise mcp_client.refused("Этот инструмент MCP не принимает вложения диалога")
-    if refusal == "cleaner":
-        raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
+    core.chat_check_history(tool, history)
 
 
 def _needs_web_consent(chat_id: str, consent: "float | None") -> bool:
@@ -51,10 +47,7 @@ def _needs_web_consent(chat_id: str, consent: "float | None") -> bool:
 
 
 def _web_consent(chat_id, row, confirmed, now, kinds, mcp_ids):
-    if not core.turn_web_consent(state.DB, chat_id, row, confirmed, now, (kinds, mcp_ids), _needs_web_consent):
-        raise HTTPException(409, {"code": "external_web", "message": (
-            "Запросы из расшифровки могут уйти на MCP-серверы — подтвердите" if mcp_ids
-            else "Запросы, составленные из расшифровки, могут уйти во внешний поиск — подтвердите")})
+    core.chat_check_web(chat_id, row, confirmed, now, kinds, mcp_ids)
 
 
 def _chat_connection(user_id: int, conn_id: "int | None") -> "Connection | None":
@@ -96,9 +89,7 @@ def _admit(user_id: int, conn: Connection, model: str, mcp_ids: "str | None" = N
     """Допуски подключения до вызова модели — общие для хода и «Сжать сейчас» (история уходит модели в обоих):
     адрес убран из списка — 409 `server`; облачная роль srvllm при принудительном Cleaner — 409 `cleaner_forced`
     (`cleaner_route.refuse_forced`); общее подключение — модель отмечена для учётки (`_chat_pair`, иначе 422)."""
-    handlers = connections.dropped, mcp_client, cleaner_route.refuse_forced, _chat_pair
-    if not core.dialog_model_admit(user_id, conn, model, mcp_ids, handlers):
-        raise HTTPException(409, {"code": "server", "message": sections.unlisted(conn)})
+    core.chat_admit_target(user_id, conn, model, mcp_ids)
 
 
 def _consent_free(conn: Connection, model: str) -> bool:
@@ -170,15 +161,8 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
 
 def recover() -> None:
     """После перезапуска потоков сервера нет: их ответы — ошибка с пометкой (ответы браузера идут дальше)."""
-    count = core.dialog_recover_streams(state.DB, INTERRUPTED)
-    if count:
-        log.warning("чат: %d ответов прервано перезапуском", count)
+    core.chat_recover_answers()
 
 
 def _turn_receipt(chat_id: str, request_id: str | None, body: TurnIn | None = None) -> dict | None:
-    receipt = core.dialog_receipt(state.DB, chat_id, request_id, body, None)
-    if receipt == "request_conflict":
-        raise HTTPException(409, {"code": "request_conflict", "message": "Эта отправка уже содержит другое сообщение"})
-    if receipt == "request_gone":
-        raise HTTPException(409, {"code": "request_gone", "message": "Ответ этой отправки уже заменён или удалён"})
-    return receipt
+    return core.chat_turn_receipt(chat_id, request_id, body)

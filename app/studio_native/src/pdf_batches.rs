@@ -197,7 +197,7 @@ fn pdf_table_rows<'py>(
 }
 
 #[pyfunction]
-fn pdf_result_type(py: Python<'_>, name: &str) -> PyResult<&'static str> {
+pub(super) fn pdf_result_type(py: Python<'_>, name: &str) -> PyResult<&'static str> {
     let path = py
         .import("pathlib")?
         .call_method1("PurePosixPath", (name,))?;

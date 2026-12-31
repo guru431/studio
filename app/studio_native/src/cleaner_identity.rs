@@ -255,7 +255,7 @@ fn cleaner_accepts_body(headers: &Obj<'_>, expected: &str) -> PyResult<bool> {
 
 /// Reject credentials and media type before the ASGI adapter reads the request body.
 #[pyfunction]
-fn cleaner_token_guard<'py>(
+pub(super) fn cleaner_token_guard<'py>(
     cfg: &Obj<'py>,
     headers: &Obj<'py>,
     client: &str,
@@ -288,7 +288,7 @@ fn cleaner_token_guard<'py>(
 }
 
 #[pyfunction]
-fn cleaner_token_result<'py>(
+pub(super) fn cleaner_token_result<'py>(
     body: Option<&[u8]>,
     cfg: &Obj<'py>,
     client: &str,
@@ -336,7 +336,7 @@ fn cleaner_user_subject<'py>(
 }
 
 #[pyfunction]
-fn cleaner_redeem_ticket<'py>(
+pub(super) fn cleaner_redeem_ticket<'py>(
     db: &Obj<'py>,
     cfg: &Obj<'py>,
     body: &Obj<'py>,

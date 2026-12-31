@@ -61,11 +61,7 @@ _out = core.voice_card
 
 async def reference(user_id: int, voice_id: str) -> tuple[bytes, str]:
     """WAV образца (с шары — в потоке) и его текст — для озвучки; чужой или удалённый — 404 gone."""
-    row = _row(user_id, voice_id)
-    try:
-        return await asyncio.to_thread(media.path(user_id, row["media_id"]).read_bytes), row["ref_text"]
-    except FileNotFoundError:
-        raise HTTPException(404, media.GONE) from None
+    return await execute(core.voice_read_reference(user_id, voice_id))
 
 
 async def _form(request: Request):
@@ -167,13 +163,7 @@ class DraftsIn(BaseModel):
 @router.post("/prepare-sample")
 async def prepare_sample(request: Request):
     """Проверить один новый WAV. Пока редактор не подтвердил весь голос, ссылки на него нет."""
-    uid = request.state.user.id
-    fields, data, mime = await _form(request)
-    wav, duration = await _sample(uid, fields, data, mime)
-    try:
-        return {"upload": await _draft_of(uid, wav, duration)}
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
+    return await execute(core.voice_prepare_draft(request.state.user.id, request))
 
 
 async def _draft_of(uid: int, wav: bytes, duration: float) -> str:

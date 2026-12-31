@@ -81,7 +81,7 @@ pub(super) fn file_link_write<'py>(
 }
 
 #[pyfunction]
-fn file_link_cards<'py>(
+pub(super) fn file_link_cards<'py>(
     rows: &Value<'py>,
     plain: &Value<'py>,
     projects: &Value<'py>,

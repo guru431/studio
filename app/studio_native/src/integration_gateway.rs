@@ -1,5 +1,6 @@
 //! HTTP, WebSocket и получение сертификата используют один и тот же проверенный адрес.
 use crate::async_task::{Io, Task, Value};
+use crate::gateway_settings::gateway_addresses;
 use crate::gateway_transport::{
     gateway_certificate_probe, gateway_http_plan, gateway_pin_url, gateway_resolve_target,
     gateway_socket_plan, gateway_ws_target,
@@ -7,6 +8,7 @@ use crate::gateway_transport::{
 use crate::provider_limits::provider_model_data;
 use crate::provider_runtime::{provider_metadata, provider_metadata_target, provider_model_target};
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
@@ -260,7 +262,33 @@ fn provider_read_metadata(
     })
 }
 
+#[pyfunction]
+fn gateway_resolve(host: Value, port: Value) -> Task {
+    Task::new(move |io| async move {
+        let result = io
+            .wait(|py| {
+                let current = py.import("asyncio")?.call_method0("get_running_loop")?;
+                let options = obj!(py, "type"=>py.import("socket")?.getattr("SOCK_STREAM")?);
+                current.call_method("getaddrinfo", (host, port), Some(&options))
+            })
+            .await;
+        Python::attach(|py| {
+            let infos = match result {
+                Err(e) if e.is_instance_of::<PyOSError>(py) => {
+                    return Err(PyErr::from_value(
+                        py.import("httpx")?
+                            .call_method1("ConnectError", ("имя не разрешилось",))?,
+                    ));
+                }
+                other => other?,
+            };
+            Ok(gateway_addresses(infos.bind(py))?.into_any().unbind())
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(gateway_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(gateway_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(gateway_socket, m)?)?;
     m.add_function(wrap_pyfunction!(provider_fetch_models, m)?)?;

@@ -53,7 +53,7 @@ pub(super) fn dialog_start_variant<'py>(
 }
 
 #[pyfunction]
-fn dialog_choose_variant<'py>(
+pub(super) fn dialog_choose_variant<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     message: &Obj<'py>,
@@ -117,7 +117,7 @@ pub(super) fn dialog_write_user<'py>(
 }
 
 #[pyfunction]
-fn dialog_remove_turn<'py>(
+pub(super) fn dialog_remove_turn<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     target: &Obj<'py>,
@@ -187,7 +187,7 @@ fn turn_fingerprint<'py>(body: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_receipt<'py>(
+pub(super) fn dialog_receipt<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     request_id: &Obj<'py>,
@@ -302,7 +302,7 @@ fn dialog_stop_unstarted<'py>(
 }
 
 #[pyfunction]
-fn dialog_move_chats<'py>(
+pub(super) fn dialog_move_chats<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     source: &Obj<'py>,

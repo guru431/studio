@@ -161,7 +161,12 @@ fn bridge_disconnect(db: &Obj<'_>, link: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn bridge_close_links(db: &Obj<'_>, targets: &Obj<'_>, code: u16, disabled: bool) -> PyResult<()> {
+pub(super) fn bridge_close_links(
+    db: &Obj<'_>,
+    targets: &Obj<'_>,
+    code: u16,
+    disabled: bool,
+) -> PyResult<()> {
     let app = db.py().import("bridge")?;
     // Снимок ссылок получен до первого удаления. Сокеты закроются отдельными задачами.
     for link in targets.try_iter()? {

@@ -57,7 +57,7 @@ fn origins<'py>(
 }
 
 #[pyfunction]
-fn library_seed_roles<'py>(
+pub(super) fn library_seed_roles<'py>(
     db: &Obj<'py>,
     key: &str,
     builtin: &Bound<'py, PyDict>,
@@ -80,7 +80,7 @@ fn library_seed_roles<'py>(
 }
 
 #[pyfunction]
-fn library_install_roles<'py>(
+pub(super) fn library_install_roles<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     lang: &str,
@@ -123,7 +123,7 @@ fn library_install_roles<'py>(
 }
 
 #[pyfunction]
-fn library_insert_role<'py>(
+pub(super) fn library_insert_role<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     lang: &Obj<'py>,
@@ -159,7 +159,7 @@ fn library_insert_role<'py>(
 }
 
 #[pyfunction]
-fn library_insert_skill<'py>(
+pub(super) fn library_insert_skill<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,
@@ -192,7 +192,11 @@ fn library_insert_skill<'py>(
 }
 
 #[pyfunction]
-fn library_apply_order<'py>(db: &Obj<'py>, uid: &Obj<'py>, ids: &List<'py>) -> PyResult<bool> {
+pub(super) fn library_apply_order<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    ids: &List<'py>,
+) -> PyResult<bool> {
     let own = db.run("SELECT id FROM skills WHERE user_id = ?", (uid,))?;
     let Some(updates) = skill_reorder(uid, ids, &own)? else {
         return Ok(false);
@@ -263,7 +267,7 @@ fn buttons<'py>(
 }
 
 #[pyfunction]
-fn library_seed_skills<'py>(
+pub(super) fn library_seed_skills<'py>(
     db: &Obj<'py>,
     key: &str,
     catalog: Triple<'py>,
@@ -344,7 +348,7 @@ fn library_seed_skills<'py>(
 }
 
 #[pyfunction]
-fn library_install_skills<'py>(
+pub(super) fn library_install_skills<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     lang: &Obj<'py>,

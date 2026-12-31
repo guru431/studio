@@ -14,7 +14,7 @@ import lock_policy
 import security
 import state
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 from config import CleanerOidc
 
 router = APIRouter()
@@ -136,12 +136,7 @@ def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
 
 @router.post("/oidc/token")
 async def token(request: Request):
-    cfg = _settings()
-    denial = core.cleaner_token_guard(cfg, request.headers, CLIENT_ID, True, hmac.compare_digest, _error)
-    if denial is not None:
-        return denial
-    body = await auth.small_body(request, 2048)
-    return _issuer.result(*core.cleaner_token_result(body, cfg, CLIENT_ID, _exchange))
+    return await execute(core.cleaner_token_response(request, _settings(), None))
 
 
 @router.api_route("/oidc/userinfo", methods=["GET", "POST"])
@@ -151,15 +146,7 @@ async def userinfo(request: Request):
 
 
 async def _redeem(request: Request, prefix: str, *, workspace: bool):
-    cfg = _settings()
-    denial = core.cleaner_token_guard(cfg, request.headers, CLIENT_ID, False, hmac.compare_digest, _error)
-    if denial is not None:
-        return denial
-    body = await auth.small_body(request, 128)
-    issue, profile = core.cleaner_redeem_ticket(
-        state.DB, cfg, body, prefix, workspace, ACCESS_TOKEN_AGE,
-        (clock.NOW, _client_binding, security.digest, lock_policy.locked, hmac.digest))
-    return _issuer.result(issue, profile)
+    return await execute(core.cleaner_token_response(request, _settings(), (prefix, workspace)))
 
 
 @router.post("/oidc/workspace-token")

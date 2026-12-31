@@ -8,7 +8,6 @@
 - Отказы — DocumentError со словами для человека; текст, имя файла и байты в журнал не идут:
   журнал pypdf (он пишет начало битого файла) приглушён.
 """
-import asyncio
 import logging
 import unicodedata
 
@@ -85,22 +84,18 @@ def _parse(raw: bytes, content_type: str) -> tuple[str, bytes]:
 
 async def _body(request) -> bytes:
     """Тело потоком до BODY_MAX."""
-    raw = await execute(core.read_limited(request.stream(), BODY_MAX))
-    if raw is None:
-        raise DocumentError(f"файл больше {DOC_MAX >> 20} МиБ", 413)
-    auth.recheck(request)
-    return raw
+    return await execute(core.document_read_body(request))
 
 
 async def read_upload(request) -> tuple[str, bytes]:
     """(имя файла, байты) единственного поля `file`; тело читается потоком до BODY_MAX."""
-    return await asyncio.to_thread(_parse, await _body(request), request.headers.get("content-type", ""))
+    return await execute(core.document_read_upload(request, None))
 
 
 async def read_uploads(request, max_files: int) -> list[tuple[str, bytes]]:
     """(имя, байты) всех частей `file` по порядку: от 1 до max_files, вместе не больше DOC_MAX, тело —
     до BODY_MAX; отказы — DocumentError."""
-    return await asyncio.to_thread(_parts, await _body(request), request.headers.get("content-type", ""), max_files)
+    return await execute(core.document_read_upload(request, max_files))
 
 
 # ---- текст -------------------------------------------------------------------

@@ -291,15 +291,7 @@ async def get_storage():
     очередь удаления — только числом (без пользователей и путей), итог последней чистки «сирот» (media.orphans:
     время и число, null — прохода не было). Шара не ответила за PROBE_SEC —
     «не отвечает», а не ожидание до таймаута Apache."""
-    global PROBE
-    if PROBE is None or PROBE.done():
-        PROBE = _start_probe(state.CFG.media_dir)
-    waiting = media.waiting()
-    copy = manage.last_copy(state.DB)
-    out = core.admin_storage(waiting, media.orphans(), manage.last_check(state.DB), copy, COPY_STALE_SEC, clock.NOW())
-    probe = asyncio.wrap_future(PROBE)
-    done, _ = await asyncio.wait({probe}, timeout=PROBE_SEC)
-    return out | core.admin_probe_result(probe, bool(done), PROBE_SEC, clock.NOW, log)
+    return await execute(core.admin_read_storage())
 
 
 #: идущая или последняя проверка копии базы (manage.verify_backup) — одна за раз; итог живёт в памяти
@@ -316,25 +308,12 @@ def _check_backup() -> dict:
 @router.post("/backup-check", status_code=202)
 async def start_backup_check(admin: auth.User = Depends(auth.require_admin)):
     """Проверка копии базы потоком-демоном: долгая (копия на локальный диск, stat каждого файла шары)."""
-    global CHECK
-    if CHECK is not None and not CHECK.done():
-        raise HTTPException(409, {"code": "running", "message": "проверка копии уже идёт"})
-    loop = asyncio.get_running_loop()
-    CHECK = _daemon("studio-backup-check", _check_backup)
-    # итог — и в settings, как у ночной проверки (с цикла событий: state.DB — его соединение)
-    CHECK.add_done_callback(lambda done: loop.call_soon_threadsafe(_record_panel_check, done))
-    log.info("администратор %d: проверка копии базы", admin.id)
-    return {"state": "running"}
+    return core.admin_start_check(admin)
 
 
 @router.get("/status")
 async def service_status():
-    import studio_cli_api
-    now = clock.NOW()
-    storage = await get_storage()
-    worker = await media_workbench.capabilities()
-    cli = studio_cli_api.buffered, studio_cli_api.refusals
-    return core.admin_dashboard(state.DB, now, storage, worker, cli, manage.last_rehearsal)
+    return await execute(core.admin_service_status())
 
 
 def _record_panel_check(done: concurrent.futures.Future) -> None:
@@ -375,13 +354,7 @@ def notify_stale_copy() -> int:
 
 
 async def _watch_checks() -> None:
-    while True:
-        try:
-            notify_failed_check()
-            notify_stale_copy()
-        except Exception as e:                    # noqa: BLE001 — наблюдение не должно вставать
-            log.warning("backup-check: сбой наблюдения (%s)", type(e).__name__)
-        await clock.SLEEP(CHECK_WATCH_SEC)
+    await execute(core.admin_watch_backups())
 
 
 def start_check_watch() -> asyncio.Task:

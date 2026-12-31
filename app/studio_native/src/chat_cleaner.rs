@@ -90,7 +90,7 @@ fn chat_cleaner_messages<'py>(
 }
 
 #[pyfunction]
-fn chat_cleaner_input<'py>(
+pub(super) fn chat_cleaner_input<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -146,7 +146,7 @@ fn chat_cleaner_input<'py>(
 }
 
 #[pyfunction]
-fn chat_cleaner_copy<'py>(
+pub(super) fn chat_cleaner_copy<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

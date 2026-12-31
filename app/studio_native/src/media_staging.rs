@@ -159,6 +159,22 @@ fn media_job_list<'py>(
     purged: &Value<'py>,
     describe: &Value<'py>,
 ) -> PyResult<List<'py>> {
+    owner_jobs(
+        folders,
+        uid,
+        read,
+        |folder| purged.call1((folder,))?.is_truthy(),
+        describe,
+    )
+}
+
+pub(super) fn owner_jobs<'py>(
+    folders: &Value<'py>,
+    uid: &Value<'py>,
+    read: &Value<'py>,
+    purged: impl Fn(&Value<'py>) -> PyResult<bool>,
+    describe: &Value<'py>,
+) -> PyResult<List<'py>> {
     let py = folders.py();
     let rows = PyList::empty(py);
     for folder in folders.try_iter()? {
@@ -167,9 +183,7 @@ fn media_job_list<'py>(
             folder.call_method1("joinpath", ("job.json",))?,
             PyDict::new(py),
         ))?;
-        if job.call_method1("get", ("owner",))?.eq(uid)?
-            && !purged.call1((&folder,))?.is_truthy()?
-        {
+        if job.call_method1("get", ("owner",))?.eq(uid)? && !purged(&folder)? {
             rows.append(describe.call1((folder, job))?)?;
         }
     }

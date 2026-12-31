@@ -135,13 +135,7 @@ class Confirm(BaseModel):
 
 @router.delete("/{kind}/{item_id}", status_code=204)
 async def delete_forever(kind: str, item_id: str, request: Request, body: Confirm | None = None):
-    uid, found = request.state.user.id, _kind(kind)
-    confirmed = core.recycle_confirmed_group(found, uid, item_id, _members, HTTPException, GONE)
-    await auth.confirm_password(uid, body.password if body else "", "удаление записи корзины",
-                                digest=request.state.digest)
-    ids = core.recycle_after_confirmation(found, uid, item_id, confirmed, operations.check, _members)
-    await execute(core.recycle_delete_group(state.DB, found, kind, uid, ids))
-    log.info("корзина: %s %s удалено навсегда, строк %d", kind, item_id[:8], len(ids))
+    await execute(core.recycle_remove_request(request, kind, item_id, body))
     return Response(status_code=204)
 
 
@@ -149,13 +143,7 @@ async def delete_forever(kind: str, item_id: str, request: Request, body: Confir
 async def empty(body: Confirm, request: Request):
     """Окончательно всё своё из корзины. Запись, которая сейчас не удаляется (скан перевода ещё останавливается —
     409), остаётся в корзине: `left`."""
-    uid = request.state.user.id
-    await auth.confirm_password(uid, body.password, "очистка корзины", digest=request.state.digest)
-    auth.recheck(request)
-    operations.check(uid)
-    result = await execute(core.recycle_empty(state.DB, KINDS, uid, operations.check, HTTPException))
-    log.info("пользователь %d: корзина очищена — %d, осталось %d", uid, result["purged"], result.get("left", 0))
-    return result
+    return await execute(core.recycle_empty_request(request, body))
 
 
 # ---- «Хранилище» ----------------------------------------------------------------
@@ -196,23 +184,11 @@ def purge_due_now() -> bool:
 async def purge_expired() -> int:
     """Записи корзины старше TRASH_SEC — окончательно (`Kind.purge`); перед каждой — проверка заново: её могли
     вернуть, пока шла предыдущая. Сбой одной записи не останавливает прочие. Итог — число удалённых."""
-    edge = clock.NOW() - TRASH_SEC
-    done = await execute(core.recycle_expire(state.DB, KINDS, edge, translate, log))
-    import chat_project_files
-    done = core.recycle_complete(state.DB, edge, done, chat_project_files.purge_expired, clock.NOW, PURGE_KEY)
-    if done:
-        log.info("корзина: удалено по сроку — %d", done)
-    return done
+    return await execute(core.recycle_daily_cleanup())
 
 
 async def _purge_loop() -> None:
-    while True:
-        try:
-            if purge_due_now():
-                await purge_expired()
-        except Exception as e:                       # noqa: BLE001
-            log.warning("корзина: сбой уборки (%s)", type(e).__name__)
-        await clock.SLEEP(CHECK_SEC)
+    await execute(core.recycle_watch())
 
 
 def start_purger() -> asyncio.Task:

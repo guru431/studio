@@ -83,26 +83,4 @@ class Relay:
             core.cli_busy_reply(self, rejected)
 
     async def _request(self, rid, first, queue):
-        status = 400
-        try:
-            exchange = core.CliExchange(self.link, first, PATHS, authorize)
-            async with asyncio.timeout(300):
-                await execute(core.cli_receive_parts(exchange, queue))
-            async with DECODE_SLOTS:
-                body = await async_file.file_io(exchange.decode, MAX_BODY, JSON_VALUES_MAX)
-            url, headers, token, timeout = exchange.prepare(self.link, body, authorize)
-            status = 502
-            async with upstream.stream(SimpleNamespace(id="studio_cli"), "POST", url, headers=headers,
-                                       auth="Bearer " + security.decrypt(token), json=body, timeout=timeout) as response:
-                result = await execute(core.cli_forward_response(response, self.link, rid))
-                if result == 200:
-                    return
-                status = result
-        except (HTTPException, PermissionError, InvalidToken):
-            status = 403
-        except (ValueError, RecursionError, TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
-            pass
-        except Exception:
-            status = 502
-        with contextlib.suppress(Exception):
-            await self.link.send(core.cli_response(rid, {"status": status, "end": True}))
+        await execute(core.cli_relay_request(self.link, rid, first, queue))

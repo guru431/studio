@@ -221,26 +221,27 @@ fn scan_request_page(
 }
 
 #[pyfunction]
-fn scan_wait_release(uid: i64, mut tasks: Value) -> Task {
-    Task::new(move |io| async move {
-        while Python::attach(|py| -> PyResult<_> {
-            Ok(tasks.is_truthy(py)?
-                && scan_leased(py.import("ocr")?.getattr("LEASED")?.cast()?, uid)?)
-        })? {
-            let pair = io
-                .wait(|py| {
-                    let aio = py.import("asyncio")?;
-                    aio.call_method(
-                        "wait",
-                        (tasks,),
-                        Some(&obj!(py,"return_when"=>aio.getattr("FIRST_COMPLETED")?)),
-                    )
-                })
-                .await?;
-            tasks = Python::attach(|py| pair.bind(py).get_item(1).map(Bound::unbind))?;
-        }
-        Ok(Python::attach(|py| py.None()))
-    })
+fn scan_wait_release(uid: i64, tasks: Value) -> Task {
+    Task::new(move |io| wait_release(io, uid, tasks))
+}
+
+pub(crate) async fn wait_release(io: Io, uid: i64, mut tasks: Value) -> PyResult<Value> {
+    while Python::attach(|py| -> PyResult<_> {
+        Ok(tasks.is_truthy(py)? && scan_leased(py.import("ocr")?.getattr("LEASED")?.cast()?, uid)?)
+    })? {
+        let pair = io
+            .wait(|py| {
+                let aio = py.import("asyncio")?;
+                aio.call_method(
+                    "wait",
+                    (tasks,),
+                    Some(&obj!(py,"return_when"=>aio.getattr("FIRST_COMPLETED")?)),
+                )
+            })
+            .await?;
+        tasks = Python::attach(|py| pair.bind(py).get_item(1).map(Bound::unbind))?;
+    }
+    Ok(Python::attach(|py| py.None()))
 }
 
 #[pyfunction]

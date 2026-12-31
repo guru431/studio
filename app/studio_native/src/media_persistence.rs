@@ -167,7 +167,7 @@ fn media_remove_record_files(directory: &V<'_>, mid: &str, rel: &V<'_>) -> PyRes
 }
 
 #[pyfunction]
-fn media_archive_access(
+pub(super) fn media_archive_access(
     uid: i64,
     rows: &V<'_>,
     require: &V<'_>,
@@ -225,7 +225,7 @@ pub(super) fn media_seek_archive<'py>(
 }
 
 #[pyfunction]
-fn media_file_response<'py>(
+pub(super) fn media_file_response<'py>(
     row: &V<'py>,
     filename: Option<&str>,
     attachment: bool,

@@ -19,7 +19,7 @@ import bridge
 import clock
 import security_log
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/code/agents/{aid}/projects/{pid}/members")
@@ -77,12 +77,7 @@ class Role(BaseModel):
 
 
 async def _check(request: Request, aid: int, pid: str):
-    import claude_code
-    checks = owner, claude_code.check_pid, HTTPException
-    core.workspace_share_check(request, aid, pid, None, checks)
-    # Подтверждает существование проекта и PIN владельца; названия не сохраняются.
-    found = await claude_code.ask(request, aid, "projects")
-    core.workspace_share_check(request, aid, pid, found, checks)
+    await execute(core.workspace_verify_project(request, aid, pid))
 
 
 @router.get("")
@@ -150,12 +145,7 @@ async def set_role(aid: int, pid: str, uid: int, body: Role, request: Request):
     как отзыв: папку могли переименовать. Повышение до соавтора даёт ход и правку файлов — требует того же, что
     выдача (`_check`: проект есть, компьютер открыт этой сессией, PIN). Журнал — как выдача (`project_member_add`,
     `member_add`): права участника изменились."""
-    import claude_code
-    change = core.WorkspaceRoleChange(state.DB, request, (aid, pid, uid), body.role,
-                                      (owner, claude_code.check_pid, expire, HTTPException))
-    if change.confirm:
-        await _check(request, aid, pid)
-    return change.apply(state.DB, request, (expire, HTTPException, _journal, log))
+    return await execute(core.workspace_change_member(request, aid, pid, uid, body.role))
 
 
 @router.delete("/{uid}", status_code=204)

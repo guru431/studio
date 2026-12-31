@@ -71,7 +71,7 @@ fn recycle_restore_item<'py>(
 }
 
 #[pyfunction]
-fn recycle_confirmed_group<'py>(
+pub(super) fn recycle_confirmed_group<'py>(
     kind: &V<'py>,
     uid: i64,
     ident: &V<'py>,
@@ -91,7 +91,7 @@ fn recycle_confirmed_group<'py>(
 }
 
 #[pyfunction]
-fn recycle_after_confirmation<'py>(
+pub(super) fn recycle_after_confirmation<'py>(
     kind: &V<'py>,
     uid: i64,
     ident: &V<'py>,
@@ -140,7 +140,7 @@ fn cleanup_due(last: &V<'_>, now: &V<'_>, period: f64) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn recycle_complete<'py>(
+pub(super) fn recycle_complete<'py>(
     db: &V<'py>,
     edge: &V<'py>,
     done: usize,

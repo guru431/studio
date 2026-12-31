@@ -36,7 +36,7 @@ import security
 import security_log
 import state
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -131,17 +131,7 @@ def _fail_notice(uid: int) -> None:
     без кода, адреса и ссылок — подробности в журнале безопасности."""
     email = core.authenticator_notice(state.DB, uid, FAIL_SEC, FAIL_PUSH,
                                       (email_accounts.throttle, HTTPException, push, account_mail))
-    if email is None:
-        return
-
-    async def send():
-        try:
-            await account_mail.send(email, *FAIL_MAIL)
-        except HTTPException as err:     # в журнал — только id учётки и код отказа
-            log.warning("totp: fail notice for user %d failed (%s)", uid, err.detail.get("code"))
-    task = asyncio.get_running_loop().create_task(send())
-    TASKS.add(task)
-    task.add_done_callback(TASKS.discard)
+    core.mail_authenticator_notice(uid, email, TASKS)
 
 
 def challenge(uid: int, request: Request, next_: str) -> str:
@@ -155,12 +145,7 @@ def is_challenge(token: str) -> bool:
 
 def check_challenge(token: str, code: str, ip: str):
     """Строка вызова при верном коде (вызов гаснет); неверный — 400 `wrong_code` с `left`, исчерпан — `expired`."""
-    row, left = core.authenticator_verify_challenge(token, code, ip, email_accounts, verify)
-    if row is None:
-        if left > 0:
-            raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
-        raise email_accounts.invalid_token()
-    return row
+    return core.totp_check_challenge(token, code, ip)
 
 
 def _passkey_login(request: Request):
@@ -169,24 +154,12 @@ def _passkey_login(request: Request):
 
 @router.post("/account/totp/passkey/options")
 async def passkey_options(request: Request):
-    import screenlock
-
-    await email_accounts.public_data(request)
-    _, row = _passkey_login(request)
-    options = screenlock.sign_in_options(request, row["user_id"], row["digest"])
-    return JSONResponse({"options": options}, headers={"Cache-Control": "no-store"})
+    return await execute(core.totp_login_key(request, False))
 
 
 @router.post("/account/totp/passkey")
 async def use_passkey(request: Request):
-    import screenlock
-
-    data = await email_accounts.public_data(request)
-    email_accounts.throttle("verify-code-ip", auth.client_ip(request), 30, 900)
-    token, row = _passkey_login(request)
-    if not core.authenticator_passkey(request, data, token, row, email_accounts, screenlock.verify_sign_in):
-        raise HTTPException(422, {"code": "passkey", "message": "Неверный ответ ключа"})
-    return email_accounts.finish_challenge(request, row)
+    return await execute(core.totp_login_key(request, True))
 
 
 def _uri(secret_b32: str, login: str) -> str:
@@ -200,40 +173,19 @@ def _clear(uid: int) -> None:
 
 @router.post("/api/me/totp/setup")
 async def setup(body: SetupIn, request: Request):
-    uid = request.state.user.id
-    await auth.confirm_password(uid, body.password, "приложение-аутентификатор", digest=request.state.digest)
-    if status(uid) == "on":
-        raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
-    result = core.authenticator_setup(state.DB, uid, request.state.digest, SECRET_BYTES,
-                                      (secrets.token_bytes, base64.b32encode, security.encrypt, clock.NOW, _uri))
+    result = await execute(core.totp_change(request, body, True))
     return Response(result, media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/me/totp")
 async def enable(body: EnableIn, request: Request):
-    uid = request.state.user.id
-    codes = core.authenticator_enroll(
-        state.DB, uid, body, request.state.digest, (SETUP_SEC, DIGITS, BACKUP_ALPHABET, BACKUP_COUNT),
-        (clock.NOW, security.decrypt, base64.b32decode, InvalidToken),
-        (matching_step, secrets.choice, status, security.encrypt, _backup_digest, HTTPException))
-    security_log.record(uid, "totp_on", digest=request.state.digest, ip=auth.client_ip(request))
-    log.info("пользователь %d: приложение-аутентификатор подключено", uid)
-    return Response(core.json_encode({"status": "on", "codes": codes}),
-                    media_type="application/json", headers={"Cache-Control": "no-store"})
+    return Response(core.totp_enable(request, body), media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/me/totp/off")
 async def disable(body: OffIn, request: Request):
-    uid = request.state.user.id
-    await auth.confirm_password(uid, body.password, "приложение-аутентификатор", digest=request.state.digest)
-    _clear(uid)
-    security_log.record(uid, "totp_off", digest=request.state.digest, ip=auth.client_ip(request))
-    log.info("пользователь %d: приложение-аутентификатор отключено", uid)
-    return {"status": "off"}
+    return await execute(core.totp_change(request, body, False))
 
 
 async def stop():
-    tasks = list(TASKS)
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    await execute(core.service_cancel(TASKS))

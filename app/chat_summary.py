@@ -23,20 +23,7 @@ from studio_native import core, execute
 
 async def _estimated(uid: int, row, body: "chat_core.EstimateIn") -> dict:
     """Тело маршрута `estimate`: {"tokens", "limit"} для диалога `row` (его же отдаёт `compact_chat`)."""
-    conn = chat_records._chat_connection(uid, row["connection_id"])
-    model = row["model"] or ""
-    # уже отправленное или удалённое вложение (поле ещё не перерисовано) не считается, а не 404: оценка — подсказка;
-    # скан, что ещё распознаётся, ходу пока не даст текста
-    atts = core.dialog_estimate_uploads(state.DB, uid, body.attachment_ids)
-    limit = await chat_context.model_window(conn, model) if conn is not None else None
-    if row["mcp_model_sid"] is not None:
-        limit = await mcp_sections.chat_model_window(uid, row["mcp_model_sid"], model)
-    rate = chat_core.ratio(conn, model)
-    specs = await chat_context._turn_specs(uid, row, conn, model, body.text, atts) if conn is not None and conn.proxied and not conn.cleaner else []
-    settings = profiles.DEFAULT_MAX_IMAGES, chat_limits.EXCERPT_GUESS
-    return core.dialog_estimate_context(
-        (uid, row, body, atts), (conn, model), (limit, rate, specs), settings,
-        (chat_core, chat_context, knowledge, chat_skills), (chat_system.base, chat_core._role, chat_core._max_images))
+    return await execute(core.chat_estimate(uid, row, body))
 
 
 NO_COMPACT = {"code": "no_compact", "message": "сжатие истории — для моделей через сервер Studio или MCP"}

@@ -287,15 +287,7 @@ def _room(uid: int, chat_id: "str | None") -> None:
 
 async def _submit(body: SpeechIn, request: Request, sid: str | None = None):
     """Доступ и параметры записи проверяются до и после получения ограничений инструмента MCP."""
-    import mcp_sections
-
-    uid = request.state.user.id
-    plan = core.SpeechSubmission(uid, body, request, sid)
-    limit = None
-    if plan.source is not None:
-        async with mcp_sections.media_tool(uid, "speech", plan.source) as (_, tool, _):
-            limit = core.speech_capacity(tool, TEXT_MAX)
-    return plan.submit(state.DB, limit)
+    return await execute(core.speech_submit_request(request.state.user.id, body, request, sid))
 
 
 def _enqueue(uid: int, conn, model: str, voice: str, name: str, language: "str | None", text: str,
@@ -422,13 +414,7 @@ async def chat_audio(cid: str, request: Request):
 @router.post("/chats/{cid}/cancel")
 async def cancel_chat(cid: str, request: Request):
     """«Отменить» чата (длинный текст целиком): ждущие записи — `cancelled`, идущая — как `/{sid}/cancel`."""
-    uid = request.state.user.id
-    rows = _chat_rows(uid, cid)
-    dropped = _drop_waiting(uid, chat_id=cid)
-    jobs = core.audio_active_jobs(JOBS, None, rows)
-    await _cancel(jobs)
-    log.info("чат озвучки %s: отменён, снято из очереди %d, остановлено %d", cid[:8], dropped, len(jobs))
-    return {"state": _chat_out(_chat_rows(uid, cid))["state"]}
+    return await execute(core.speech_cancel_chat(request.state.user.id, cid))
 
 
 @router.delete("/chats/{cid}", status_code=204)
@@ -479,10 +465,7 @@ async def get_part(sid: str, n: int, request: Request):
 
 @router.post("/{sid}/cancel")
 async def cancel(sid: str, request: Request):
-    uid = request.state.user.id
-    if jobs := core.audio_cancel_item(uid, sid, False):
-        await _cancel(jobs)
-    return {"state": _row(uid, sid)["state"]}
+    return await execute(core.audio_cancel_request(request.state.user.id, sid, False))
 
 
 @router.delete("/{sid}", status_code=204)
@@ -495,9 +478,4 @@ async def delete(sid: str, request: Request):
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка и её mp3, если на него больше никто не ссылается. Строки уже нет — ничего."""
-    with sections.transaction():
-        row = core.speech_purge(state.DB, user_id, item_id)
-    if row is None:
-        return
-    await _drop(user_id, row["media_id"])
-    log.info("озвучка %s: удалена", item_id[:8])
+    await execute(core.speech_purge_record(user_id, item_id))

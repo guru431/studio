@@ -3,7 +3,6 @@
 Копия llm_routers srvllm/deploy/services/image_upload.py на 2026-10-19: переводчик API картинок
 на srvllm держит свою. Студия нормализует фото до PNG раньше шлюза, и её пределы не шире
 пределов переводчика — иначе фото, принятое здесь, отказал бы шлюз."""
-import asyncio
 import warnings
 
 from PIL import Image, ImageOps
@@ -58,13 +57,7 @@ restrict_edit = core.photo_merge_mask
 
 async def read_image_form(request, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD,
                           max_pixels=MAX_PIXELS):
-    limit = max_upload + (MAX_BODY - MAX_UPLOAD) + (MAX_UPLOAD if extra_files is not None else 0)
-    raw = await execute(core.read_limited(request.stream(), limit))
-    if raw is None:
-        raise UploadError("слишком большое тело запроса", 413)
-    fields, image = decode_form(raw, request.headers.get("content-type", ""), extra_files=extra_files,
-                                file_fields=file_fields, max_upload=max_upload)
-    return fields, await asyncio.to_thread(normalize_image, image, max_pixels)
+    return await execute(core.image_read_upload(request, extra_files, file_fields, max_upload, max_pixels))
 
 
 async def read_video_form(request):

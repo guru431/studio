@@ -120,7 +120,7 @@ fn project_pin_save<'py>(
 }
 
 #[pyfunction]
-fn project_save_card<'py>(
+pub(super) fn project_save_card<'py>(
     db: &Obj<'py>,
     uid: i64,
     pid: &Obj<'py>,
@@ -190,7 +190,7 @@ fn project_members_guard<'py>(
 }
 
 #[pyfunction]
-fn project_grant_member<'py>(
+pub(super) fn project_grant_member<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,

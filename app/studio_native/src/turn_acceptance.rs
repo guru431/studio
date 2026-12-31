@@ -14,7 +14,7 @@ type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Five<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn turn_current_dialog<'py>(
+pub(super) fn turn_current_dialog<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

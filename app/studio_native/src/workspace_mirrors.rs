@@ -1045,7 +1045,7 @@ fn mirror_schedule<'py>(
 }
 
 #[pyfunction]
-fn mirror_after_compare<'py>(
+pub(super) fn mirror_after_compare<'py>(
     db: &Obj<'py>,
     pair: Pair<'py>,
     comparison: &Obj<'py>,

@@ -230,7 +230,12 @@ pub(super) fn media_finish_upload(
 }
 
 #[pyfunction]
-fn media_close_upload(path: &V<'_>, temp: &V<'_>, staged: &V<'_>, write: &V<'_>) -> PyResult<()> {
+pub(super) fn media_close_upload(
+    path: &V<'_>,
+    temp: &V<'_>,
+    staged: &V<'_>,
+    write: &V<'_>,
+) -> PyResult<()> {
     let py = path.py();
     temp.call_method("unlink", (), Some(&obj!(py,"missing_ok"=>true)))?;
     staged.call_method1("discard", (path,))?;

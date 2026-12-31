@@ -22,7 +22,12 @@ pub(super) struct VideoTransfer {
 #[pymethods]
 impl VideoTransfer {
     #[new]
-    fn new(id: String, headers: &Obj<'_>, active: Py<PyDict>, maximum: i128) -> PyResult<Self> {
+    pub(super) fn new(
+        id: String,
+        headers: &Obj<'_>,
+        active: Py<PyDict>,
+        maximum: i128,
+    ) -> PyResult<Self> {
         Ok(Self {
             id,
             active,
@@ -32,7 +37,7 @@ impl VideoTransfer {
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {
-        slf.active.bind(slf.py()).set_item(&slf.id, &slf.progress)?;
+        slf.start(slf.py())?;
         Ok(slf)
     }
 
@@ -58,7 +63,16 @@ impl VideoTransfer {
     }
 
     fn __exit__(&self, _ty: &Obj<'_>, error: &Obj<'_>, _tb: &Obj<'_>) -> PyResult<()> {
-        let py = error.py();
+        self.stop(error.py())
+    }
+}
+
+impl VideoTransfer {
+    pub(super) fn start(&self, py: Python<'_>) -> PyResult<()> {
+        self.active.bind(py).set_item(&self.id, &self.progress)
+    }
+
+    pub(super) fn stop(&self, py: Python<'_>) -> PyResult<()> {
         let active = self.active.bind(py);
         // Если уже началась другая попытка, её индикатор должен остаться.
         if active
@@ -132,7 +146,7 @@ pub(super) fn video_submission_result<'py>(
 }
 
 #[pyfunction]
-fn video_resume_action<'py>(
+pub(super) fn video_resume_action<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,
@@ -228,7 +242,7 @@ pub(super) fn video_pause_connection(
 /// При явной отмене отказ получает владелец. После сохранения результата
 /// сбой очистки шлюза не отменяет уже опубликованный ролик.
 #[pyfunction]
-fn video_drop_result<'py>(
+pub(super) fn video_drop_result<'py>(
     conn: &Obj<'py>,
     reply: &Obj<'py>,
     quiet_id: Option<&str>,

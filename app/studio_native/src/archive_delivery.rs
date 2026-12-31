@@ -177,7 +177,7 @@ impl ArchiveDelivery {
 }
 
 #[pyfunction]
-fn archive_issue<'py>(
+pub(super) fn archive_issue<'py>(
     tickets: &Bound<'py, PyDict>,
     uid: i64,
     sections: &Obj<'py>,
@@ -194,7 +194,7 @@ fn archive_issue<'py>(
 }
 
 #[pyfunction]
-fn archive_response<'py>(
+pub(super) fn archive_response<'py>(
     running: &Bound<'py, PyDict>,
     uid: i64,
     selected: &Obj<'py>,

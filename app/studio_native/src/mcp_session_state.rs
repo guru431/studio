@@ -1,4 +1,5 @@
 //! Согласование версии MCP, проверка ответов и выбор доступных каталогов хода.
+use crate::async_task::{Task, Value};
 use crate::discovery::{mcp_prompt_text, mcp_resource_text, prompt_valid};
 use crate::mcp_catalogue::{McpReply, mcp_full_card};
 use crate::mcp_delivery::{mcp_contract_flags, rpc_initialized, rpc_payload};
@@ -232,10 +233,58 @@ impl McpSession {
             refused.call1(("Ресурс MCP больше 1 МиБ",))?,
         ))
     }
+
+    fn prompt_text(
+        slf: &Bound<'_, Self>,
+        name: &Obj<'_>,
+        args: &Obj<'_>,
+        count: usize,
+        maximum: usize,
+        refused: Value,
+    ) -> PyResult<Task> {
+        let session = slf.clone().into_any().unbind();
+        let params =
+            Self::prompt_request(name, args, count, maximum, refused.bind(slf.py()))?.unbind();
+        Ok(Task::new(move |io| async move {
+            io.wait(|py| session.bind(py).call_method0("ensure"))
+                .await?;
+            let result = io
+                .wait(|py| {
+                    session
+                        .bind(py)
+                        .call_method1("rpc", ("prompts/get", params))
+                })
+                .await?;
+            Python::attach(|py| {
+                Self::prompt_result(result.bind(py), maximum as isize, refused.bind(py))
+                    .map(Bound::unbind)
+            })
+        }))
+    }
+
+    fn resource_text(slf: &Bound<'_, Self>, uri: Value, maximum: usize, refused: Value) -> Task {
+        let session = slf.clone().into_any().unbind();
+        Task::new(move |io| async move {
+            io.wait(|py| session.bind(py).call_method0("ensure"))
+                .await?;
+            let result = io
+                .wait(|py| {
+                    let params = obj!(py, "uri"=>uri);
+                    let limits = obj!(py, "max_bytes"=>maximum.saturating_mul(8));
+                    session
+                        .bind(py)
+                        .call_method("rpc", ("resources/read", params), Some(&limits))
+                })
+                .await?;
+            Python::attach(|py| {
+                Self::resource_result(result.bind(py), maximum, refused.bind(py)).map(Bound::unbind)
+            })
+        })
+    }
 }
 
 #[pyfunction]
-fn mcp_start_request<'py>(
+pub(super) fn mcp_start_request<'py>(
     session: &Obj<'py>,
     method: &str,
     params: &Obj<'py>,
@@ -367,7 +416,7 @@ pub(crate) fn mcp_catalog_view<'py>(
 }
 
 #[pyfunction]
-fn mcp_discovery_plan<'py>(
+pub(super) fn mcp_discovery_plan<'py>(
     task: &Obj<'py>,
     chat: &Obj<'py>,
     web: &Obj<'py>,
@@ -442,7 +491,7 @@ fn mcp_discovery_plan<'py>(
 }
 
 #[pyfunction]
-fn mcp_review_catalog<'py>(
+pub(super) fn mcp_review_catalog<'py>(
     session: &Obj<'py>,
     catalog: &Obj<'py>,
     expected: &Obj<'py>,

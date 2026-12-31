@@ -174,7 +174,7 @@ fn speech_from_model<'py>(
 /// Валидация до открытия сессии MCP и повторное чтение чата после ожидания.
 /// Снимок не содержит HTTP-запроса, курсора SQLite или объекта сессии MCP.
 #[pyclass(module = "studio_native._core")]
-struct SpeechSubmission {
+pub(super) struct SpeechSubmission {
     uid: i64,
     edit: Option<String>,
     body: Py<PyAny>,
@@ -182,13 +182,18 @@ struct SpeechSubmission {
     text: Py<PyAny>,
     selection: Py<PyAny>,
     #[pyo3(get)]
-    source: Py<PyAny>,
+    pub(super) source: Py<PyAny>,
 }
 
 #[pymethods]
 impl SpeechSubmission {
     #[new]
-    fn new(uid: i64, body: &V<'_>, request: &V<'_>, edit: Option<String>) -> PyResult<Self> {
+    pub(super) fn new(
+        uid: i64,
+        body: &V<'_>,
+        request: &V<'_>,
+        edit: Option<String>,
+    ) -> PyResult<Self> {
         let py = body.py();
         let app = py.import("speeches")?;
         app.getattr("operations")?.call_method1("check", (uid,))?;
@@ -229,7 +234,7 @@ impl SpeechSubmission {
         })
     }
 
-    fn submit<'py>(&self, db: &V<'py>, limit: &V<'py>) -> PyResult<V<'py>> {
+    pub(super) fn submit<'py>(&self, db: &V<'py>, limit: &V<'py>) -> PyResult<V<'py>> {
         let py = db.py();
         let app = py.import("speeches")?;
         let operations = app.getattr("operations")?;

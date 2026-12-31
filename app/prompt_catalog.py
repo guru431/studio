@@ -1,7 +1,5 @@
 """Versioned server prompt overrides. Only the operator's offline CLI writes to this directory."""
 import argparse
-import os
-from pathlib import Path
 import secrets
 from string import Formatter
 import sys
@@ -25,10 +23,7 @@ def effective(name, text):
 
 
 def directory():
-    root = os.getenv("STUDIO_PROMPT_DIR")
-    if not root or not Path(root).is_absolute():
-        raise ValueError("set STUDIO_PROMPT_DIR to an absolute path")
-    return Path(root)
+    return core.chat_prompt_dir()
 
 
 def versions(name):
@@ -40,18 +35,11 @@ def read(name, version=None):
 
 
 def render(name, **values):
-    if not os.getenv("STUDIO_PROMPT_DIR"):
-        return None
-    try:
-        return core.prompt_render(name, values, RULES, directory, Formatter().parse)
-    except (OSError, KeyError, ValueError, RecursionError):
-        return None
+    return core.chat_prompt_text(name, values)
 
 
 def public():
-    if not os.getenv("STUDIO_PROMPT_DIR"):
-        return {}
-    return core.prompt_public(PUBLIC, render)
+    return core.chat_prompt_public()
 
 
 def save(name, value):

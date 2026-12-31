@@ -337,7 +337,7 @@ pub(super) fn speech_limit_result<'py>(
 }
 
 #[pyfunction]
-fn speech_gateway_reply<'py>(
+pub(super) fn speech_gateway_reply<'py>(
     reply: &V<'py>,
     conn: &V<'py>,
     upstream: &V<'py>,

@@ -107,7 +107,7 @@ pub(super) fn prompt_read<'py>(
 }
 
 #[pyfunction]
-fn prompt_render<'py>(
+pub(super) fn prompt_render<'py>(
     name: &str,
     values: &Dict<'py>,
     rules: &Dict<'py>,
@@ -129,7 +129,7 @@ fn prompt_render<'py>(
 }
 
 #[pyfunction]
-fn prompt_public<'py>(names: &Value<'py>, render: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn prompt_public<'py>(names: &Value<'py>, render: &Value<'py>) -> PyResult<Dict<'py>> {
     let py = names.py();
     let prompts = PyDict::new(py);
     let params = obj!(py,"part"=>"{part}");

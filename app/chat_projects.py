@@ -1,5 +1,4 @@
 """Projects of Studio conversations. The pinned Inbox and project memory stay private."""
-import uuid
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -90,17 +89,12 @@ async def pin_project(pid: str, body: ProjectPin, request: Request):
 
 @router.post("", status_code=201)
 async def create_project(body: ProjectIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    return core.project_save_card(state.DB, uid, uuid.uuid4().hex, body, True, clock.NOW,
-                                  (memory.enabled, _gone, HTTPException))
+    return core.chat_project_save(request, None, body)
 
 
 @router.put("/{pid}")
 async def save_project(pid: str, body: ProjectIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    return core.project_save_card(state.DB, uid, pid, body, False, clock.NOW, (memory.enabled, _gone, HTTPException))
+    return core.chat_project_save(request, pid, body)
 
 
 def _memory_scope(uid: int, pid: str) -> str | None:
@@ -123,23 +117,11 @@ async def members(pid: str, request: Request):
 
 @router.post("/{pid}/members", status_code=201)
 async def grant(pid: str, body: MemberIn, request: Request):
-    _member_owner(request, pid)
-    uid = request.state.user.id
-    operations.check(uid)
-    import email_accounts
-    email_accounts.limit_recipients(request)
-    member_id = core.project_grant_member(state.DB, uid, pid, body, TERMS, _recipient, clock.NOW)
-    if member_id is None:
-        raise HTTPException(409, {"code": "conflict", "message": "пользователю уже открыт доступ"})
-    _access_log(request, "add")
-    return {"id": member_id}
+    return core.chat_project_invite(request, pid, body, False)
 
 
 def _recipient(uid, login):
-    recipient = core.dialog_project_recipient(state.DB, uid, login)
-    if recipient is None:
-        raise HTTPException(404, {"code": "gone", "message": "пользователь не найден"})
-    return recipient
+    return core.chat_project_recipient(uid, login)
 
 
 DIALOG_WRITABLE = "(c.user_id = :uid AND (p.user_id = :uid OR p.role = 'editor'))"
@@ -148,14 +130,7 @@ DIALOG_VISIBLE = "c.deleted IS NULL AND (c.user_id = :uid OR c.protected_used = 
 
 @router.post("/{pid}/members/preview")
 async def member_preview(pid: str, body: MemberPreview, request: Request):
-    _member_owner(request, pid)
-    import email_accounts
-    email_accounts.limit_recipients(request)
-    member = _recipient(request.state.user.id, body.login)
-    # Предпросмотр получает владелец проекта. Названия защищённых чатов участника ему недоступны.
-    import chat_project_files
-    return core.project_history_preview(state.DB, request.state.user.id, pid, member, body,
-                                        (PREVIEW_PAGE, DIALOG_WRITABLE), chat_project_files.member_preview)
+    return core.chat_project_invite(request, pid, body, True)
 
 
 def revoke_all(uid):
@@ -164,55 +139,34 @@ def revoke_all(uid):
 
 @router.patch("/{pid}/members/{member_id}", status_code=204)
 async def change_role(pid: str, member_id: int, body: MemberRole, request: Request):
-    _member_owner(request, pid)
-    operations.check(request.state.user.id)
-    if not core.dialog_project_role(state.DB, body.role, pid, member_id):
-        raise _gone()
-    _access_log(request, "change")
+    core.chat_project_member(request, pid, member_id, body.role)
 
 
 @router.delete("/{pid}/members/{member_id}", status_code=204)
 async def revoke(pid: str, member_id: int, request: Request):
-    _member_owner(request, pid)
-    operations.check(request.state.user.id)
-    if core.dialog_project_revoke(state.DB, pid, member_id):
-        _access_log(request, "remove")
+    core.chat_project_member(request, pid, member_id, None)
 
 
 @router.delete("/{pid}/membership", status_code=204)
 async def leave(pid: str, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    if access(uid, pid)["role"] is None:
-        raise _gone()
-    core.dialog_project_revoke(state.DB, pid, uid)
-    security_log.record(uid, "project_leave", digest=request.state.digest, detail="chat")
+    core.chat_project_leave(request, pid)
 
 
 @router.get("/{pid}/chats/{chat_id}")
 async def read_dialog(pid: str, chat_id: str, request: Request):
-    access(request.state.user.id, pid)
-    result = core.project_history_read(state.DB, request.state.user.id, pid, chat_id)
-    if result is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
-    return result
+    return core.chat_project_dialog(request, pid, chat_id)
 
 
 @router.get("/{pid}/memory")
 async def list_memory(pid: str, request: Request):
-    uid = request.state.user.id
-    return {"items": memory.list_for(uid, _memory_scope(uid, pid))}
+    return core.chat_project_memory(request, pid, None, None)
 
 
 @router.post("/{pid}/memory", status_code=201)
 async def add_memory(pid: str, body: memory.MemoryIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    return {"id": memory.save(uid, body.text, _memory_scope(uid, pid))}
+    return core.chat_project_memory(request, pid, body.text, None)
 
 
 @router.delete("/{pid}/memory/{item_id}", status_code=204)
 async def delete_memory(pid: str, item_id: str, request: Request):
-    uid = request.state.user.id
-    if not memory.forget(uid, item_id, _memory_scope(uid, pid)):
-        raise HTTPException(404, {"code": "gone", "message": "запись памяти не найдена"})
+    core.chat_project_memory(request, pid, None, item_id)

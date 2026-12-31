@@ -7,7 +7,7 @@ mod audio_conversion;
 #[path = "audio_sessions.rs"]
 mod audio_sessions;
 #[path = "document_delivery.rs"]
-mod document_delivery;
+pub(super) mod document_delivery;
 #[path = "media_channels.rs"]
 mod media_channels;
 
@@ -15,19 +15,19 @@ mod media_channels;
 mod media_writes;
 
 #[path = "media_delivery.rs"]
-mod media_delivery;
+pub(super) mod media_delivery;
 
 #[path = "gallery_intake.rs"]
 mod gallery_intake;
 
 #[path = "photo_requests.rs"]
-mod photo_requests;
+pub(super) mod photo_requests;
 #[path = "processing_queues.rs"]
 mod processing_queues;
 #[path = "processing_uploads.rs"]
 mod processing_uploads;
 #[path = "processing_workers.rs"]
-mod processing_workers;
+pub(super) mod processing_workers;
 #[path = "speech_exchange.rs"]
 mod speech_exchange;
 #[path = "spoken_requests.rs"]

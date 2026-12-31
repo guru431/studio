@@ -22,7 +22,7 @@ fn notify_preferences<'py>(
 }
 
 #[pyfunction]
-fn notify_save_preferences<'py>(
+pub(super) fn notify_save_preferences<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     uid: &Obj<'py>,

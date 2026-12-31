@@ -80,7 +80,7 @@ pub(super) fn audio_resume<'py>(
 }
 
 #[pyfunction]
-fn audio_active_jobs<'py>(
+pub(super) fn audio_active_jobs<'py>(
     jobs: &Dict<'py>,
     uid: &Value<'py>,
     rows: &Value<'py>,

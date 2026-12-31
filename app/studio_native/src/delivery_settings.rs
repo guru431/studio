@@ -142,7 +142,7 @@ fn push_current_device<'py>(
 }
 
 #[pyfunction]
-fn push_register<'py>(
+pub(super) fn push_register<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,

@@ -23,7 +23,7 @@ pub(super) fn session_requires_guard(path: &str, public: &Obj<'_>) -> PyResult<b
 }
 
 #[pyfunction]
-fn session_revalidate<'py>(
+pub(super) fn session_revalidate<'py>(
     request: &Obj<'py>,
     cookie: &Obj<'py>,
     paths: &Obj<'py>,

@@ -236,7 +236,10 @@ pub(super) fn dialog_source_flags<'py>(
 }
 
 #[pyfunction]
-fn turn_history_policy(history: &Dict<'_>, accepts: bool) -> PyResult<Option<&'static str>> {
+pub(super) fn turn_history_policy(
+    history: &Dict<'_>,
+    accepts: bool,
+) -> PyResult<Option<&'static str>> {
     let mut cleaner = false;
     for (_, group) in history {
         for item in group.try_iter()? {

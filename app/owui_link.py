@@ -131,40 +131,17 @@ class Link:
         await execute(core.owui_run_link(self))
 
     async def _pause(self, seconds: float) -> None:
-        sleeper = asyncio.ensure_future(clock.SLEEP(seconds))
-        waker = asyncio.ensure_future(self.wake.wait())
-        try:
-            await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            sleeper.cancel()
-            waker.cancel()
-            self.wake.clear()
+        await execute(core.owui_pause(self, seconds))
 
     async def _close_transport(self) -> None:
-        transport, self.transport = self.transport, None
-        if transport is not None:
-            try:
-                await transport.close()
-            except Exception:                          # соединение и так мертво
-                pass
+        await execute(core.owui_close_transport(self))
 
     async def _recv(self, timeout: float) -> str:
-        while True:
-            frame = await asyncio.wait_for(self.transport.recv(), timeout)
-            if isinstance(frame, str):
-                return frame
+        return await execute(core.owui_receive_frame(self, timeout))
 
     async def _open(self) -> None:
         """Проверить сервер и токен, открыть сокет и войти в пространство `/`."""
-        import owui
-
-        self.acc = acc = owui.load(self.acc.user_id, self.acc.id)
-        async with owui._errors(acc):
-            token = await execute(core.owui_connect_socket(self, acc))
-        limits = MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC
-        await execute(core.owui_join(self, token, CONNECT_WAIT_SEC, limits, REFUSAL, _Dropped))
-        log.info("owui %d: соединение установлено", acc.id)
-        core.owui_settled(self, asyncio.Event)
+        await execute(core.owui_open_link(self))
 
     async def _pump(self) -> bool:
         """Кадры сервера до обрыва (исключение) или простоя (`True`)."""
@@ -176,19 +153,12 @@ class Link:
         core.owui_release_event(self, WAITING, event, clock.NOW(), push)
 
     async def close(self) -> None:
-        if not self.task.done():
-            self.task.cancel()
-            try:
-                await self.task
-            except BaseException:                      # отмена и любой отказ задачи — она закрыта
-                pass
-        await self._close_transport()
+        await execute(core.owui_shutdown_link(self))
 
 
 #: id учётки Open WebUI → её соединение
 LINKS: dict[int, Link] = {}
 WAITING: dict[tuple[int, str], tuple[int, float]] = {}
-
 
 
 def _link(acc) -> Link:
@@ -248,9 +218,4 @@ async def restart_account(acc) -> None:
 
 
 async def stop() -> None:
-    WAITING.clear()
-    for aid in list(LINKS):
-        try:
-            await drop_account(aid)
-        except Exception:                              # задача чужого, уже закрытого цикла событий
-            pass
+    await execute(core.owui_shutdown())

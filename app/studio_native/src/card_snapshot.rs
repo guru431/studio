@@ -8,18 +8,23 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Tick<'py> = (Option<(Value<'py>, Value<'py>)>, Option<Value<'py>>);
 
 #[pyclass]
-struct CardEntries {
+pub(super) struct CardEntries {
     factory: Py<PyAny>,
     url: Py<PyAny>,
     local: Py<PyAny>,
     #[pyo3(get)]
-    rows: Py<PyList>,
+    pub(super) rows: Py<PyList>,
 }
 
 #[pymethods]
 impl CardEntries {
     #[new]
-    fn new(py: Python<'_>, factory: Py<PyAny>, url: Py<PyAny>, local: Py<PyAny>) -> Self {
+    pub(super) fn new(
+        py: Python<'_>,
+        factory: Py<PyAny>,
+        url: Py<PyAny>,
+        local: Py<PyAny>,
+    ) -> Self {
         Self {
             factory,
             url,
@@ -93,7 +98,7 @@ fn card_median(
 }
 
 #[pyfunction]
-fn card_tick<'py>(
+pub(super) fn card_tick<'py>(
     tick: &Value<'py>,
     task: &Value<'py>,
     status: &Value<'py>,

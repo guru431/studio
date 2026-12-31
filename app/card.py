@@ -16,11 +16,7 @@
 сколько ждущих этой карты встало раньше. Чужие задания — только видом и числами: ни учётки, ни содержания.
 Длительность готового — от создания или от конца предыдущего готового той же учётки, что позже (очередь серии и
 раздела не в счёт). Запросов к шлюзу нет, журнал — ничего."""
-import asyncio
 from dataclasses import dataclass
-
-import httpx
-from fastapi import HTTPException
 
 import clock
 import state
@@ -48,21 +44,7 @@ class Entry:
 
 
 def _entries() -> list[Entry]:
-    import chat
-    import connections
-    import images
-    import ocr
-    import sections
-    import speeches
-    import transcripts
-    import translate
-    add = core.CardEntries(Entry, httpx.URL, sections.is_local)
-
-    videos = core.card_videos(state.DB, connections.get, HTTPException)
-    core.card_jobs(images.JOBS, videos, (transcripts.JOBS, speeches.JOBS, ocr.JOBS, translate.JOBS),
-                   chat.STREAMS, (images.TEXT_KINDS, ocr.QUEUED, translate.QUEUED, translate.SCANNING),
-                   clock.NOW, add)
-    return add.rows
+    return core.card_collect()
 
 
 def _recent(table, column, model):
@@ -87,16 +69,7 @@ def status() -> dict:
 def info(section: str, job_id: str) -> "dict | None":
     """Очередь карты задания (`status`); не ждёт её — None. В цикле событий снимок один на шаг задачи: строки одного
     запроса не пересчитывают очередь, следующий шаг (`call_soon`) — заново."""
-    global _TICK
-    try:
-        task = asyncio.current_task()
-    except RuntimeError:                         # вне цикла событий — без снимка
-        task = None
-    tick, entry = core.card_tick(_TICK, task, status, section, job_id)
-    if tick is not None:
-        _TICK = tick
-        asyncio.get_running_loop().call_soon(_forget, _TICK)
-    return entry
+    return core.card_job_info(section, job_id)
 
 
 def _forget(tick: tuple) -> None:

@@ -201,49 +201,67 @@ pub(super) fn filtered_chat<'py>(
 #[pyfunction]
 pub fn takeout_images<'py>(rows: &Value<'py>, files: &Value<'py>) -> PyResult<List<'py>> {
     page(rows, |pair| {
-        let r = pair.get_item(0)?;
-        let item = fields(
-            &r,
-            &[
-                "id", "kind", "model", "prompt", "size", "seed", "strength", "state", "detail",
-                "created", "finished",
-            ],
-        )?;
-        item.set_item("chain", pair.get_item(1)?)?;
-        item.set_item("file", file(files, &r, "media_id")?)?;
-        item.set_item("source_file", file(files, &r, "source_media_id")?)?;
-        item.set_item("mask_file", file(files, &r, "mask_media_id")?)?;
-        Ok(item)
+        image(&pair.get_item(0)?, pair.get_item(1)?, files)
     })
+}
+
+fn image<'py>(r: &Value<'py>, chain: Value<'py>, files: &Value<'py>) -> PyResult<Dict<'py>> {
+    let item = fields(
+        r,
+        &[
+            "id", "kind", "model", "prompt", "size", "seed", "strength", "state", "detail",
+            "created", "finished",
+        ],
+    )?;
+    item.set_item("chain", chain)?;
+    item.set_item("file", file(files, r, "media_id")?)?;
+    item.set_item("source_file", file(files, r, "source_media_id")?)?;
+    item.set_item("mask_file", file(files, r, "mask_media_id")?)?;
+    Ok(item)
 }
 
 #[pyfunction]
 pub fn takeout_videos<'py>(rows: &Value<'py>, files: &Value<'py>) -> PyResult<List<'py>> {
     page(rows, |pair| {
-        let r = pair.get_item(0)?;
-        let item = fields(
-            &r,
-            &[
-                "id",
-                "model",
-                "prompt",
-                "prompt_source",
-                "seconds",
-                "quality",
-                "smooth",
-                "seed",
-                "state",
-                "progress",
-                "detail",
-                "created",
-                "finished",
-            ],
-        )?;
-        item.set_item("chain", pair.get_item(1)?)?;
-        item.set_item("file", file(files, &r, "media_id")?)?;
-        item.set_item("source_file", file(files, &r, "source_media_id")?)?;
-        Ok(item)
+        video(&pair.get_item(0)?, pair.get_item(1)?, files)
     })
+}
+
+fn video<'py>(r: &Value<'py>, chain: Value<'py>, files: &Value<'py>) -> PyResult<Dict<'py>> {
+    let item = fields(
+        r,
+        &[
+            "id",
+            "model",
+            "prompt",
+            "prompt_source",
+            "seconds",
+            "quality",
+            "smooth",
+            "seed",
+            "state",
+            "progress",
+            "detail",
+            "created",
+            "finished",
+        ],
+    )?;
+    item.set_item("chain", chain)?;
+    item.set_item("file", file(files, r, "media_id")?)?;
+    item.set_item("source_file", file(files, r, "source_media_id")?)?;
+    Ok(item)
+}
+
+pub(super) fn gallery_page<'py>(
+    user: i64,
+    rows: &Value<'py>,
+    files: &Value<'py>,
+    movies: bool,
+) -> PyResult<List<'py>> {
+    let chains = rows.py().import("chains")?;
+    let of = chains.getattr(if movies { "of_video" } else { "of_image" })?;
+    let build = if movies { video } else { image };
+    page(rows, |row| build(row, of.call1((user, row))?, files))
 }
 
 #[pyfunction]

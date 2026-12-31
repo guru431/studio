@@ -16,7 +16,7 @@ type Budget = (Option<i64>, f64, i64, i64);
 type Estimate<'py> = (Obj<'py>, Obj<'py>, f64, usize);
 
 #[pyfunction]
-fn turn_edit_target<'py>(
+pub(super) fn turn_edit_target<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     body: &Obj<'py>,
@@ -214,7 +214,7 @@ pub(crate) fn turn_budget_check<'py>(
 }
 
 #[pyfunction]
-fn turn_web_consent<'py>(
+pub(super) fn turn_web_consent<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     row: &Obj<'py>,

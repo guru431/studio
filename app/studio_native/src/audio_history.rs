@@ -135,7 +135,11 @@ pub(super) fn speech_dialog<'py>(
 }
 
 #[pyfunction]
-fn speech_purge<'py>(db: &Obj<'py>, uid: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn speech_purge<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    sid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     let row = db.one(
         "SELECT media_id FROM speeches WHERE id = ? AND user_id = ?",
         (sid, uid),
@@ -242,7 +246,7 @@ pub(super) fn transcript_detach(
 }
 
 #[pyfunction]
-fn transcript_purge<'py>(
+pub(super) fn transcript_purge<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     tid: &Obj<'py>,

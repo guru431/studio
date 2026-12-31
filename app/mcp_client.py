@@ -155,26 +155,11 @@ def delete_for(uid, sid):
 async def check_for(uid, sid, *, actor=None):
     """«Проверить» — и выключенный сервер: проверить его до включения. `uid` — владелец (None — общий),
     `actor` — учётка, от чьего имени идёт запрос к общему серверу (`X-Studio-User`; администратор панели)."""
-    session = Session(row(uid, sid, own=True), uid=uid if actor is None else actor, disabled_ok=True)
-    mcp_sources.forget(sid)
-    try:
-        tools = await session.tools()
-        return core.mcp_check_tools(tools)
-    finally:
-        await session.close()
+    return await execute(core.mcp_probe(uid, sid, actor))
 
 
 async def review_catalog(sid, actor, expected=None, *, recheck):
-    session = Session(row(None, sid, own=True), uid=actor, disabled_ok=True)
-    try:
-        async with asyncio.timeout(mcp_sources.LIST_SEC):
-            catalog = mcp_catalog_policy.inventory(await session.tools())
-    except (ValueError, RecursionError, TimeoutError):
-        raise refused("Не удалось прочитать каталог инструментов MCP", "catalog_changed") from None
-    finally:
-        await session.close()
-    recheck()
-    return core.mcp_review_catalog(session, catalog, expected, mcp_catalog_policy, mcp_sources, refused)
+    return await execute(core.mcp_review_source(sid, actor, expected, recheck))
 
 
 @router.get("")
@@ -215,12 +200,7 @@ async def catalog(request: Request, refresh: str = ""):
 @router.post("/{sid}/prompt")
 async def prompt(sid: int, body: PromptIn, request: Request):
     """Текст подсказки сервера (`prompts/get`) — страница кладёт его в поле ввода."""
-    uid = request.state.user.id
-    session = Session(row(uid, sid), uid=uid)
-    try:
-        return {"text": await session.prompt(body.name, body.arguments)}
-    finally:
-        await session.close()
+    return await execute(core.mcp_fetch_prompt(request.state.user.id, sid, body))
 
 
 @router.get("/{sid}")
@@ -252,22 +232,8 @@ class Session(core.McpSession):
 
     async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT,
                   offered_tool=None, confirmed_contract=None, on_call=None):
-        if core.mcp_contract_required(self, method, mcp_catalog_policy.rule):
-            await self._require_tool_contract(params["name"], offered_tool, confirmed_contract)
-        payload = core.mcp_start_request(self, method, params, notification)
-        try:
-            headers = self.checked_headers(require_destination, on_call)
-            async with asyncio.timeout(timeout):
-                async with upstream.stream(SimpleNamespace(id=self.sid), "POST", self.url, keyless=True,
-                                           headers=headers, json=payload, timeout=timeout) as response:
-                    reply = self.response(method, response, notification, (max_bytes, RPC_DEPTH_MAX), refused)
-                    if reply is None:
-                        return {}
-                    return await execute(reply.read(self, aiter(response.aiter_bytes()), refused))
-        except upstream.UpstreamRefused:
-            raise refused("Адрес MCP недоступен по правилам разрешённых адресов") from None
-        except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
-            raise refused("MCP недоступен или вернул неверный ответ") from None
+        policy = offered_tool, confirmed_contract, on_call
+        return await execute(core.mcp_rpc(self, method, params, notification, max_bytes, timeout, policy))
 
     async def initialize(self):
         await execute(core.mcp_handshake(self, PROTOCOL, refused))
@@ -283,20 +249,10 @@ class Session(core.McpSession):
 
     async def tools(self):
         """Каталог инструментов до MAX_TOOLS с пометкой урезанного списка."""
-        self.trimmed = False
-        tools, self.trimmed = await self._pages("tools", MAX_TOOLS)
-        return self._observe_tools(tools)
+        return await execute(core.mcp_session_tools(self, MAX_TOOLS))
 
     def _observe_tools(self, tools):
         return core.mcp_observe_tools(self, tools, mcp_catalog_policy, mcp_sources.forget, refused)
-
-    async def _require_tool_contract(self, name, offered, confirmed):
-        try:
-            async with asyncio.timeout(mcp_sources.LIST_SEC):
-                tools = await self.tools()
-        except TimeoutError:
-            raise refused("MCP не подтвердил текущий контракт инструмента", "catalog_changed") from None
-        core.mcp_require_contract(self.sid, tools, name, offered, confirmed, mcp_catalog_policy.rule, refused)
 
     async def prompts(self):
         """Подсказки сервера (`prompts/list` с листанием): не больше PROMPTS_MAX, неверные пропускаются, длинные
@@ -306,10 +262,7 @@ class Session(core.McpSession):
 
     async def prompt(self, name, args):
         """Текст сообщений `user` подсказки (`prompts/get`), не длиннее PROMPT_TEXT_MAX."""
-        params = self.prompt_request(name, args, PROMPT_ARGUMENTS_MAX, PROMPT_TEXT_MAX, refused)
-        await self.ensure()
-        result = await self.rpc("prompts/get", params)
-        return self.prompt_result(result, PROMPT_TEXT_MAX, refused)
+        return await execute(self.prompt_text(name, args, PROMPT_ARGUMENTS_MAX, PROMPT_TEXT_MAX, refused))
 
     async def resources(self):
         """Ресурсы сервера (`resources/list` с листанием): не больше RESOURCES_MAX словарей с `uri`-строкой."""
@@ -318,21 +271,10 @@ class Session(core.McpSession):
 
     async def read_resource(self, uri):
         """Текст ресурса `uri` (`resources/read`): текстовые части подряд, не больше RESOURCE_MAX байт UTF-8."""
-        await self.ensure()
-        result = await self.rpc("resources/read", {"uri": uri}, max_bytes=8 * RESOURCE_MAX)
-        return self.resource_result(result, RESOURCE_MAX, refused)
+        return await execute(self.resource_text(uri, RESOURCE_MAX, refused))
 
     async def close(self):
-        if not self.session:
-            return
-        try:
-            require_destination(self.url)
-            async with asyncio.timeout(5):
-                async with upstream.stream(SimpleNamespace(id=self.sid), "DELETE", self.url, keyless=True,
-                                           headers=self.headers(), timeout=5):
-                    pass
-        except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused, TimeoutError, ValueError):
-            pass
+        await execute(core.mcp_disconnect(self))
 
 
 TOOL_OFF = "Инструмент выключен в этом диалоге"
@@ -391,12 +333,7 @@ class Tools(core.McpTools):
         return core.mcp_adopt_search(self, kinds)
 
     async def search(self, query):
-        if self.web_search_name is None:
-            return None
-        async with asyncio.timeout(8):
-            step = await self.call(self.web_search_name, core.json_encode({"query": query}, ensure_ascii=False),
-                                   unified_search=True)
-        return step.get("structured")
+        return await execute(core.mcp_web_search(self, query))
 
     def _chat(self):
         return core.dialog_current(state.DB, self.chat_id, self.uid)
@@ -408,15 +345,7 @@ class Tools(core.McpTools):
     @staticmethod
     async def _list(session, timeout):
         """Каталог сервера (кэш `mcp_sources`) или слова отказа: недоступный сервер не рвёт ход."""
-        try:
-            found = await mcp_sources.catalog(session, timeout)
-        except HTTPException as exc:
-            return exc.detail["message"]
-        except TimeoutError:
-            return "MCP не ответил вовремя"
-        if not core.mcp_valid_catalog(found.tools):
-            return "MCP вернул неверное описание инструмента"
-        return found
+        return await execute(core.mcp_usable_catalog(session, timeout))
 
     @staticmethod
     def _offered(item, tool, rules, web):
@@ -453,18 +382,7 @@ class Tools(core.McpTools):
         отбрасывается заметкой в `notes` (TRIMMED), ход не отказывает. Имя функции — `tool_name` (совпадения —
         с хвостом по порядку набора), описание — до DESCRIPTION_MAX знаков, локальной модели — LOCAL_DESCRIPTION_MAX.
         `web` — «Интернет» вместо прочитанного из диалога (`web_tools`)."""
-        import profiles                       # здесь, не при загрузке: profiles тянет разделы
-        import sections
-        limits = MAX_TOOLS, LOCAL_DESCRIPTION_MAX, DESCRIPTION_MAX, SERVER_PART, CALL_MAX
-        lookups = profiles.max_tools, sections.is_local, cleaner_route.web_allowed, servers
-        setup = Session, mcp_sources.tool_state, UPLOAD
-        plan = core.mcp_discovery_plan(self, chat, web, limits, lookups, setup,
-                                       (DISCOVER_SEC, mcp_sources.DEFAULT_WAIT_SEC))
-        if plan is not None:
-            items, requests, selection, bounds = plan
-            found = await asyncio.gather(*requests)
-            core.mcp_install_offers(state.DB, self, items, found, selection, bounds,
-                                    (access.tool_allowed, _hint_settings(), MAX_TOOLS, TRIMMED))
+        await execute(core.mcp_discover(self, chat, web))
 
     def _check_call(self, session, tool, spec, unified_search):
         checks = mcp_sources, access.tool_allowed, row, cleaner_route.web_allowed

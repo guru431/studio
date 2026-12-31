@@ -211,7 +211,11 @@ pub(super) fn file_searchable_output<'py>(
 }
 
 #[pyfunction]
-fn file_rpc_access(enabled: &Obj<'_>, origin: &str, expected: &str) -> PyResult<Option<u16>> {
+pub(super) fn file_rpc_access(
+    enabled: &Obj<'_>,
+    origin: &str,
+    expected: &str,
+) -> PyResult<Option<u16>> {
     if !enabled.eq("1")? {
         return Ok(Some(404));
     }
@@ -220,7 +224,7 @@ fn file_rpc_access(enabled: &Obj<'_>, origin: &str, expected: &str) -> PyResult<
 }
 
 #[pyfunction]
-fn file_rpc_request<'py>(
+pub(super) fn file_rpc_request<'py>(
     raw: &Obj<'py>,
     protocol: &str,
     prompts: &Dict<'py>,
@@ -263,7 +267,10 @@ fn file_rpc_request<'py>(
 }
 
 #[pyfunction]
-fn file_rpc_failure<'py>(ident: &Obj<'py>, error: &Obj<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn file_rpc_failure<'py>(
+    ident: &Obj<'py>,
+    error: &Obj<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     if matches!(
         error.getattr("status_code")?.extract::<i64>()?,
         401 | 403 | 423 | 428

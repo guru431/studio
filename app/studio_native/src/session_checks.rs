@@ -85,7 +85,7 @@ pub(super) fn login_device<'py>(
 }
 
 #[pyfunction]
-fn passkey_assert<'py>(
+pub(super) fn passkey_assert<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     credential: &Obj<'py>,

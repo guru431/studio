@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 import time
-import signal
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Literal
@@ -25,11 +24,8 @@ from fastapi.responses import Response, StreamingResponse
 import markdown_parser
 from pydantic import BaseModel, Field, model_validator
 
-import chat
-import chat_shares
 import clock
 from chat_export_selection import CSS, TAGS, selection_html
-import claude_code
 import exports
 from exports import server_word, word
 from studio_native import core, execute, stream
@@ -112,11 +108,7 @@ class _Printed(HTMLParser):
 
 def _printable(document: str) -> None:
     """Refuse chat.md unless md2pdf's second pass (raw HTML on) keeps it as the one block Studio wrote."""
-    if not core.dialog_printable(MD2PDF.parse(document), document):
-        raise ValueError("pdf")
-    checker = _Printed(convert_charrefs=True)
-    checker.feed(document)
-    checker.close()
+    core.chat_printable(document)
 
 
 def converter() -> Path:
@@ -129,9 +121,7 @@ def converter() -> Path:
 
 def clean_tmp() -> None:
     """Only export work directories, before audio.clean_tmp handles the remaining flat files."""
-    for path in state.CFG.tmp_dir.glob("chat-export-*"):
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path, ignore_errors=True)
+    core.chat_clean_exports(state.CFG.tmp_dir, shutil.rmtree)
 
 
 # A browser process can outlive md2pdf for a moment and hold its profile lockfile (Windows: WinError 32);
@@ -151,14 +141,7 @@ _CANCEL_PDF = ContextVar("cancel_pdf", default=None)
 def _run_converter(argv, *, timeout, **options):
     cancel = _CANCEL_PDF.get()
     with subprocess.Popen(argv, start_new_session=os.name == "posix", **options) as process:
-        if not core.dialog_pdf_wait(process, timeout, cancel, time.monotonic):
-            with contextlib.suppress(ProcessLookupError):
-                if os.name == "posix":
-                    os.killpg(process.pid, signal.SIGKILL)
-                else:
-                    process.kill()
-            raise subprocess.TimeoutExpired(argv, timeout)
-        return subprocess.CompletedProcess(argv, process.returncode)
+        return core.chat_pdf_finished(process, argv, timeout, cancel)
 
 
 def render_pdf(text: str, *, selection: bool = False) -> bytes:
@@ -172,12 +155,8 @@ def _stem(title: str, lang: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def pdf_slot(uid: int):
-    core.dialog_pdf_reserve(RUNNING, uid, HTTPException)
-    try:
-        yield
-    finally:
-        RUNNING.discard(uid)
+def pdf_slot(uid: int):
+    return stream(core.chat_pdf_slot(uid))
 
 
 async def render_pdf_async(text: str, *, selection: bool = False) -> bytes:
@@ -202,7 +181,7 @@ def _export_size():
 @router.post("/api/chats/{chat_id}/export")
 async def export_chat(chat_id: str, body: ExportIn, request: Request):
     async def check():                  # и после сборки PDF: защищённый источник мог сработать за это время
-        chat.unprotected(chat._chat_row(request.state.user.id, chat_id))
+        await execute(core.chat_export_check(request, chat_id, None))
 
     return await execute(core.chat_export_prepare(chat_id, None, body, request, check))
 
@@ -210,9 +189,7 @@ async def export_chat(chat_id: str, body: ExportIn, request: Request):
 @router.post("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/export")
 async def export_agent_chat(aid: int, pid: str, session_id: str, body: ExportIn, request: Request):
     async def check():
-        claude_code.own_agent(request, aid)
-        chat_shares.unreadable(await claude_code.ask(request, aid, "history", project=pid, chat=session_id,
-                                                     before=None, limit=1))
+        await execute(core.chat_export_check(request, session_id, (aid, pid)))
 
     return await execute(core.chat_export_prepare(session_id, (aid, pid), body, request, check))
 

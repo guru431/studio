@@ -151,22 +151,7 @@ def private_backup(fn):
 
 @private_backup
 def backup() -> int:
-    try:
-        cfg = config.load()
-    except RuntimeError as e:
-        print(e, file=sys.stderr)
-        return 2
-    if not cfg.db_path.is_file():   # sqlite3.connect завёл бы пустую базу
-        print(f"нет базы {cfg.db_path}", file=sys.stderr)
-        return 2
-    try:
-        with _backup_lock(cfg):
-            result = _copy_backup(cfg)
-            core.snapshot_record_copy(cfg, COPY_KEY, result == 0, clock.NOW, sys.stderr)
-            return result
-    except sqlite3.Error as e:
-        print(f"не удалось взять блокировку копии ({type(e).__name__})", file=sys.stderr)
-        return 1
+    return core.operator_backup(sys.modules[__name__])
 
 
 @contextmanager
@@ -176,6 +161,11 @@ def _backup_lock(cfg: config.Config):
     with (closing(sqlite3.connect(lock_path, timeout=1800)) as lock,
           core.WriteTransaction(lock, True, nested=False)):
         yield
+
+
+def _locked(cfg, operation, app):
+    with _backup_lock(cfg):
+        return operation(cfg, app)
 
 
 def _backup_folder(cfg: config.Config) -> Path:
@@ -201,14 +191,7 @@ def _copy_backup(cfg: config.Config) -> int:
 @private_backup
 def migration_backup(cfg: config.Config) -> int:
     """Publish a checked pre-migration snapshot before allowing a schema change."""
-    if not cfg.db_path.exists():
-        return 0
-    with _backup_lock(cfg):
-        result, message = core.snapshot_migration(cfg, db.VERSION, MIGRATION_NAME, clock.NOW,
-                                                   (_backup_folder, _publish_backup, _rotate_backups))
-    if message:
-        print(message, file=sys.stderr if result else sys.stdout)
-    return result
+    return core.operator_migration_copy(sys.modules[__name__], cfg)
 
 
 def _newest_backup(folder: Path) -> "Path | None":
@@ -309,44 +292,7 @@ def last_rehearsal(conn: sqlite3.Connection) -> dict | None:
 
 def rehearsal(source: Path, record: Path | None = None) -> int:
     """Run the image over an isolated copy with a temporary account and file."""
-    meta = {"ok": False, "stage": "key"}
-    try:
-        key = os.environ.get("STUDIO_DATA_KEY", "")
-        Fernet(key)
-        meta["stage"] = "copy"
-        with tempfile.TemporaryDirectory(prefix="studio-rehearsal-") as directory:
-            root = Path(directory)
-            origin = "https://studio.example.com"
-            cfg = config.Config(key, root / "studio.db", root / "media", origin)
-            credentials = secrets.token_hex(12), secrets.token_urlsafe(24), secrets.token_hex(16)
-            launch = core.snapshot_rehearsal(source, root, meta, cfg, (VERIFY_RESERVE, _BACKUP_NAMES), credentials,
-                                             (db, _check_copy, security.hash_password, clock.NOW, Path(__file__).parent))
-            if launch is None:
-                return 1
-            env, args, sock, payload = launch
-            with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as web:
-                try:
-                    with httpx.Client(base_url=origin, transport=_RehearsalTransport(uds=str(sock)),
-                                      timeout=5, trust_env=False) as client:
-                        if not core.rehearsal_probe(web, client, meta, credentials, (origin, auth.COOKIE, payload),
-                                                    (time.monotonic, time.sleep, httpx.HTTPError)):
-                            return 1
-                finally:
-                    web.terminate()
-                    try:
-                        web.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        web.kill()
-                        web.wait()
-        meta.update(ok=True, stage="done")
-        return 0
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, httpx.HTTPError):
-        return 1
-    finally:
-        if record is not None:
-            with closing(db.connect(record)) as conn:
-                _record_result(conn, "restore_rehearsal", {"ok": meta["ok"], "at": clock.NOW()})
-        print(core.json_encode(meta))
+    return core.operator_rehearsal(sys.modules[__name__], source, record)
 
 
 def main(argv: list[str]) -> int:

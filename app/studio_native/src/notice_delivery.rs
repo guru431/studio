@@ -369,7 +369,7 @@ fn ntfy_notify(
 }
 
 #[pyfunction]
-fn notify_channels(
+pub(super) fn notify_channels(
     uid: i64,
     body: Value,
     href: Value,

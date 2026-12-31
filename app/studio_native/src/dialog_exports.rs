@@ -210,7 +210,7 @@ pub(super) fn dialog_word_setup(
 }
 
 #[pyfunction]
-fn dialog_printable(tokens: &Value<'_>, document: &Value<'_>) -> PyResult<bool> {
+pub(super) fn dialog_printable(tokens: &Value<'_>, document: &Value<'_>) -> PyResult<bool> {
     if tokens.len()? != 1 {
         return Ok(false);
     }

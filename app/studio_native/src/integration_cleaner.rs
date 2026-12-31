@@ -84,7 +84,7 @@ fn cleaner_client_request(
 }
 
 #[pyfunction]
-fn cleaner_submit(preview: Value, conn: Value, remote: Value) -> Task {
+pub(crate) fn cleaner_submit(preview: Value, conn: Value, remote: Value) -> Task {
     Task::new(move |io| async move {
         let answer = io
             .wait(|py| {

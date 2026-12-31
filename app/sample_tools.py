@@ -11,7 +11,6 @@ from PIL import ImageChops
 
 import auth
 import cleaner_route
-import clock
 import documents
 import image_upload
 import upstream
@@ -27,23 +26,12 @@ def service(kind, request):
                                                 documents.DocumentError)
 
     async def send(route, *, method="GET", limit=1 << 20, raw=False, **kwargs):
-        auth.recheck(request)
-        if cleaner_route.is_external_url(base):
-            raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"})
-        async with upstream.stream(SimpleNamespace(id="sample"), method, base + route, **options, **kwargs) as result:
-            result.raise_for_status()
-            data = await execute(core.read_limited(result.aiter_bytes(), limit))
-            if data is None:
-                raise ValueError()
-        auth.recheck(request)
-        return data if raw else core.json_decode(data)
+        return await execute(core.sample_send_request(request, (base, options), route, method, limit, raw, kwargs))
     return send
 
 
 async def voice(send, files, opts):
-    body = await asyncio.to_thread(core.sample_voice_input, files, opts, LANGUAGES, documents)
-    result = await send("/v1/audio/speech/clone", method="POST", limit=24 << 20, json=body)
-    return "speech.wav", await asyncio.to_thread(core.sample_voice_output, result)
+    return await execute(core.sample_voice_request(send, files, opts))
 
 
 def graph(source, target, opts, prefix):
@@ -59,26 +47,8 @@ def changed(picture, original):
 
 
 async def face(send, files, opts):
-    job = await asyncio.to_thread(core.FaceSample, files, opts, uuid.uuid4, graph, image_upload.normalize_image)
-    result = None
-    while step := job.step(result):
-        route, options, pause = step
-        if pause:
-            await clock.SLEEP(1)
-        result = await send(route, **options)
-    return "portrait.png", await asyncio.to_thread(changed, result, job.target)
+    return await execute(core.sample_face_request_job(send, files, opts))
 
 
 async def run(request, action, files, opts):
-    kind = core.sample_target(action, opts)
-    if kind is None:
-        raise documents.DocumentError("Подтвердите передачу файлов внутреннему сервису")
-    try:
-        send = service(kind, request)
-        async with asyncio.timeout(150):
-            return await (voice if kind == "speech" else face)(send, files, opts)
-    except (documents.DocumentError, HTTPException):
-        raise
-    except (httpx.HTTPError, upstream.UpstreamRefused, KeyError, ValueError, TypeError, AttributeError,
-            OSError, EOFError, wave.Error, TimeoutError):
-        raise documents.DocumentError("Проверьте образец и подключение внутреннего сервиса") from None
+    return await execute(core.sample_run_service(request, action, files, opts))

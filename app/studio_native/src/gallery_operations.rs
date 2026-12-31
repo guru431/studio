@@ -311,7 +311,7 @@ fn video_connection<'py>(
 }
 
 #[pyfunction]
-fn video_gateway_list<'py>(reply: &V<'py>, decode: &V<'py>) -> PyResult<Option<V<'py>>> {
+pub(super) fn video_gateway_list<'py>(reply: &V<'py>, decode: &V<'py>) -> PyResult<Option<V<'py>>> {
     if !reply.getattr("is_success")?.is_truthy()? {
         return Ok(None);
     }

@@ -13,7 +13,6 @@
 import asyncio
 from dataclasses import dataclass, field
 import logging
-from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -23,7 +22,6 @@ import forms
 import mcp_client as mcp
 import mcp_sections
 import mcp_sources
-import upstream
 from studio_native import core, execute
 
 log = logging.getLogger("studio")
@@ -62,10 +60,7 @@ def features(catalog: mcp_sources.Catalog) -> Features:
 
 async def server_features(session) -> Features:
     """Контракты сервера сессии по каталогу (кэш `mcp_sources`)."""
-    try:
-        return features(await mcp_sources.catalog(session, mcp_sources.LIST_SEC))
-    except TimeoutError:
-        raise mcp.refused("MCP не ответил вовремя") from None
+    return await execute(core.mcp_server_features(session))
 
 
 async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, headers=None,
@@ -78,10 +73,7 @@ async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, head
 
 async def _exchange(session, method, path, headers, content, timeout, reply_max):
     async with asyncio.timeout(timeout):
-        async with upstream.stream(SimpleNamespace(id=session.sid), method, mcp_sections.endpoint(session, path),
-                                   keyless=True, headers=headers, content=content, timeout=timeout) as response:
-            data = await execute(core.read_limited(response.aiter_bytes(), reply_max))
-            return response.status_code, data
+        return await execute(core.mcp_read_contract(session, path, headers, timeout, reply_max, (method, content)))
 
 
 def _failed(code, body):
@@ -127,10 +119,7 @@ async def _status_of(item, uid):
 @router.get("/status")
 async def status(request: Request):
     """{"<sid>": {state, queue, message}} включённых серверов учётки, объявивших `studio/status`."""
-    uid = request.state.user.id
-    items = mcp.servers(uid, enabled_only=True)
-    found = await asyncio.gather(*(_status_of(item, uid) for item in items))
-    return core.mcp_status_list(items, found)
+    return await execute(core.mcp_all_status(request.state.user.id))
 
 
 JOB_STATES = {"queued", "running", "completed", "failed", "cancelled", "interrupted", "expired", "waiting_gpu", "unknown"}

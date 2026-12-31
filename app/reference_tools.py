@@ -1,7 +1,6 @@
 """Read-only reference services. Fixed origins, bounded responses, no saved operator token."""
 import asyncio
 from datetime import date, datetime
-import os
 from types import SimpleNamespace
 
 from defusedxml.ElementTree import fromstring
@@ -56,14 +55,7 @@ def error(message, status=422):
 
 
 async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20, missing=None, headers=None):
-    service, method, options = core.reference_transport(url, auth, (params, body, headers), httpx.URL, SimpleNamespace)
-    async with reference_routes.stream(service, method, url, **options) as response:
-        if issue := core.reference_refusal(response.status_code, missing):
-            error(*issue)
-        data = await execute(core.read_limited(response.aiter_bytes(), limit))
-        if data is None:
-            error("Ответ слишком большой")
-    return data if raw else core.json_decode(data)
+    return await execute(core.reference_fetch(url, auth, (params, body, headers), raw, limit, missing))
 
 
 def period(q):
@@ -79,8 +71,7 @@ def relative_period(action, q, uid):
 
 
 async def xml_days(q, urls):
-    calendars = await asyncio.gather(*(fetch(url) for url in urls))
-    return core.reference_calendar(q.start.year, calendars, error)
+    return await execute(core.reference_years(q, urls))
 
 
 async def calendar(q):
@@ -108,13 +99,4 @@ async def mts(action, q, request):
 
 @router.post("/reference/{action}")
 async def lookup(action: str, q: Query, request: Request):
-    try:
-        async with asyncio.timeout(135), SLOTS:
-            auth.recheck(request)
-            return await execute(core.reference_run(action, q, request, os.getenv("STUDIO_TORRENT_MAX", "")))
-    except office_preview.PreviewError:
-        error("конвертер недоступен или файл не удалось обработать")
-    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
-        error("Сервис не ответил или вернул данные в неизвестном формате", 502)
-    except (web.ToolError, documents.DocumentError) as exc:
-        error(str(exc))
+    return await execute(core.reference_lookup(action, q, request))

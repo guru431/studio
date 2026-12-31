@@ -22,7 +22,7 @@ fn wrong_device(ip: &Obj<'_>, refuse: &Obj<'_>) -> PyResult<PyErr> {
 }
 
 #[pyfunction]
-fn enrollment_request<'py>(
+pub(super) fn enrollment_request<'py>(
     request: &Obj<'py>,
     ip: &Obj<'py>,
     body: &Obj<'py>,
@@ -94,7 +94,7 @@ fn enrollment_request<'py>(
 }
 
 #[pyfunction]
-fn enrollment_needs_email<'py>(
+pub(super) fn enrollment_needs_email<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     device: &Obj<'py>,

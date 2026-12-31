@@ -16,7 +16,7 @@ type Draft<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type NewLink<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn dialog_draft_copies<'py>(
+pub(super) fn dialog_draft_copies<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     message: &Obj<'py>,
@@ -50,7 +50,7 @@ fn dialog_draft_copies<'py>(
 }
 
 #[pyfunction]
-fn dialog_fork_base<'py>(
+pub(super) fn dialog_fork_base<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,
@@ -245,7 +245,7 @@ pub(super) fn dialog_finish_summary<'py>(
 }
 
 #[pyfunction]
-fn share_seal_existing<'py>(
+pub(super) fn share_seal_existing<'py>(
     db: &Obj<'py>,
     encrypt: &Obj<'py>,
     placeholder: &Obj<'py>,
@@ -374,7 +374,7 @@ pub(super) fn share_release_attempt<'py>(
 }
 
 #[pyfunction]
-fn share_read_visitor<'py>(
+pub(super) fn share_read_visitor<'py>(
     db: &Obj<'py>,
     live: &str,
     digest: &Obj<'py>,

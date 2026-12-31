@@ -89,6 +89,19 @@ fn dialog_snapshot<'py>(
     show: &Value<'py>,
     permitted: &Value<'py>,
 ) -> PyResult<(Dict<'py>, List<'py>)> {
+    build_snapshot(title, rows, atts, reasoning, show, |media| {
+        permitted.call1((media,))?.is_truthy()
+    })
+}
+
+pub(super) fn build_snapshot<'py>(
+    title: &Value<'py>,
+    rows: &Value<'py>,
+    atts: &Dict<'py>,
+    reasoning: bool,
+    show: &Value<'py>,
+    permitted: impl Fn(&Value<'py>) -> PyResult<bool>,
+) -> PyResult<(Dict<'py>, List<'py>)> {
     let py = rows.py();
     let messages = PyList::empty(py);
     let files = PyList::empty(py);
@@ -100,7 +113,7 @@ fn dialog_snapshot<'py>(
             for item in items.try_iter()? {
                 let item = item?;
                 let media = item.get_item("media_id")?;
-                if permitted.call1((&media,))?.is_truthy()? {
+                if permitted(&media)? {
                     files.append(media)?;
                     attachments.append(item)?;
                 }

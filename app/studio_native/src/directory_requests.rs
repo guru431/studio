@@ -45,7 +45,7 @@ pub(super) fn reference_http<'py>(
 }
 
 #[pyfunction]
-fn reference_refusal(status: i32, missing: Option<&str>) -> Option<(String, u16)> {
+pub(super) fn reference_refusal(status: i32, missing: Option<&str>) -> Option<(String, u16)> {
     if status == 404 {
         if let Some(reason) = missing.filter(|s| !s.is_empty()) {
             return Some((reason.to_owned(), 422));

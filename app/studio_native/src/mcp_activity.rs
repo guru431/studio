@@ -51,7 +51,7 @@ pub(crate) fn mcp_add_media<'py>(
 }
 
 #[pyfunction]
-fn mcp_trash_media<'py>(
+pub(super) fn mcp_trash_media<'py>(
     db: &Obj<'py>,
     uid: i64,
     chat: &Obj<'py>,
@@ -75,7 +75,7 @@ fn mcp_trash_media<'py>(
 }
 
 #[pyfunction]
-fn mcp_remove_media<'py>(db: &Obj<'py>, uid: i64, id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_remove_media<'py>(db: &Obj<'py>, uid: i64, id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "DELETE FROM chat_media WHERE id = ? AND user_id = ? RETURNING chat_id, media_id",
         (id, uid),
@@ -83,7 +83,7 @@ fn mcp_remove_media<'py>(db: &Obj<'py>, uid: i64, id: &Obj<'py>) -> PyResult<Obj
 }
 
 #[pyfunction]
-fn mcp_end_history<'py>(
+pub(super) fn mcp_end_history<'py>(
     db: &Obj<'py>,
     rid: &Obj<'py>,
     status: &Obj<'py>,
@@ -222,7 +222,11 @@ pub(super) fn mcp_legacy_transcript<'py>(
 }
 
 #[pyfunction]
-fn mcp_deleted_result<'py>(db: &Obj<'py>, item: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_deleted_result<'py>(
+    db: &Obj<'py>,
+    item: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT g.*, j.status, json_extract(j.result, '$.photo.mask_media_id') AS mask_id FROM \
         mcp_gallery_trash g JOIN mcp_section_jobs j ON j.id = g.mcp_job_id WHERE g.id = ? AND \

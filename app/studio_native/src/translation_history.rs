@@ -369,7 +369,7 @@ fn translation_restore_scans<'py>(
 type Purge<'py> = Option<(Option<Obj<'py>>, Obj<'py>)>;
 
 #[pyfunction]
-fn translation_purge<'py>(
+pub(super) fn translation_purge<'py>(
     db: &Obj<'py>,
     uid: i64,
     tid: &Obj<'py>,

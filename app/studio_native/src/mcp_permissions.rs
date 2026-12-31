@@ -131,7 +131,7 @@ pub(super) fn mcp_media_source_check<'py>(
 }
 
 #[pyfunction]
-fn mcp_pin_source<'py>(
+pub(super) fn mcp_pin_source<'py>(
     source: &Dict<'py>,
     item: &Obj<'py>,
     stamp: &Obj<'py>,
@@ -292,7 +292,7 @@ fn mcp_redeem_ticket<'py>(
 }
 
 #[pyfunction]
-fn mcp_model_settings_row<'py>(
+pub(super) fn mcp_model_settings_row<'py>(
     request: &Obj<'py>,
     sid: &Obj<'py>,
     shared: bool,

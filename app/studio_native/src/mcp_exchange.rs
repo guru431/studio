@@ -248,7 +248,7 @@ pub(super) fn mcp_session_result<'py>(
 }
 
 #[pyfunction]
-fn mcp_check_tools<'py>(tools: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mcp_check_tools<'py>(tools: &Value<'py>) -> PyResult<Dict<'py>> {
     let names = PyList::empty(tools.py());
     for tool in tools.try_iter()? {
         if let Ok(t) = tool?.cast::<PyDict>() {
@@ -280,7 +280,7 @@ pub(crate) fn mcp_visible_tools<'py>(
 }
 
 #[pyfunction]
-fn mcp_valid_catalog(tools: &Value<'_>) -> PyResult<bool> {
+pub(super) fn mcp_valid_catalog(tools: &Value<'_>) -> PyResult<bool> {
     for tool in tools.try_iter()? {
         if !mcp_tool_valid(&tool?, true) {
             return Ok(false);

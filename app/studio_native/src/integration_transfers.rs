@@ -1,13 +1,16 @@
 //! Передача файлов MCP с повторной проверкой прав и сохранение результатов в проекте.
 use crate::async_task::{Io, Task, Value};
 use crate::dialog_rules::mcp_upload_start;
-use crate::mcp_activity::mcp_add_media;
+use crate::mcp_activity::{mcp_add_media, mcp_trash_media};
 use crate::mcp_file_bridge::mcp_copy_title;
-use crate::mcp_file_queue::{McpResultCopies, mcp_media_budget, mcp_publish_copy};
+use crate::mcp_file_queue::{
+    McpResultCopies, mcp_media_budget, mcp_media_fields, mcp_publish_copy,
+};
 use crate::mcp_pipeline::mcp_upload_payload;
-use crate::mcp_transfer_policy::{McpChunkTransfer, mcp_chunk_fallback};
+use crate::mcp_transfer_policy::{McpChunkTransfer, mcp_allow_files, mcp_chunk_fallback};
+use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
-use pyo3::exceptions::{PyConnectionError, PyException, PyOSError};
+use pyo3::exceptions::{PyConnectionError, PyException, PyOSError, PyTimeoutError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -376,7 +379,212 @@ pub(crate) fn mcp_release_media(uid: i64, ids: Value) -> Task {
     })
 }
 
+#[pyfunction]
+fn copy_in_time(
+    _timer: Value,
+    task: Value,
+    server: Value,
+    step: Value,
+    copies: Py<McpResultCopies>,
+) -> Task {
+    mcp_keep_files(task, server, step, copies)
+}
+
+#[pyfunction]
+fn mcp_keep_results(task: Value, step: Value) -> Task {
+    Task::new(move |io| async move {
+        let plan = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("mcp_files")?;
+            let plan = McpResultCopies::plan(
+                task.bind(py),
+                step.bind(py),
+                &app.getattr("_copy_server")?,
+                &app.getattr("HTTPException")?,
+                &app.getattr("RESULT_COPY_FAILED")?,
+                &py.import("clock")?.getattr("NOW")?,
+                app.getattr("RESULT_COPY_SEC")?.extract()?,
+            )?;
+            Ok(plan.map(|(server, timeout, copies)| (server.unbind(), timeout, copies)))
+        })?;
+        let Some((server, timeout, copies)) = plan else {
+            return Ok(Python::attach(|py| py.None()));
+        };
+        let result = io
+            .wait(|py| {
+                let timer = py.import("asyncio")?.call_method1("timeout", (timeout,))?;
+                py.import("studio_native")?.call_method1(
+                    "within",
+                    (
+                        timer,
+                        wrap_pyfunction!(copy_in_time, py)?,
+                        &task,
+                        server,
+                        &step,
+                        copies,
+                    ),
+                )
+            })
+            .await;
+        Python::attach(|py| {
+            let app = py.import("mcp_files")?;
+            let step = step.bind(py);
+            if let Err(e) = result {
+                if !e.is_instance_of::<PyTimeoutError>(py) {
+                    return Err(e);
+                }
+                step.set_item("artifact_store_warning", app.getattr("RESULT_COPY_FAILED")?)?;
+            }
+            if step.contains("artifact_store_warning")? {
+                let chat: String = task.bind(py).getattr("chat_id")?.extract()?;
+                app.getattr("log")?.call_method1(
+                    "info",
+                    (
+                        "чат %s: часть результатов MCP %d осталась на сервере",
+                        chat.chars().take(8).collect::<String>(),
+                        step.get_item("sid")?,
+                    ),
+                )?;
+            }
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn mcp_save_consent<'py>(
+    uid: &Obj<'py>,
+    chat: &str,
+    body: &Obj<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = uid.py();
+    let app = py.import("mcp_files")?;
+    let lookup = app.getattr("chat")?.getattr("_chat_row")?;
+    let row = lookup.call1((uid, chat))?;
+    let checks = (
+        app.getattr("mcp_client")?,
+        app.getattr("cleaner_route")?.getattr("dialog_routed")?,
+        app.getattr("access")?.getattr("tool_allowed")?,
+        app.getattr("mcp_sources")?.getattr("stamp")?,
+        app.getattr("_consent")?,
+    );
+    let labels = (app.getattr("UPLOAD")?, app.getattr("REFUSED")?.extract()?);
+    mcp_allow_files(
+        &py.import("state")?.getattr("DB")?,
+        uid,
+        &row,
+        body,
+        labels,
+        checks,
+    )?;
+    let label = if body.getattr("allow")?.is_truthy()? {
+        "разрешены"
+    } else {
+        "нет"
+    };
+    app.getattr("log")?.call_method1(
+        "info",
+        (
+            "чат %s: MCP %d — файлы диалога %s",
+            chat.chars().take(8).collect::<String>(),
+            body.getattr("server_id")?,
+            label,
+        ),
+    )?;
+    let latest = lookup.call1((uid, chat))?;
+    let state = app.call_method1("consent_state", (uid, latest))?;
+    Ok(obj!(py,"mcp_file_consent"=>state))
+}
+
+#[pyfunction]
+fn mcp_upload_chat_media(uid: i64, chat: String, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let item = io
+            .wait(|py| {
+                let app = py.import("mcp_files")?;
+                let row = app
+                    .getattr("chat")?
+                    .call_method1("_chat_row", (uid, &chat))?;
+                let transforms = (
+                    app.getattr("unquote")?,
+                    app.getattr("documents")?.getattr("nfc")?,
+                );
+                let errors = (app.getattr("HTTPException")?, app.getattr("NOT_MEDIA")?);
+                let (name, mime) = mcp_media_fields(
+                    &request.bind(py).getattr("headers")?,
+                    app.getattr("NAME_MAX")?.extract()?,
+                    app.getattr("forms")?.getattr("AUDIO_EXT")?.cast()?,
+                    transforms,
+                    errors,
+                )?;
+                let details = (name.into_py_any(py)?, mime.into_py_any(py)?);
+                let check = app.getattr("auth")?.getattr("recheck")?;
+                let uuid = app.getattr("uuid")?.getattr("uuid4")?;
+                let operation = mcp_accept_media(
+                    request,
+                    (&chat).into_py_any(py)?,
+                    uid,
+                    row.unbind(),
+                    details,
+                    check.unbind(),
+                    uuid.unbind(),
+                );
+                py.import("studio_native")?
+                    .call_method1("execute", (operation,))
+            })
+            .await?;
+        Python::attach(|py| {
+            let id: String = item.bind(py).get_item("id")?.extract()?;
+            py.import("mcp_files")?.getattr("log")?.call_method1(
+                "info",
+                (
+                    "чат %s: медиа диалога %s, %d байт",
+                    chat.chars().take(8).collect::<String>(),
+                    id.chars().take(8).collect::<String>(),
+                    item.bind(py).get_item("size")?,
+                ),
+            )?;
+            Ok(item)
+        })
+    })
+}
+
+#[pyfunction]
+fn mcp_recycle_chat_media<'py>(uid: i64, chat: &Obj<'py>, item: &Obj<'py>) -> PyResult<()> {
+    let py = chat.py();
+    let files = py.import("mcp_files")?;
+    let app = files.getattr("chat")?;
+    app.call_method1("_chat_row", (uid, chat))?;
+    let db = py.import("state")?.getattr("DB")?;
+    if !mcp_trash_media(
+        &db,
+        uid,
+        chat,
+        item,
+        &app.getattr("_busy")?,
+        &py.import("clock")?.getattr("NOW")?,
+    )? {
+        return Err(PyErr::from_value(
+            app.call_method1("_gone", ("такого вложения нет",))?,
+        ));
+    }
+    let short =
+        |id: &Obj<'_>| -> PyResult<String> { Ok(id.extract::<&str>()?.chars().take(8).collect()) };
+    files.getattr("log")?.call_method1(
+        "info",
+        (
+            "чат %s: медиа диалога %s в корзине",
+            short(chat)?,
+            short(item)?,
+        ),
+    )?;
+    Ok(())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_keep_results, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_save_consent, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_upload_chat_media, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_recycle_chat_media, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_accept_media, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_release_media, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_send_artifact, m)?)?;

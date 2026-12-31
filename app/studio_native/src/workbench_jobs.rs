@@ -165,7 +165,6 @@ fn media_check_queue<'py>(
     staged: &Obj<'py>,
     adapters: (Obj<'py>, Obj<'py>, Obj<'py>),
 ) -> PyResult<Option<(u16, Dict<'py>)>> {
-    let py = path.py();
     let (age, cancel, storage) = adapters;
     let status = spool.getattr("status")?;
     let jobs = spool.getattr("jobs")?;
@@ -177,6 +176,19 @@ fn media_check_queue<'py>(
         spool.getattr("UPLOAD_IDLE")?.extract()?,
         &cancel,
     )?;
+    queue_space(path, uid, inputs, spool, &storage)
+}
+
+pub(super) fn queue_space<'py>(
+    path: &Obj<'py>,
+    uid: &Obj<'py>,
+    inputs: u64,
+    spool: &Obj<'py>,
+    storage: &Obj<'py>,
+) -> PyResult<Option<(u16, Dict<'py>)>> {
+    let py = path.py();
+    let status = spool.getattr("status")?;
+    let jobs = spool.getattr("jobs")?;
     let active = media_active(&jobs.call1((path,))?, &status, &spool.getattr("ACTIVE")?)?;
     let owners = PyList::empty(py);
     if active.len() < ACTIVE_LIMIT {
@@ -207,7 +219,7 @@ fn media_check_queue<'py>(
 }
 
 #[pyfunction]
-fn media_upload_plan<'py>(
+pub(super) fn media_upload_plan<'py>(
     path: &Obj<'py>,
     job: &Obj<'py>,
     spool: &Obj<'py>,

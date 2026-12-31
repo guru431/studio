@@ -81,7 +81,7 @@ fn speech_part_limit(conn: &V<'_>, local: usize, external: usize) -> PyResult<us
 }
 
 #[pyfunction]
-fn media_archive_request(
+pub(super) fn media_archive_request(
     media_ids: &L<'_>,
     maximum: usize,
     archives: &D<'_>,
@@ -101,7 +101,7 @@ fn media_archive_request(
 }
 
 #[pyfunction]
-fn media_archive_lookup<'py>(
+pub(super) fn media_archive_lookup<'py>(
     archives: &D<'py>,
     uid: &V<'py>,
     token: &V<'py>,
@@ -117,7 +117,7 @@ fn media_archive_lookup<'py>(
 }
 
 #[pyfunction]
-fn media_archive_plan<'py>(
+pub(super) fn media_archive_plan<'py>(
     rows: &L<'py>,
     directory: &V<'py>,
     uid: i64,
@@ -137,7 +137,7 @@ fn media_archive_plan<'py>(
 }
 
 #[pyfunction]
-fn media_viewer_access<'py>(
+pub(super) fn media_viewer_access<'py>(
     uid: i64,
     mid: &V<'py>,
     request: &V<'py>,
@@ -199,7 +199,10 @@ fn workbench_tool<'py>(
 }
 
 #[pyfunction]
-fn workbench_broker_socket<'py>(root: &V<'py>, is_socket: &V<'py>) -> PyResult<Option<V<'py>>> {
+pub(super) fn workbench_broker_socket<'py>(
+    root: &V<'py>,
+    is_socket: &V<'py>,
+) -> PyResult<Option<V<'py>>> {
     if root.is_none() {
         return Ok(None);
     }
@@ -258,7 +261,7 @@ fn workbench_capabilities<'py>(
 }
 
 #[pyfunction]
-fn workbench_change<'py>(
+pub(super) fn workbench_change<'py>(
     body: &V<'py>,
     uid: i64,
     check: &V<'py>,
@@ -330,7 +333,7 @@ pub(super) fn workbench_release_reply(response: &V<'_>, tool: &str) -> PyResult<
 }
 
 #[pyfunction]
-fn workbench_library_access<'py>(
+pub(super) fn workbench_library_access<'py>(
     request: &V<'py>,
     uid: i64,
     entries: &D<'py>,
@@ -383,7 +386,7 @@ pub(super) fn workbench_continuation<'py>(
 }
 
 #[pyfunction]
-fn workbench_finish_input<'py>(
+pub(super) fn workbench_finish_input<'py>(
     request: &V<'py>,
     uid: i64,
     size: u64,

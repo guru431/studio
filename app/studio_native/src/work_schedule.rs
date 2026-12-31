@@ -192,7 +192,7 @@ fn work_reminders<'py>(
 }
 
 #[pyfunction]
-fn work_due<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn work_due<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.all(
         "SELECT w.id,w.user_id,w.revision FROM work_items w JOIN users u ON u.id=w.user_id
         WHERE u.disabled=0 AND w.next_run<=? ORDER BY w.next_run LIMIT 10",

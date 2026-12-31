@@ -211,7 +211,7 @@ fn model_step_text<'py>(
 }
 
 #[pyfunction]
-fn profile_tool_count<'py>(
+pub(super) fn profile_tool_count<'py>(
     conn: &Value<'py>,
     model: &Value<'py>,
     saved: &Value<'py>,

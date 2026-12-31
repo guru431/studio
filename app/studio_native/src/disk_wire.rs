@@ -246,7 +246,7 @@ fn disk_download_error(held: &Value<'_>, detail: &Value<'_>, cancelled: bool) ->
 }
 
 #[pyfunction]
-fn disk_download_failure<'py>(
+pub(super) fn disk_download_failure<'py>(
     held: &Value<'py>,
     error: &Value<'py>,
     started: bool,
@@ -380,7 +380,7 @@ async fn content(io: &Io, first: Owned, source: &Owned, held: &Owned) -> PyResul
 }
 
 #[pyfunction]
-fn disk_file_stream(held: Owned, source: Owned, first: Owned) -> Task {
+pub(super) fn disk_file_stream(held: Owned, source: Owned, first: Owned) -> Task {
     Task::new(move |io| async move {
         let sent = content(&io, first, &source, &held).await.or_else(|e| {
             Python::attach(|py| {

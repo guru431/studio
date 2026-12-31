@@ -74,7 +74,7 @@ impl McpModelSurvey {
 }
 
 #[pyfunction]
-fn mcp_catalog_sources<'py>(
+pub(super) fn mcp_catalog_sources<'py>(
     rows: &Obj<'py>,
     internal: bool,
     cleaner: &Obj<'py>,
@@ -194,7 +194,7 @@ fn mcp_catalog_choices<'py>(
 }
 
 #[pyfunction]
-fn mcp_choose_models<'py>(
+pub(super) fn mcp_choose_models<'py>(
     db: &Obj<'py>,
     sid: &Obj<'py>,
     section: &str,

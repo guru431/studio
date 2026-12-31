@@ -106,7 +106,7 @@ import skills
 import speeches
 import state
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 import takeout
 import totp
 import transcripts
@@ -145,39 +145,13 @@ async def lifespan(_app):
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     log.setLevel(logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    state.CFG = config.load()
-    state.DB = db.connect(state.CFG.db_path)
     async with AsyncExitStack() as cleanup:
-        cleanup.callback(state.DB.close)
-        prepare_database()
-        if os.environ.get("STUDIO_REHEARSAL_CHILD") == "1":
-            yield
-            return
-        app = sys.modules[__name__]
-        core.service_recover(app, cleanup)
-        loops = []
-
-        async def stop_loops():
-            for task in loops:
-                task.cancel()
-            await asyncio.gather(*loops, return_exceptions=True)
-
-        cleanup.push_async_callback(stop_loops)
-        core.service_watchers(app, loops)
-        broker = await media_workbench.start_broker()
-        if broker is not None:
-            cleanup.push_async_callback(broker.close)
+        await execute(core.service_open(sys.modules[__name__], cleanup))
         yield
 
 
 async def headers(request: Request, call_next):
-    response = await chat_shares.public_guard(request, call_next)
-    path = request.url.path
-    assets = (("v" in request.query_params, response.status_code, STATIC_VERSION, VERSIONED)
-              if path.startswith("/static/") else None)
-    core.response_headers(response.headers, path, chat_shares.PUBLIC_HEADERS, email_accounts.PUBLIC_HEADERS, CSP,
-                          cleaner_manual.workspace_origin, assets)
-    return response
+    return await execute(core.service_http_response(sys.modules[__name__], request, call_next))
 
 
 # auth.recheck: тело, которое разбирает FastAPI, прочитано до зависимостей — сессия и роль проверяются после него
@@ -290,18 +264,7 @@ async def robots():
 
 @app.api_route("/", methods=PAGE)
 async def index(request: Request):
-    # renew=False: страница cookie заново не ставит — продлит первый запрос /api/* вместе с cookie
-    session = auth.session_user(request.cookies.get(auth.COOKIE), renew=False)
-    if session is None:
-        return RedirectResponse("/login", status_code=303)
-    user, csrf = session
-    if not email_accounts.has_email(user.id):
-        return RedirectResponse("/account/email", status_code=303)
-    # Hash-маршрут виден только браузеру: security даёт истечение общей сессии,
-    # а lock.js применяет область защиты к открытому разделу до показа панели.
-    lock = screenlock.snapshot(user.id, security.digest(request.cookies[auth.COOKIE]), csrf, "security")
-    page = core.page_field(auth.page("index.html"), "{{lock_state}}", core.json_encode(lock))
-    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+    return core.service_index(sys.modules[__name__], request)
 
 
 @app.api_route("/sw.js", methods=PAGE)

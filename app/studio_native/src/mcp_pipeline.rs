@@ -101,7 +101,10 @@ pub(crate) fn mcp_selected_models(
 }
 
 #[pyfunction]
-fn mcp_tool_error(name: &str, result: &Dict<'_>) -> PyResult<Option<(String, &'static str, u16)>> {
+pub(super) fn mcp_tool_error(
+    name: &str,
+    result: &Dict<'_>,
+) -> PyResult<Option<(String, &'static str, u16)>> {
     if !result
         .get_item("isError")?
         .is_some_and(|v| v.is_truthy().unwrap_or(false))

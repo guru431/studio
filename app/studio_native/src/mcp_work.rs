@@ -98,7 +98,7 @@ pub(super) fn mcp_speech_batch<'py>(
 }
 
 #[pyfunction]
-fn mcp_speech_next<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, Value<'py>)> {
+pub(super) fn mcp_speech_next<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, Value<'py>)> {
     let batch = json_decode(raw)?.get_item("speech_batch")?;
     let args = batch.get_item("args")?.cast::<PyDict>()?.copy()?;
     args.set_item("text", batch.get_item("parts")?.get_item(0)?)?;

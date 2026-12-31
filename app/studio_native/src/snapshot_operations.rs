@@ -50,7 +50,7 @@ fn read_only<'py, T>(
 }
 
 #[pyfunction]
-fn snapshot_migration<'py>(
+pub(super) fn snapshot_migration<'py>(
     cfg: &Obj<'py>,
     version: i64,
     pattern: &Obj<'py>,
@@ -186,7 +186,7 @@ type Launch<'py> = (
     Bound<'py, PyBytes>,
 );
 #[pyfunction]
-fn snapshot_rehearsal<'py>(
+pub(super) fn snapshot_rehearsal<'py>(
     source: &Obj<'py>,
     root: &Obj<'py>,
     meta: &Bound<'py, PyDict>,

@@ -203,7 +203,7 @@ pub(super) fn chat_skill_choice<'py>(
 }
 
 #[pyfunction]
-fn chat_memory_block(
+pub(super) fn chat_memory_block(
     project: &Value<'_>,
     records: &Value<'_>,
     header: &str,

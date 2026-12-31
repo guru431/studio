@@ -132,7 +132,7 @@ fn mail_verify_attempt<'py>(
 }
 
 #[pyfunction]
-fn mail_toggle_codes<'py>(
+pub(super) fn mail_toggle_codes<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     request: &Obj<'py>,
@@ -241,7 +241,7 @@ fn mail_validate_code<'py>(
 }
 
 #[pyfunction]
-fn mail_recovery_request<'py>(
+pub(super) fn mail_recovery_request<'py>(
     db: &Obj<'py>,
     data: &Obj<'py>,
     ip: &Obj<'py>,

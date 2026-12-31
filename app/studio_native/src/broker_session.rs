@@ -40,7 +40,7 @@ impl BrokerBody {
 }
 
 #[pyfunction]
-fn broker_client(clients: &Bound<'_, PySet>, task: &Value<'_>) -> PyResult<bool> {
+pub(super) fn broker_client(clients: &Bound<'_, PySet>, task: &Value<'_>) -> PyResult<bool> {
     // Ещё четыре места для коротких запросов A и C при 48 активных туннелях.
     if clients.len() >= 52 {
         return Ok(false);
@@ -50,7 +50,7 @@ fn broker_client(clients: &Bound<'_, PySet>, task: &Value<'_>) -> PyResult<bool>
 }
 
 #[pyfunction]
-fn broker_open<'py>(
+pub(super) fn broker_open<'py>(
     identity: &Bytes<'py>,
     allowed: &Value<'py>,
     policy: &Value<'py>,
@@ -65,14 +65,18 @@ fn broker_open<'py>(
 }
 
 #[pyfunction]
-fn broker_finish(clients: &Bound<'_, PySet>, tunnels: &Dict<'_>, task: &Value<'_>) -> PyResult<()> {
+pub(super) fn broker_finish(
+    clients: &Bound<'_, PySet>,
+    tunnels: &Dict<'_>,
+    task: &Value<'_>,
+) -> PyResult<()> {
     clients.discard(task)?;
     tunnels.call_method1("pop", (task, tunnels.py().None()))?;
     Ok(())
 }
 
 #[pyfunction]
-fn broker_forward<'py>(
+pub(super) fn broker_forward<'py>(
     header: &[u8],
     mode: &str,
     allowed: &Value<'py>,
@@ -94,7 +98,7 @@ fn broker_forward<'py>(
 }
 
 #[pyfunction]
-fn broker_outbound<'py>(
+pub(super) fn broker_outbound<'py>(
     header: &[u8],
     name: &Value<'py>,
     key: &Value<'py>,
@@ -139,7 +143,7 @@ enum ProxyReply {
 type ProxyExchange = (Option<Vec<u8>>, usize);
 
 #[pyclass(module = "studio_native._core")]
-struct BrokerSocks {
+pub(super) struct BrokerSocks {
     steps: std::vec::IntoIter<ProxyStep>,
     connect: Option<Vec<u8>>,
     reply: ProxyReply,
@@ -148,7 +152,7 @@ struct BrokerSocks {
 #[pymethods]
 impl BrokerSocks {
     #[new]
-    fn new(proxy: &Value<'_>, host: &str, port: u16) -> PyResult<Self> {
+    pub(super) fn new(proxy: &Value<'_>, host: &str, port: u16) -> PyResult<Self> {
         let (first, auth, connect) = socks_packets(proxy, host, port)?;
         Ok(Self {
             steps: socks_steps(first, auth, connect.is_some()).into_iter(),
@@ -157,7 +161,7 @@ impl BrokerSocks {
         })
     }
 
-    fn advance(&mut self, data: &[u8]) -> PyResult<Option<ProxyExchange>> {
+    pub(super) fn advance(&mut self, data: &[u8]) -> PyResult<Option<ProxyExchange>> {
         let bad = || PyValueError::new_err("SOCKS reply");
         match &self.reply {
             ProxyReply::Start if !data.is_empty() => return Err(bad()),

@@ -18,7 +18,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn personal_capture(
+pub(super) fn personal_capture(
     response: &Obj<'_>,
     expected: Option<u64>,
     snapshot: Value,

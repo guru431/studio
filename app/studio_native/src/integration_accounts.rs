@@ -439,7 +439,102 @@ fn owui_certify(request: Value, uid: Value, aid: i64, fingerprint: Value) -> Tas
     })
 }
 
+#[pyfunction]
+fn check_first(_errors: Value, account: Value, digest: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            py.import("owui")?
+                .call_method1("_config_trusting", (account, digest))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn issue_checked(
+    _errors: Value,
+    mut account: Value,
+    uid: Value,
+    email: Value,
+    body: Value,
+    existing: bool,
+    known: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        if existing {
+            account = io
+                .wait(|py| {
+                    py.import("owui")?
+                        .call_method1("_config_trusting", (&account, py.None()))
+                })
+                .await?;
+        }
+        io.wait(|py| {
+            let issue = owui_issue_session(
+                account,
+                uid,
+                email,
+                body.getattr(py, "password")?,
+                existing,
+                known,
+            );
+            py.import("studio_native")?
+                .call_method1("execute", (issue,))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn owui_authenticate(
+    uid: Value,
+    mut account: Value,
+    body: Value,
+    email: Value,
+    existing: bool,
+    known: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        // Подтверждение сертификата нового подключения предшествует запросу с паролем.
+        if !existing {
+            account = io
+                .wait(|py| {
+                    let context = py.import("owui")?.call_method1("_errors", (&account,))?;
+                    let digest = body.getattr(py, "cert_sha256")?;
+                    py.import("studio_native")?.call_method1(
+                        "within",
+                        (
+                            context,
+                            wrap_pyfunction!(check_first, py)?,
+                            &account,
+                            digest,
+                        ),
+                    )
+                })
+                .await?;
+        }
+        io.wait(|py| {
+            let context = py.import("owui")?.call_method1("_errors", (&account,))?;
+            py.import("studio_native")?.call_method1(
+                "within",
+                (
+                    context,
+                    wrap_pyfunction!(issue_checked, py)?,
+                    account,
+                    uid,
+                    email,
+                    body,
+                    existing,
+                    known,
+                ),
+            )
+        })
+        .await
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(owui_authenticate, m)?)?;
     m.add_function(wrap_pyfunction!(owui_issue_session, m)?)?;
     m.add_function(wrap_pyfunction!(owui_login_account, m)?)?;
     m.add_function(wrap_pyfunction!(owui_delete_account, m)?)?;

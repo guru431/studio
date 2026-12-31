@@ -17,7 +17,7 @@ enum Phase {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct AudioTransfer {
+pub(super) struct AudioTransfer {
     folder: Py<PyAny>,
     operation: Py<PyAny>,
     error: Py<PyAny>,
@@ -34,7 +34,12 @@ impl AudioTransfer {
 #[pymethods]
 impl AudioTransfer {
     #[new]
-    fn new(folder: Py<PyAny>, operation: Py<PyAny>, limit: usize, error: Py<PyAny>) -> Self {
+    pub(super) fn new(
+        folder: Py<PyAny>,
+        operation: Py<PyAny>,
+        limit: usize,
+        error: Py<PyAny>,
+    ) -> Self {
         Self {
             folder,
             operation,
@@ -120,7 +125,7 @@ impl AudioTransfer {
     }
 
     #[getter]
-    fn cleanup(&self) -> bool {
+    pub(super) fn cleanup(&self) -> bool {
         !matches!(self.phase, Phase::Submitted)
     }
 }

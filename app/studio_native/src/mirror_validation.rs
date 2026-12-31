@@ -123,7 +123,11 @@ fn mirror_selected_changes<'py>(
 }
 
 #[pyfunction]
-fn mirror_new_destination<'py>(aid: &Obj<'py>, body: &Obj<'py>, refuse: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mirror_new_destination<'py>(
+    aid: &Obj<'py>,
+    body: &Obj<'py>,
+    refuse: &Obj<'py>,
+) -> PyResult<()> {
     let name = body.getattr("name")?;
     if body.getattr("destination")?.eq(aid)?
         || name.contains("/")?
@@ -170,7 +174,7 @@ pub(super) fn mirror_attach_target<'py>(
 }
 
 #[pyfunction]
-fn mirror_diff_text<'py>(result: &Obj<'py>, refuse: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mirror_diff_text<'py>(result: &Obj<'py>, refuse: &Obj<'py>) -> PyResult<Obj<'py>> {
     let text = result.call_method1("get", ("text",))?;
     if !text.is_instance_of::<PyString>() || text.len()? > 128 * 1024 {
         return Err(denied(
@@ -184,7 +188,7 @@ fn mirror_diff_text<'py>(result: &Obj<'py>, refuse: &Obj<'py>) -> PyResult<Obj<'
 }
 
 #[pyfunction]
-fn mirror_diff_result<'py>(
+pub(super) fn mirror_diff_result<'py>(
     before: &Obj<'py>,
     after: &Obj<'py>,
     refuse: &Obj<'py>,

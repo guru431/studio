@@ -185,7 +185,7 @@ pub(super) fn sample_image_changed(
 }
 
 #[pyfunction]
-fn sample_target(action: &str, opts: &Dict<'_>) -> PyResult<Option<&'static str>> {
+pub(super) fn sample_target(action: &str, opts: &Dict<'_>) -> PyResult<Option<&'static str>> {
     let confirmed = opts
         .get_item("confirmed")?
         .is_some_and(|v| v.is(PyBool::new(opts.py(), true)));

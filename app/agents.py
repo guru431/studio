@@ -81,17 +81,7 @@ async def enrolled_device(request: Request):
 @router.post("/api/agent/enroll")
 @router.post("/api/agent/rotate")
 async def enroll(request: Request):
-    ip = _devices.origin(request, auth, False)
-    body = await auth.small_body(request, auth.LOGIN_BODY_MAX)
-    name, password, agent_name, code, next_hash, device = core.enrollment_request(
-        request, ip, body, NAME_MAX, auth, _device, _refuse)
-    uid = await auth.check_password(name, password, ip, source="bridge")
-    if core.enrollment_needs_email(state.DB, uid, device, ip, code, (email_accounts, totp, _refuse, HTTPException)):
-        await email_accounts.login_code(uid, request, "", "bridge")
-        raise HTTPException(428, {"code": "email_code", "message": "Введите код из письма и повторите пароль"})
-    # Без await между проверкой второго фактора и выдачей ключа.
-    result, status = _devices.enroll(state.DB, uid, ip, device, (name, agent_name, next_hash),
-                                      (bridge, security, clock.NOW, security_log.record))
+    result, status = await execute(core.bridge_enroll_request(request))
     return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
 
 
@@ -209,10 +199,4 @@ async def replace(request: Request, aid: int, body: Replace):
     ссылками (окно называет их числами — `replace_losses`), место учётки на нём переходит к `aid`; канал нового —
     1012: мост переподключится тем же ключом и придёт как `aid` (имя — из `welcome`). Пароль —
     `auth.confirm_password`. Шага схемы нет."""
-    uid = request.state.user.id
-    _devices.before_replace(state.DB, uid, aid, body.new_id, None)
-    await auth.confirm_password(uid, body.password, "замена компьютера", digest=request.state.digest)
-    replacement = _devices.replace(state.DB, request, uid, aid, body.new_id, (bridge, auth.client_ip, security_log.record))
-    await bridge.drop(aid)
-    await bridge.drop(replacement, bridge.CLOSE_RESTART)
-    return {"id": aid}
+    return await execute(core.bridge_replace_device(request, aid, body))

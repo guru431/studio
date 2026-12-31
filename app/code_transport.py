@@ -259,12 +259,7 @@ async def _watched(request: Request, aid: int, chat: str, op: str, *, quiet: boo
                    **args) -> tuple[bridge.Watch, dict]:
     """Очередь наблюдателя (с признаком сессии запроса) — до просьбы: события хода идут сразу за ответом моста
     и не должны пройти мимо. Отказ — очередь прочь."""
-    q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request), args["project"])
-    try:
-        return q, await ask(request, aid, op, quiet=quiet, chat=chat, **args)
-    except BaseException:
-        bridge.unwatch(aid, chat, q)
-        raise
+    return await execute(core.bridge_watch_request(request, aid, chat, op, quiet, args))
 
 BAD_BODY = "неверный запрос"
 

@@ -240,33 +240,9 @@ def _can_discover(aid):
     return core.workspace_mirror_support(bridge.LINKS.get(aid), DISCOVERY_CAP, True)
 
 
-async def _fill(request, row, **ask):
-    """Дописать неизвестное о копии по ответу её моста: копии-источнику прежнего зеркала — адрес
-    (`mirror_identity`), копии-назначению — `pid` (`mirror_destination`). id оставшейся строки или None."""
-    aid = row["agent"]
-    op, fields = core.mirror_discovery_query(row, _can_discover(aid), _where)
-    data = await _ask(request, aid, op, **fields, **ask)
-    return _checks.resolve(state.DB, row, op, data, mirror_groups.place)
-
-
-async def _locate(request, aid):
-    """Копии компьютера без `pid` или адреса (перенос прежних зеркал) — по ответам его моста. Отказ по одной копии
-    не прерывает остальные; адрес копии-источника умеет назвать только мост с `mirror_groups`."""
-    for row in mirror_groups.unlocated(aid, names=_groups(aid), projects=_can_discover(aid)):
-        try:
-            await _fill(request, row, passive=True, timeout=25)
-        except HTTPException as error:
-            log.info("зеркало: копия %d без адреса: %s", row["id"], error.detail.get("code"))
-
-
 async def _address(request, other, background=False):
     """(копия, её `{name, folder}`) для записи; у копии-источника прежнего зеркала адреса ещё нет — спросить её мост."""
-    if _checks.needs_address(other, bridge.LINKS, _groups):
-        cid = await _fill(request, other, background=background, timeout=25)
-        other = _copy(cid) if cid is not None else None
-        if other is None:
-            raise _gone()
-    return other, _where(other)
+    return await execute(core.mirror_resolve_address(request, other, background))
 
 
 @router.post("/discover")
@@ -312,35 +288,12 @@ async def list_mirrors(aid: int, pid: str, request: Request):
 @router.post("/locate")
 async def locate(aid: int, pid: str, request: Request):
     """Уточнить адреса прежних копий и проверить папки других компьютеров при открытии окна."""
-    _owner(request, aid, pid)
-    if aid in bridge.LINKS:
-        await _locate(request, aid)
-    listing = _listing(aid, pid)
-    agents = core.mirror_preview_destinations(listing["items"], _agent)
-    inventories = await _inventories(request, agents)
-    _owner(request, aid, pid)
-    listing = _listing(aid, pid)
-    core.mirror_copy_status(listing["items"], inventories, _copy, _status)
-    return listing
+    return await execute(core.mirror_locate_copies(request, aid, pid))
 
 
 @router.post("", status_code=201)
 async def create(aid: int, pid: str, request: Request):
-    _owner(request, aid, pid)
-    body = await _body(request, Destination)
-    core.mirror_new_destination(aid, body, code._refuse)
-    current = mirror_groups.find(aid, pid)
-    found = None
-    if current is None or current["root"] is None:
-        # Первое зеркало проекта: текущая копия становится адресуемой как назначение для остальных.
-        code.require_capability(aid, GROUPS_CAP)
-        found = _checks.identity(await _ask(request, aid, "mirror_identity", project=pid, timeout=25))
-    else:
-        await _ask(request, aid, "mirror_read", project=pid, reads=[])
-    metadata_only = _can_discover(body.destination)
-    flags = {"metadata_only": True} if metadata_only else {}
-    target = await _listed(request, body.destination, "mirror_destination", root=body.root, name=body.name, **flags)
-    return _checks.add_copy(state.DB, request, (aid, pid), found, body, (target, metadata_only))
+    return await execute(core.mirror_create_copy(request, aid, pid))
 
 
 _preview_exclusions = core.preview_exclusions
@@ -353,17 +306,7 @@ async def _preview_group(request, mine, proposed):
 @router.put("/exclude")
 async def set_exclude(aid: int, pid: str, request: Request, preview: bool = False):
     """Общие пути и шаблоны исключений группы. Мост сохраняет исключённое в обеих копиях и переносит `.git` целиком."""
-    _owner(request, aid, pid)
-    mine = mirror_groups.find(aid, pid)
-    if mine is None:
-        raise _gone()
-    body = await _body(request, Exclusions, 4096 + 2 * EXCLUDE_MAX * (code.PATH_MAX + 8))
-    exclude, patterns = _checks.exclusions(body, code.PATH_MAX, BAD_PATH)
-    if preview:
-        if _listing(aid, pid).get("exclude_reenter"):
-            raise code._refuse(409, "reenter", REENTER)
-        return await _preview_group(request, mine, (exclude, patterns or []))
-    return _checks.save_exclusions(state.DB, (aid, pid), mine["grp"], (exclude, patterns))
+    return await execute(core.mirror_edit_exclusions(request, aid, pid, preview))
 
 
 @router.get("/{cid}")
@@ -374,52 +317,17 @@ async def get(aid: int, pid: str, cid: int, request: Request):
 
 @router.post("/{cid}/compare")
 async def compare(aid: int, pid: str, cid: int, request: Request):
-    mine, other = _pair(request, aid, pid, cid)
-    comparison = await _compare(request, mine, other)
-    checkpoint = core.mirror_checkpoint(mine["id"], comparison, mirror_groups.pair)
-    if checkpoint == "seal":
-        # Первая сверка совпадающих копий фиксирует оба состояния пары.
-        addressed = _copy(comparison.copy)
-        state_y = await asyncio.to_thread(_next_baseline, comparison.entries, comparison.current, None, {}, [])
-        _owner(request, aid, pid)
-        await _record(mine["id"], comparison.copy, comparison.raw, state_y, None, first=True,
-                      revisions=comparison.revisions, addresses=(mine, addressed))
-    elif checkpoint == "revisions":
-        mirror_groups.save_file_revisions(comparison.copy, comparison.revisions)
-    return comparison.result
+    return await execute(core.mirror_compare_copies(request, aid, pid, cid))
 
 
 @router.post("/{cid}/diff")
 async def file_diff(aid: int, pid: str, cid: int, request: Request):
-    mine, other = _pair(request, aid, pid, cid)
-    body = await _body(request, FileDiff)
-    path = code.check_path(body.path)
-    other, location = await _address(request, other)
-
-    async def text(agent, op, **args):
-        try:
-            result = await _ask(request, agent, op, path=path, **args)
-        except HTTPException as error:
-            if error.status_code == 404 and not error.detail.get("computer"):
-                return None
-            raise
-        return core.mirror_diff_text(result, code._refuse)
-
-    before, after = await asyncio.gather(
-        text(other["agent"], "mirror_text", root=other["root"], name=location["name"]),
-        text(aid, "read", project=pid))
-    return core.mirror_diff_result(before, after, code._refuse)
+    return await execute(core.mirror_file_diff(request, aid, pid, cid))
 
 
 @router.post("/{cid}/sync", status_code=202)
 async def sync(aid: int, pid: str, cid: int, request: Request):
-    _pair(request, aid, pid, cid)
-    selected = await _body(request, Sync, 4096 + 8 * MAX_ENTRIES)
-    mine, other = _pair(request, aid, pid, cid)
-    destination = other["agent"]
-    progress = _checks.manual(mine, other, (TRANSFERS, RESULTS), (TRANSFERS_MAX, RESULTS_MAX))
-    TRANSFERS[destination] = asyncio.create_task(_sync(request, mine, other, selected, progress))
-    return progress
+    return await execute(core.mirror_start_transfer(request, aid, pid, cid))
 
 
 @router.delete("/{cid}", status_code=204)
@@ -456,31 +364,7 @@ def _release(destination):
 
 
 async def _auto(request, mine, other, progress, place):
-    try:
-        await _auto_compare(request, mine, other, progress, place)
-    except BaseException:
-        _checks.failed(progress, (mine, other), None, True, log)
-        raise
-    finally:
-        _release(other["agent"])
-
-
-async def _auto_compare(request, mine, other, progress, place):
-    source, agent = core.mirror_device_pair(state.DB, mine["agent"], other["agent"])
-    try:
-        if agent is None or source is None:
-            raise _gone()
-        # закрылся за долгий ход (простой) компьютер без PIN — открыть именно его, и при запертой студии
-        comparison = await code.open_without_pin(request, source, lambda: code.open_without_pin(
-            request, agent, lambda: _compare(request, mine, other, background=True, automatic=True), while_locked=True),
-            while_locked=True)
-    except (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error) as error:
-        _checks.failed(progress, (mine, other), error, True, log)
-        return
-    selected = core.mirror_after_compare(state.DB, (mine, other), comparison, progress,
-                                         (request.state.user.id, place, agent, DIFFERS), (Sync, push.notify_later, log))
-    if selected is not None:
-        await _sync(request, mine, other, selected, progress, comparison)
+    await execute(core.mirror_run_automatic(request, mine, other, progress, place))
 
 
 # ---- все зеркала учётки («Настройки» → «Агенты») ---------------------------------------
@@ -524,24 +408,6 @@ def _status(row, place, inventories):
     return core.mirror_status(row, place, inventories, _path_api(row["agent"]), _choices)
 
 
-async def _peer_repositories(request, row):
-    """Хеши remotes одной доступной копии группы. PIN другого компьютера не запрашивается."""
-    peers = core.mirror_peers(mirror_groups.members(row["grp"]), row["agent"])
-    for peer in peers:
-        aid = peer["agent"]
-        if not _can_discover(aid):
-            continue
-        try:
-            data = await code.open_without_pin(request, _agent(aid), lambda: _ask(
-                request, aid, "mirror_identity", project=peer["project"], passive=True, timeout=5))
-        except HTTPException:
-            continue
-        repos = data.get("repositories")
-        if repos and core.copy_repositories(repos):
-            return repos
-    return []
-
-
 @all_router.get("")
 async def all_mirrors(request: Request):
     """Все копии компьютеров учётки (компьютер → проект → остальные копии группы): адрес, флажок `auto`,
@@ -555,37 +421,12 @@ async def all_mirrors(request: Request):
 
 @all_router.get("/{cid}/folder")
 async def copy_folders(cid: int, request: Request):
-    row = _own_copy(request, cid)
-    aid = row["agent"]
-    code.require_capability(aid, GROUPS_CAP)
-    inventory, complete = await _catalog(request, _agent(aid))
-    place = _place_of(row)
-    items = _choices(row, place, inventory)
-    if _can_discover(aid) and items:
-        repos = await _peer_repositories(request, row)
-        if repos:
-            try:
-                data = await _ask(request, aid, "mirror_candidates", name=place["name"] or "project", repositories=repos,
-                                  passive=True, timeout=25)
-            except HTTPException as error:
-                _checks.match_folders(items, None, error)
-            else:
-                _checks.match_folders(items, data, None)
-    return _checks.folder_results(request, cid, row, items, complete, (_own_copy, code._session_open, _check_address))
+    return await execute(core.mirror_folder_choices(request, cid))
 
 
 @all_router.put("/{cid}/folder")
 async def set_copy_folder(cid: int, request: Request):
-    body = await _body(request, CopyFolder)
-    row = _own_copy(request, cid)
-    aid = row["agent"]
-    code.require_capability(aid, GROUPS_CAP)
-    _checks.available(row, TRANSFERS, RESULTS)
-    found = _checks.identity(await _ask(request, aid, "mirror_identity", project=body.project, timeout=10))
-    metadata_only = _can_discover(aid)
-    target = await _listed(request, aid, "mirror_destination", root=found["root"], name=found["name"], timeout=25,
-                           **({"metadata_only": True} if metadata_only else {}))
-    return _checks.change_folder(state.DB, request, row, body.project, found, (target, metadata_only))
+    return await execute(core.mirror_set_folder(request, cid))
 
 
 @all_router.put("/{cid}/auto")
@@ -606,9 +447,6 @@ async def unlink_copy(cid: int, request: Request):
 
 
 async def stop():
-    tasks = list(TRANSFERS.values())
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    await execute(core.service_cancel(TRANSFERS.values()))
     TRANSFERS.clear()
     RESULTS.clear()

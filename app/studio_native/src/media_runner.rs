@@ -249,7 +249,7 @@ pub(super) fn media_job_inputs(body: &Value<'_>, maximum: u64) -> PyResult<u64> 
 }
 
 #[pyfunction]
-fn media_job_page<'py>(items: &List<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn media_job_page<'py>(items: &List<'py>) -> PyResult<Dict<'py>> {
     let mut ordered = Vec::with_capacity(items.len());
     for item in items {
         ordered.push((item.get_item("created")?.extract::<f64>()?, item));

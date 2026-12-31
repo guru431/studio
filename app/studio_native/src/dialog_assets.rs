@@ -123,7 +123,7 @@ pub(super) fn dialog_archive_plan<'py>(
 }
 
 #[pyfunction]
-fn dialog_page_rows<'py>(
+pub(super) fn dialog_page_rows<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     limit: usize,
@@ -203,7 +203,7 @@ pub(super) fn dialog_attachment_views<'py>(
 }
 
 #[pyfunction]
-fn dialog_open_uploads<'py>(
+pub(super) fn dialog_open_uploads<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     ids: &Obj<'py>,

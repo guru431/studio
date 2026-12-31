@@ -153,7 +153,7 @@ pub(super) fn account_history_counts(uid: i64, jobs: usize) -> (&'static str, (i
 }
 
 #[pyfunction]
-fn account_export_selection<'py>(
+pub(super) fn account_export_selection<'py>(
     py: Python<'py>,
     sections: Vec<String>,
     selection: Option<&str>,

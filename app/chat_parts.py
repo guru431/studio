@@ -67,11 +67,7 @@ _specs = core.chat_part_specs
 
 async def _rounds(task) -> "tuple[str | None, str]":
     """Круги части до текста без вызовов; итог — (слова ошибки или None, текст последнего круга)."""
-    rounds = core.PartRounds()
-    result = None
-    while (operation := rounds.advance(task, result)) is not None:
-        result = await operation
-    return rounds.error, rounds.text
+    return await execute(core.chat_part_rounds(task))
 
 
 async def run(task, call) -> dict:

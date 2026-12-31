@@ -44,7 +44,7 @@ pub(super) fn dialog_messages_in_order<'py>(
 }
 
 #[pyfunction]
-fn dialog_turn_snapshot<'py>(
+pub(super) fn dialog_turn_snapshot<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     upto: &Obj<'py>,
@@ -63,7 +63,7 @@ fn dialog_turn_snapshot<'py>(
 }
 
 #[pyfunction]
-fn dialog_pending_scans<'py>(
+pub(super) fn dialog_pending_scans<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -122,7 +122,7 @@ fn dialog_personal_project<'py>(db: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<
 }
 
 #[pyfunction]
-fn dialog_expire_pending<'py>(
+pub(super) fn dialog_expire_pending<'py>(
     db: &Obj<'py>,
     now: f64,
     ttl: f64,
@@ -137,7 +137,7 @@ fn dialog_expire_pending<'py>(
 }
 
 #[pyfunction]
-fn dialog_dispatch_reminders<'py>(
+pub(super) fn dialog_dispatch_reminders<'py>(
     db: &Obj<'py>,
     sent: &Dict<'py>,
     timing: (f64, f64, usize),
@@ -162,7 +162,7 @@ pub(super) fn dialog_checkpoint<'py>(
 }
 
 #[pyfunction]
-fn dialog_estimate_uploads<'py>(
+pub(super) fn dialog_estimate_uploads<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     ids: &Obj<'py>,
@@ -174,7 +174,7 @@ fn dialog_estimate_uploads<'py>(
 }
 
 #[pyfunction]
-fn dialog_estimate_context<'py>(
+pub(super) fn dialog_estimate_context<'py>(
     snapshot: Four<'py>,
     target: Pair<'py>,
     window: (Obj<'py>, f64, Obj<'py>),

@@ -148,7 +148,7 @@ pub(super) fn knowledge_index_state<'py>(
 }
 
 #[pyfunction]
-fn knowledge_has_queue<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn knowledge_has_queue<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM kb_documents WHERE state = 'queued' LIMIT 1",
         (),
@@ -202,7 +202,11 @@ fn knowledge_release_docs<'py>(db: &Obj<'py>, ids: &Obj<'py>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn knowledge_owned_base<'py>(db: &Obj<'py>, kb: &Obj<'py>, owner: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn knowledge_owned_base<'py>(
+    db: &Obj<'py>,
+    kb: &Obj<'py>,
+    owner: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT * FROM knowledge_bases WHERE id = ? AND user_id IS ? AND deleted IS NULL",
         (kb, owner),
@@ -210,7 +214,11 @@ fn knowledge_owned_base<'py>(db: &Obj<'py>, kb: &Obj<'py>, owner: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn knowledge_live_doc<'py>(db: &Obj<'py>, doc: &Obj<'py>, kb: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn knowledge_live_doc<'py>(
+    db: &Obj<'py>,
+    doc: &Obj<'py>,
+    kb: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT * FROM kb_documents WHERE id = ? AND kb_id = ? AND deleted IS NULL",
         (doc, kb),
@@ -228,7 +236,11 @@ pub(super) fn knowledge_retry_index<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn knowledge_purge_base<'py>(db: &Obj<'py>, kb: &Obj<'py>, uid: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn knowledge_purge_base<'py>(
+    db: &Obj<'py>,
+    kb: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<i64> {
     db.run(
         "DELETE FROM knowledge_bases WHERE id = ? AND user_id IS ?",
         (kb, uid),
@@ -238,7 +250,11 @@ fn knowledge_purge_base<'py>(db: &Obj<'py>, kb: &Obj<'py>, uid: &Obj<'py>) -> Py
 }
 
 #[pyfunction]
-fn knowledge_purge_doc<'py>(db: &Obj<'py>, doc: &Obj<'py>, uid: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn knowledge_purge_doc<'py>(
+    db: &Obj<'py>,
+    doc: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<i64> {
     db.run(
         "DELETE FROM kb_documents WHERE id = ? AND user_id IS ?",
         (doc, uid),
@@ -248,7 +264,11 @@ fn knowledge_purge_doc<'py>(db: &Obj<'py>, doc: &Obj<'py>, uid: &Obj<'py>) -> Py
 }
 
 #[pyfunction]
-fn knowledge_recycle_base<'py>(db: &Obj<'py>, now: &Obj<'py>, kb: &Obj<'py>) -> PyResult<()> {
+pub(super) fn knowledge_recycle_base<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    kb: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE knowledge_bases SET deleted = ? WHERE id = ?",
         (now, kb),
@@ -257,7 +277,11 @@ fn knowledge_recycle_base<'py>(db: &Obj<'py>, now: &Obj<'py>, kb: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn knowledge_recycle_doc<'py>(db: &Obj<'py>, now: &Obj<'py>, doc: &Obj<'py>) -> PyResult<()> {
+pub(super) fn knowledge_recycle_doc<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    doc: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE kb_documents SET deleted = ? WHERE id = ?",
         (now, doc),

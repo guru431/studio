@@ -318,7 +318,7 @@ pub(super) fn cleaner_prepare_preview<'py>(
 }
 
 #[pyfunction]
-fn cleaner_add_ticket<'py>(
+pub(super) fn cleaner_add_ticket<'py>(
     tickets: &Dict<'py>,
     preview: &Obj<'py>,
     now: &Obj<'py>,

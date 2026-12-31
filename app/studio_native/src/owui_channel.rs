@@ -53,7 +53,7 @@ async fn frame(
 }
 
 #[pyfunction]
-fn owui_join(
+pub(crate) fn owui_join(
     link: Value,
     token: Value,
     timeout: Value,

@@ -9,7 +9,7 @@ use pyo3::types::{PyDict, PyList, PySet};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn content_groups<'py>(
+pub(super) fn content_groups<'py>(
     db: &Obj<'py>,
     kb_id: &Obj<'py>,
     groups: &Obj<'py>,

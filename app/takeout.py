@@ -21,23 +21,17 @@
 - Шару проверяют, только если есть файлы: выгрузка одних диалогов законна и без неё.
 - Журнал — «export: N файлов» и предупреждение на сбой, без имён, путей и промптов.
 """
-import asyncio
 import async_file
 import logging
-import secrets
-import weakref
 from functools import partial
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-import chains
 import chat_project_files
-import clock
 import db
 import images
-import knowledge
 import lock_policy
 import media
 import memory
@@ -45,9 +39,8 @@ import protected_policy
 import state
 import trash
 import videos
-import voices
 import workspace
-from studio_native import core, stream
+from studio_native import core, execute, stream
 
 #: порядок вкладок студии; Claude Code — в конце: отметки чатов (code) и история подключений (agents)
 SECTIONS = ("chat", "photo", "video", "transcribe", "speech", "voices", "ocr", "translate", "knowledge",
@@ -65,46 +58,12 @@ EXPORTS: dict[str, tuple[int, tuple[str, ...], float]] = {}
 RUNNING: dict[int, object] = {}
 #: раздел → (таблица, столбцы со ссылкой на media, условие); таблицы и столбцы — из кода
 #: Корзина (`deleted`, trash.py) не выгружается: ни записи, ни её файлы
-LIVE = " AND deleted IS NULL"
-#: файлы диалогов — только тех, где не срабатывал защищённый источник MCP (`chats.protected_used`): такой диалог
-#: выгружается без сообщений, вложений и медиа (`_chat`), данные источника из Студии не уходят
-_LIVE_CHATS = "SELECT id FROM chats WHERE deleted IS NULL AND protected_used = 0"
-_LIVE_MCP_RECORDS = {table: f" AND NOT {protected_policy.record_sql(table)}"
-                     for table in ("transcripts", "scans", "speeches", "translations")}
-REFS = {
-    "chat": ("attachments", ("media_id",),
-             f" AND message_id IN (SELECT id FROM messages WHERE unchosen = 0 AND chat_id IN ({_LIVE_CHATS}))"),
-    "photo": ("images", ("media_id", "source_media_id", "mask_media_id"), LIVE),
-    "video": ("videos", ("media_id", "source_media_id"), LIVE),
-    "transcribe": ("transcripts", ("source_media_id", "result_media_id", "listen_media_id"),
-                   LIVE + _LIVE_MCP_RECORDS["transcripts"]),
-    "ocr": ("scans", ("source_media_id",), LIVE + _LIVE_MCP_RECORDS["scans"]),
-    "speech": ("speeches", ("media_id",), LIVE + _LIVE_MCP_RECORDS["speeches"]),
-    "voices": ("voices", ("media_id",), LIVE),
-    "translate": ("translations", ("source_media_id",), LIVE + _LIVE_MCP_RECORDS["translations"]),
-}
-#: вторые таблицы раздела с файлами — так же, со своим user_id (медиа диалога, фото страниц распознавания, образцы)
-MCP_PHOTOS = (f"SELECT p.*, json_extract(p.photo, '$.source_media_id') AS source_media_id,"
-              f" json_extract(p.photo, '$.mask_media_id') AS mask_media_id FROM ({images.MCP_PHOTOS}) p"
-              " LEFT JOIN mcp_servers s ON s.id = p.server_id WHERE s.protected = 0")
-MCP_VIDEOS = ("SELECT v.* FROM (" + videos.MCP_VIDEOS + ") v LEFT JOIN mcp_servers s ON s.id = v.server_id"
-              " WHERE s.protected = 0")
+LIVE, _LIVE_MCP_RECORDS, REFS, MCP_PHOTOS, MCP_VIDEOS, MORE_REFS = core.archive_source_rules(
+    protected_policy.record_sql, images.MCP_PHOTOS, videos.MCP_VIDEOS)
 MCP_GALLERIES = {"photo": ("mcp_photos", MCP_PHOTOS, images._mcp_photo_out,
                            ("media_id", "source_media_id", "mask_media_id")),
                  "video": ("mcp_videos", MCP_VIDEOS, partial(videos._mcp_video_out, with_chain=False),
                            ("media_id", "source_media_id"))}
-MORE_REFS = {"chat": (("chat_media", ("media_id",), f"{LIVE} AND chat_id IN ({_LIVE_CHATS})"),
-                      ("chat_project_files", ("media_id",), "")),
-             **{section: ((f"({query})", columns, ""),)
-                for section, (_, query, _, columns) in MCP_GALLERIES.items()},
-             "transcribe": (("transcript_files", ("media_id",),
-                             " AND transcript_id IN (SELECT id FROM transcripts WHERE deleted IS NULL"
-                             + _LIVE_MCP_RECORDS["transcripts"] + ")"),),
-             "ocr": (("scan_pages", ("media_id",), " AND scan_id IN (SELECT id FROM scans WHERE deleted IS NULL"
-                      + _LIVE_MCP_RECORDS["scans"] + ")"),),
-             "voices": (("voice_samples", ("media_id",),
-                         " AND voice_id IN (SELECT id FROM voices WHERE deleted IS NULL)"
-                         " AND id NOT IN (SELECT id FROM voice_sample_trash)"),)}
 STORAGE = {"code": "storage", "message": "хранилище недоступно"}
 BUSY = {"code": "busy", "message": "выгрузка уже идёт — дождитесь, пока она скачается"}
 
@@ -179,10 +138,7 @@ def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
 
 
 def _chat_projects(user_id: int, files: dict):
-    projects = core.archive_project_rows(state.DB, user_id)
-    for project in projects:
-        yield core.archive_project(state.DB, user_id, project, files, chat_project_files.protected_media,
-                                   memory.enabled, memory.list_for)
+    return core.ArchiveProjects(user_id, files)
 
 
 def _pages(table: str, user_id: int):
@@ -192,67 +148,13 @@ def _pages(table: str, user_id: int):
     return core.ArchivePages(state.DB, user_id, table, live, PAGE)
 
 
-def _images(user_id: int, rows: list, files: dict) -> list:
-    return core.takeout_images(((r, chains.of_image(user_id, r)) for r in rows), files)
-
-
 def _mcp_pages(uid, query):
     return core.ArchivePages(state.DB, uid, query, None, PAGE)
 
 
-def _videos(user_id: int, rows: list, files: dict) -> list:
-    return core.takeout_videos(((r, chains.of_video(user_id, r)) for r in rows), files)
-
-
-def _transcripts(user_id: int, rows: list, files: dict) -> list:
-    return core.archive_related(state.DB, "transcripts", user_id, rows, files, "")
-
-
-def _scans(user_id: int, rows: list, files: dict) -> list:
-    """Документы распознавания со страницами (страницы — одним запросом на страницу выгрузки)."""
-    return core.archive_related(state.DB, "scans", user_id, rows, files, "")
-
-
-def _speeches(user_id: int, rows: list, files: dict) -> list:
-    return core.takeout_speeches(rows, files)
-
-
-def _voices(user_id: int, rows: list, files: dict) -> list:
-    return core.archive_related(state.DB, "voices", user_id, rows, files, voices.LIVE)
-
-
-def _translations(user_id: int, rows: list, files: dict) -> list:
-    """Переводы с кусками (куски — одним запросом на страницу выгрузки; своего user_id у них нет — только
-    записи из `rows`, а те — свои). Тексты кусков — только у снимка (блоки с рамками): у текста и файла исходник
-    и перевод уже в записи, куски — номер, состояние и слова отказа."""
-    return core.archive_related(state.DB, "translations", user_id, rows, files, "")
-
-
-def _knowledge_bases(user_id: int, rows: list, files: dict) -> list:
-    return core.archive_knowledge(state.DB, user_id, rows, knowledge.OVERLAP)
-
-
-def _code_chats(user_id: int, rows: list, files: dict) -> list:
-    """Отметки студии о чатах Claude Code — без текста: он на компьютере."""
-    return core.takeout_code_chats(rows)
-
-
-def _agent_events(user_id: int, rows: list, files: dict) -> list:
-    """История подключений компьютеров (с именем компьютера на момент события); ключа устройства тут нет."""
-    return core.takeout_agent_events(rows)
-
-
-def _security_events(user_id: int, rows: list, files: dict) -> list:
-    """Журнал безопасности учётки (security_log.py): входы, отпирания, сессии, ссылки — без секретов."""
-    return core.takeout_security_events(rows)
-
-
-#: раздел → (таблица и каталог страниц, сборщик страницы); чат — отдельно, по файлу на диалог
-TABLES = {"photo": ("images", _images), "video": ("videos", _videos), "transcribe": ("transcripts", _transcripts),
-          "ocr": ("scans", _scans), "speech": ("speeches", _speeches), "voices": ("voices", _voices),
-          "translate": ("translations", _translations), "knowledge": ("knowledge_bases", _knowledge_bases),
-          "code": ("code_chats", _code_chats),
-          "agents": ("agent_events", _agent_events), "security": ("security_events", _security_events)}
+#: Чат выгружается по одному диалогу, остальные разделы — страницами из реестра ядра.
+TABLES = core.archive_tables()
+_voices = TABLES["voices"][1]
 
 
 def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
@@ -287,40 +189,18 @@ def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: object, *
 # ---- маршруты ----------------------------------------------------------------------
 
 async def _share_ready() -> None:
-    try:
-        await asyncio.to_thread(state.CFG.media_dir.stat)
-    except OSError:
-        log.warning("export: хранилище недоступно")
-        raise HTTPException(503, STORAGE) from None
+    await execute(core.archive_check_storage())
 
 
 @router.post("/me/export")
 async def create_export(body: ExportIn, request: Request):
-    try:
-        chosen = core.export_options(body.sections, SECTIONS)
-    except ValueError:
-        raise HTTPException(400, {"code": "invalid", "message": "выберите разделы выгрузки"}) from None
-    uid, now = request.state.user.id, clock.NOW()
-    core.export_limits(EXPORTS, None, now, EXPORT_TTL_SEC, EXPORT_KEEP)
-    rows = _media_rows(uid, chosen)
-    if rows:
-        await _share_ready()
-    return core.archive_issue(EXPORTS, uid, chosen, rows, (now, EXPORT_TTL_SEC, EXPORT_KEEP),
-                              secrets.token_urlsafe, export_summary)
+    return await execute(core.archive_prepare(request, body.sections))
 
 
 async def _export_ready(uid: int, token: str) -> tuple:
     """Проверки загрузки по токену: свой и живой (404), шара (503), нет другой выгрузки (409, последней —
     без await после неё: возврат из сопрограммы цикл не уступает). Ответ — (разделы, строки файлов)."""
-    selected = core.export_ticket(EXPORTS.get(token), uid, clock.NOW, EXPORT_TTL_SEC)
-    if selected is None:
-        raise HTTPException(404, media.GONE)
-    rows = _media_rows(uid, selected)
-    if rows:
-        await _share_ready()
-    if uid in RUNNING:
-        raise HTTPException(409, BUSY)
-    return selected, rows
+    return await execute(core.archive_admit(uid, token, None))
 
 
 @router.get("/me/export/{token}/check", status_code=204)
@@ -332,8 +212,4 @@ async def check_export(token: str, request: Request):
 
 @router.get("/me/export/{token}")
 async def get_export(token: str, request: Request):
-    uid = request.state.user.id
-    # проверка и метка — без await между ними: две загрузки разом не проскочат обе
-    sections, rows = await _export_ready(uid, token)
-    return core.archive_response(RUNNING, uid, sections, rows, request.state.digest,
-                                 (_stream, _release, weakref.finalize), (media, StreamingResponse, clock.NOW, log))
+    return await execute(core.archive_admit(request.state.user.id, token, request))

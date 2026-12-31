@@ -192,12 +192,7 @@ def notify_later(user_id: int, body: str | dict[str, str], href: str, tag: str, 
     """`notify` фоном: завершение задания и событие моста не ждут службу push. `quiet` — готовность задания: сессиям,
     чья страница на экране (`on_screen`), не слать. `kind` — вид из `KINDS`: устройствам, где он снят или идут тихие
     часы (`muted`), не слать. `skip` — ещё сессии, которым не слать (напоминание — только тем, кому оно пора)."""
-    skip = skip | muted(user_id, kind) | (on_screen() if quiet else frozenset())
-
-    delivery = core.notify_channels(user_id, body, href, tag, title, skip)
-    task = asyncio.get_running_loop().create_task(execute(delivery))
-    TASKS.add(task)
-    task.add_done_callback(TASKS.discard)
+    core.notify_schedule(user_id, body, href, tag, title, (quiet, kind, skip))
 
 
 def unread_scans(scan_ids) -> set:
@@ -211,24 +206,17 @@ def job_finished(table: str, item_id: str, *, tag: str | None = None, failed: bo
     """После первого сохранения итога: только готовое/ошибка, только подписки владельца, без содержимого. `tag` —
     метка уведомления (нет — id записи), `failed` — «не получилось» и при готовой записи (чат озвучки, где не
     получилась другая часть)."""
-    notice = core.completed_job_notice(state.DB, table, item_id, clock.NOW(), (tag, failed), JOB_NOTICES, unread_scans)
-    if notice is not None:
-        notify_later(*notice, title=STUDIO, quiet=True, kind="jobs")
+    core.notify_job_finished(table, item_id, tag, failed)
 
 
 def chat_answered(user_id: int, chat_id: str, message_id: str, ok: bool) -> None:
     """Ответ чата через сервер кончился (готов или ошибка): как задание раздела — без содержимого, в диалог.
     Диалог в корзине — молча."""
-    if core.notify_live_chat(state.DB, chat_id) is None:
-        return
-    notify_later(user_id, CHAT_NOTICES[0 if ok else 1], f"chat/{chat_id}", message_id, title=STUDIO, quiet=True,
-                 kind="done")
+    core.notify_chat_finished(user_id, chat_id, message_id, ok)
 
 
 async def stop() -> None:
-    for task in list(TASKS):
-        task.cancel()
-    await asyncio.gather(*list(TASKS), return_exceptions=True)
+    await execute(core.service_cancel(TASKS))
 
 
 # ---- подписка устройства --------------------------------------------------------
@@ -262,21 +250,13 @@ async def get_push(request: Request):
 
 @router.post("/me/push", status_code=204)
 async def subscribe(body: Subscription, request: Request):
-    uid = request.state.user.id
-    error = core.push_register(state.DB, uid, request.state.digest, body, (allowed, _keys),
-                               (vapid_key, ntfy.session_lang, clock.NOW))
-    if error == "endpoint":
-        raise HTTPException(422, {"code": "endpoint", "message": "адрес не известной службы push"})
-    if error == "keys":
-        raise HTTPException(422, {"code": "keys", "message": "неверные ключи подписки"})
-    log.info("пользователь %d: подписка push", uid)
+    core.push_change_subscription(request, body)
     return Response(status_code=204)
 
 
 @router.delete("/me/push", status_code=204)
 async def unsubscribe(request: Request):
-    n = core.notify_unsubscribe(state.DB, request.state.digest)
-    log.info("пользователь %d: подписка push снята (%d)", request.state.user.id, n)
+    core.push_change_subscription(request, None)
     return Response(status_code=204)
 
 
@@ -307,7 +287,4 @@ async def get_prefs(request: Request):
 
 @router.put("/me/notify")
 async def put_prefs(body: Prefs, request: Request):
-    uid = request.state.user.id
-    core.notify_save_preferences(state.DB, request.state.digest, uid, body)
-    log.info("пользователь %d: настройка уведомлений устройства сохранена", uid)
-    return prefs(uid, request.state.digest)
+    return core.notify_update_preferences(request, body)

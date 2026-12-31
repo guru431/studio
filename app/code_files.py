@@ -38,9 +38,7 @@ class HistoryImage(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/files/suggest")
 async def file_suggestions(aid: int, pid: str, body: DiscoveryQuery, request: Request):
-    code_transport.project_request(request, aid, pid, capability="file_suggestions")
-    data = await code_transport.ask(request, aid, "file_suggestions", project=pid, query=body.query.strip())
-    return _files.suggestions(data)
+    return await execute(core.workspace_file_query(request, aid, pid, body, False))
 
 
 class FileSearch(DiscoveryQuery):
@@ -51,11 +49,7 @@ class FileSearch(DiscoveryQuery):
 async def file_search(aid: int, pid: str, body: FileSearch, request: Request):
     """Строки файлов папки с `query` (мост 0.47.0, `hello.file_search`): запрос и папка — телом POST; найденные
     строки сервер передаёт странице и не хранит, в журнал — только код отказа (`_warn`)."""
-    code_transport.project_request(request, aid, pid)
-    path = check_path(body.path)
-    require_capability(aid, "file_search")
-    data = await code_transport.ask(request, aid, "file_search", project=pid, path=path, query=body.query.strip())
-    return core.path_search(data, path, PATH_MAX)
+    return await execute(core.workspace_file_query(request, aid, pid, body, True))
 
 
 #: имя навыка проекта (`skills.NAME` моста), папки (`skills.FOLDERS`), предел текста — `limits.SKILL_MAX` моста
@@ -70,9 +64,7 @@ SKILL_DESCRIPTION_MAX = 200
 async def project_skills(aid: int, pid: str, request: Request):
     """Навыки папки проекта без текста (мост 0.48.0, `hello.skills`): имя, описание, папка. Старому мосту просьба
     не уходит — 409 `unsupported`; участнику и наблюдателю — как чтение проекта. В журнал — только код отказа."""
-    code_transport.project_request(request, aid, pid, capability="skills")
-    data = await code_transport.ask(request, aid, "skills", project=pid)
-    return core.folder_skills(data, SKILL_FOLDERS, SKILLS_MAX, SKILL_DESCRIPTION_MAX)
+    return await execute(core.workspace_skill_request(request, aid, pid, None))
 
 
 class ProjectSkill(BaseModel):
@@ -84,9 +76,7 @@ class ProjectSkill(BaseModel):
 async def project_skill_text(aid: int, pid: str, body: ProjectSkill, request: Request):
     """Текст навыка проекта без заголовка: имя — телом POST (строку запроса пишет журнал Apache); текст больше
     `SKILL_TEXT_MAX` байт UTF-8 (предел файла моста) — 502 `bridge`. Текст сервер передаёт странице и не хранит."""
-    code_transport.project_request(request, aid, pid, capability="skills")
-    data = await code_transport.ask(request, aid, "skill", project=pid, name=body.name, folder=body.folder)
-    return _files.skill(data, SKILL_TEXT_MAX, request, aid, _warn)
+    return await execute(core.workspace_skill_request(request, aid, pid, body))
 
 BAD_PATH = "неверный путь"
 
@@ -116,16 +106,7 @@ class VisualizationBody(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/visualization")
 async def visualization(aid: int, pid: str, body: VisualizationBody, request: Request):
-    agent = code_transport.project_request(request, aid, pid, capability="visualizations")
-    raster = _files.visualization(agent, request.state.user.id, aid, body.source, code_visualizations.IMAGE_SUFFIXES,
-                                  require_capability)
-    data = await code_transport.ask(request, aid, "visualization", project=pid, source=body.source)
-    mime = None
-    if raster:
-        data = _image_payload(data, inline=True)
-        _, mime = await asyncio.to_thread(_image_bytes, data, max_bytes=code_transport.IMAGE_MAX)
-    return core.workspace_visualization(request, (aid, pid), body, data, mime, code_visualizations,
-                                        (code_transport.response_ready, _refuse, ODD))
+    return await execute(core.workspace_project_visual(request, aid, pid, body))
 
 
 @router.get("/agents/{aid}/projects/{pid}/visualization/{token}")
@@ -135,14 +116,7 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
 
 @router.post("/agents/{aid}/projects/{pid}/files/web-preview")
 async def project_web_preview(aid: int, pid: str, body: PathBody, request: Request):
-    from my_files import web_document
-
-    code_transport.project_request(request, aid, pid)
-    path = check_path(body.path)
-    kind = core.workspace_web_kind(path, _refuse)
-    result = await code_transport.ask(request, aid, "read", project=pid, path=path)
-    return core.workspace_web_document(request, (aid, pid), kind, result, (media.WEB_PREVIEW_MAX, TOO_LARGE, ODD),
-                                       (code_transport.response_ready, web_document, code_visualizations.keep), _refuse)
+    return await execute(core.workspace_project_web(request, aid, pid, body))
 
 
 class PdfPage(PathBody):
@@ -181,11 +155,7 @@ async def file_stats(aid: int, pid: str, body: PathBody, request: Request):
 
 @router.post("/agents/{aid}/projects/{pid}/files/operate", status_code=204)
 async def file_operation(aid: int, pid: str, body: FileOperation, request: Request):
-    code_transport.project_request(request, aid, pid)
-    args = _files.operation(body, request, aid, pid, project_access.editable, require_capability)
-    await code_transport.ask(request, aid, "file_operation", project=pid, **args)
-    # Перенос/удаление PDF не оставляет старую копию в кэше просмотра.
-    _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
+    await execute(core.workspace_file_operation(request, aid, pid, body))
     return Response(status_code=204)
 
 
@@ -194,12 +164,7 @@ async def file_upload(aid: int, pid: str, request: Request):
     """Файл с устройства в папку проекта (мост 0.47.0, `hello.file_upload`): тело — сами байты до RAW_MAX, путь от
     корня проекта — заголовком `X-Studio-Name` (encodeURIComponent; строку запроса пишет журнал Apache). Занятое имя —
     409 `exists`; `X-Studio-Replace: 1` — замена существующего файла после подтверждения на странице."""
-    code_transport.project_request(request, aid, pid, edit=True)
-    path = _files.upload_path(request, aid, require_capability)
-    raw = await auth.small_body(request, RAW_MAX)
-    options = core.workspace_upload(request, aid, raw, require_capability, own_agent, _refuse, (TOO_LARGE_RAW, BAD_BODY))
-    await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=core.base64_text(raw), **options)
-    _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
+    await execute(core.workspace_save_file(request, aid, pid, True))
     return Response(status_code=204)
 
 
@@ -207,12 +172,9 @@ async def file_upload(aid: int, pid: str, request: Request):
 async def file_download(aid: int, pid: str, body: PathBody, request: Request):
     """Файл проекта до RAW_MAX вложением (просьба `raw`): путь — телом POST, имя — только в `Content-Disposition`
     (`media.disposition`); байты в памяти сервера не остаются."""
-    code_transport.project_request(request, aid, pid)
-    path = _files.path(body.path, True)
-    raw = await asyncio.to_thread(_raw_bytes, await code_transport.ask(request, aid, "raw", project=pid, path=path))
-    code_transport.response_ready(request, aid)
+    raw, name = await execute(core.workspace_download_file(request, aid, pid, body))
     return Response(raw, media_type="application/octet-stream", headers={
-        "Content-Disposition": media.disposition(path.rsplit("/", 1)[-1]), "Cache-Control": "no-store",
+        "Content-Disposition": media.disposition(name), "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff"})
 
 
@@ -227,16 +189,7 @@ async def export_pdf(aid: int, pid: str, request: Request):
 
 @router.post("/agents/{aid}/projects/{pid}/files/archive")
 async def file_archive(aid: int, pid: str, body: FileSelection, request: Request):
-    code_transport.project_request(request, aid, pid)
-    archive = _files.archive(body, RAW_MAX)
-    try:
-        async with asyncio.timeout(45):
-            output = await execute(core.workspace_pack(request, aid, pid, archive, _files))
-    except OverflowError:
-        raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ") from None
-    except TimeoutError:
-        raise _refuse(504, "timeout", "Подготовка архива заняла слишком много времени") from None
-    code_transport.response_ready(request, aid)
+    output = await execute(core.workspace_file_archive(request, aid, pid, body))
     return Response(output, media_type="application/zip", headers={
         "Content-Disposition": media.disposition("files.zip"), "Cache-Control": "no-store"})
 
@@ -244,27 +197,7 @@ async def file_archive(aid: int, pid: str, body: FileSelection, request: Request
 @router.post("/agents/{aid}/projects/{pid}/read")
 async def read(aid: int, pid: str, body: TextReadBody, request: Request):
     """Чтение — POST: путь только в теле (строку запроса пишет журнал Apache)."""
-    code_transport.project_request(request, aid, pid)
-    path = check_path(body.path)
-    link = bridge.LINKS.get(aid)
-    preview = body.preview and link is not None and link.hello.get("file_read_parts")
-    try:
-        data = await code_transport.ask(request, aid, "read", project=pid, path=path, quiet=bool(preview))
-    except HTTPException as error:
-        if not preview or error.status_code != 413:
-            raise
-        if PREVIEW_SLOTS.locked():
-            raise _refuse(429, "busy", "Дождитесь завершения предпросмотра")
-        try:
-            async with PREVIEW_SLOTS, asyncio.timeout(90):
-                return await _text_preview(request, aid, pid, path)
-        except TimeoutError:
-            raise _refuse(504, "timeout", "Подготовка предпросмотра заняла слишком много времени") from None
-        except HTTPException as exc:
-            if exc.status_code == 413 and isinstance(exc.detail, dict):
-                exc.detail["max_bytes"] = FILE_PREVIEW_MAX
-            raise
-    return _files.strings(data, ("text", "version"))
+    return await execute(core.workspace_read_file(request, aid, pid, body))
 
 
 async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Response:
@@ -280,11 +213,7 @@ async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Resp
 async def save(aid: int, pid: str, request: Request):
     """Правка: тело читается с пределом FILE_BODY_MAX, текст — до FILE_MAX байтов UTF-8; мост пишет, только если
     `version` совпал с нынешним (иначе 409 `conflict` с нынешним `version`)."""
-    code_transport.project_request(request, aid, pid, edit=True)
-    raw = await auth.small_body(request, FILE_BODY_MAX)
-    fields = _files.edit(raw, FILE_MAX)
-    data = await code_transport.ask(request, aid, "save", project=pid, **fields)
-    return _files.strings(data, ("version",))
+    return await execute(core.workspace_save_file(request, aid, pid, False))
 
 
 def _raw_bytes(data: dict) -> bytes:
@@ -304,23 +233,14 @@ def _image_bytes(data: dict, *, max_bytes: int | None = None) -> tuple[bytes, st
 @router.post('/agents/{aid}/projects/{pid}/image')
 async def file_image(aid: int, pid: str, body: PathBody, request: Request):
     """A project image, memory only; paths stay in the POST body behind the normal PIN/session guards."""
-    code_transport.project_request(request, aid, pid)
-    data = await code_transport.ask(request, aid, 'raw', project=pid, path=check_path(body.path))
-    raw, mime = await asyncio.to_thread(_image_bytes, data)
-    code_transport.response_ready(request, aid)
+    raw, mime = await execute(core.workspace_read_image(request, aid, pid, body, None))
     return Response(raw, media_type=mime)
 
 
 @router.post('/agents/{aid}/projects/{pid}/chats/{chat}/image')
 async def history_image(aid: int, pid: str, chat: str, body: HistoryImage, request: Request):
     """Байты изображения принадлежащего чату сообщения; история и пути на сервере не сохраняются."""
-    code_transport.project_request(request, aid, pid, chat, capability="history_images")
-    data = await code_transport.ask(request, aid, 'history_image', project=pid, chat=chat,
-                     message_id=body.message_id, index=body.index, passive=True)
-    raw, mime = await asyncio.to_thread(_image_bytes, _image_payload(data))
-    if len(raw) > code_transport.IMAGE_MAX:
-        raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ')
-    code_transport.response_ready(request, aid)
+    raw, mime = await execute(core.workspace_read_image(request, aid, pid, body, chat))
     return Response(raw, media_type=mime, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 

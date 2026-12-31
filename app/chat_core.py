@@ -131,18 +131,13 @@ def _gone(what: str = "такого диалога нет") -> HTTPException:
 
 def _chat_row(user_id: int, chat_id: str, *, write=True):
     """Свой диалог не из корзины (`deleted`), иначе 404."""
-    row = core.turn_current_dialog(state.DB, user_id, chat_id, write, chat_projects, clock.NOW)
-    if row is None:
-        raise _gone()
-    return row
+    return core.chat_current(user_id, chat_id, write)
 
 
 def unprotected(row):
     """Диалог `_chat_row` без срабатывания защищённого источника (`chats.protected_used`), иначе 409 `protected`:
     данные источника не уходят из Студии ни ссылкой «Поделиться», ни экспортом (chat_shares, chat_exports)."""
-    if row["protected_used"]:
-        raise HTTPException(409, {"code": "protected", "message": PROTECTED_OUT})
-    return row
+    return core.chat_unprotected(row)
 
 
 def _attachments(chat_id: str, page=None) -> dict[str, list]:
@@ -169,9 +164,7 @@ def _content(text: str, atts: list, excerpts: "dict | None" = None):
 
 
 def _document(a, cut: "str | None") -> str:
-    name = a["name"]
-    language = documents.LANG.get(PurePosixPath(name.lower()).suffix) if cut is None else None
-    return core.chat_document(name, a["text"] if cut is None else cut, cut is not None, language)
+    return core.chat_document_text(a, cut)
 
 
 _merge = core.merge_content
@@ -186,8 +179,7 @@ def _prefix(block: str, content):
 def _cap_images(messages: list[dict], limit: int) -> None:
     """Не больше `limit` картинок на весь запрос (предел подключения, `profiles.max_images`): остаются самые
     свежие, прежние — пометкой DROPPED, чтобы модель знала о пропуске; в истории диалога фото целы."""
-    dropped = CLEANER_DROPPED if limit == NO_IMAGES else DROPPED.format(limit)
-    core.cap_images(messages, max(limit, 0), dropped)
+    core.chat_limit_images(messages, limit)
 
 
 def _max_images(conn: "Connection | None", model: str) -> int:
@@ -274,9 +266,7 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
 
 def _turn_history(chat_id, upto, model, limit):
     """Снимок в пределах синхронного расчёта. После ожидания берём актуальную историю заново."""
-    dropped = CLEANER_DROPPED if limit == NO_IMAGES else DROPPED.format(limit)
-    checks = ((*UNSENT, upstream.DEPLOYMENT_DOWN), CONTEXT_WORDS, REFUSED, max(limit, 0), dropped)
-    return core.dialog_turn_snapshot(state.DB, chat_id, upto, model, checks, SUMMARY_BLOCK, (_document, _for_history))
+    return core.chat_history_input(chat_id, upto, model, limit)
 
 
 _read_photos = core.dialog_photo_data

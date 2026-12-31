@@ -243,7 +243,7 @@ fn owner_search_key<'py>(
 }
 
 #[pyfunction]
-fn owner_storage<'py>(
+pub(super) fn owner_storage<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     digest: &Obj<'py>,
@@ -268,7 +268,7 @@ fn owner_storage<'py>(
 }
 
 #[pyfunction]
-fn owner_history_result<'py>(
+pub(super) fn owner_history_result<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     files: &Obj<'py>,

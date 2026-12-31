@@ -127,7 +127,7 @@ pub(super) fn disk_transfer_headers<'py>(
 }
 
 #[pyfunction]
-fn disk_upload_fields<'py>(
+pub(super) fn disk_upload_fields<'py>(
     headers: &Obj<'py>,
     max_path: usize,
     limit: u64,

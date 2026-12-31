@@ -83,7 +83,7 @@ WORD_FUNCTIONS = {
     ('videos', '_failure_words'), ('web', '_exa_error'), ('web', '_yt_words'), ('translate', '_unread'),
     ('translate', '_failed'), ('transcripts', '_busy'), ('mcp_client', '_list'), ('ocr', 'release_now'),
     ('chat_stream', '_read_model'), ('chat_stream', '_round'), ('chat_context', '_too_big'), ('admin', 'get_storage'),
-    ('admin', '_taken'), ('sections', 'unlisted'), ('connections', '_gone'), ('chat_shares', 'public_guard'),
+    ('admin', '_taken'), ('sections', 'unlisted'), ('connections', '_gone'),
     ('cleaner_route', 'words'), ('cleaner_route', 'forced_refusal'),
 }
 

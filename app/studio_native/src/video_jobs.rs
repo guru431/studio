@@ -1,6 +1,6 @@
 //! Очередь повторов API и MCP и решения наблюдателя при отмене или сбое передачи.
 use crate::{
-    async_task::{Task, Value},
+    async_task::{Io, Task, Value},
     gallery_dispatch::gallery_active_videos,
     gallery_dispatch::gallery_video_detail,
     gallery_history::video_repeated,
@@ -32,7 +32,7 @@ enum Target {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct VideoRepeats {
+pub(super) struct VideoRepeats {
     uid: i64,
     row: Py<PyAny>,
     total: usize,
@@ -44,7 +44,12 @@ struct VideoRepeats {
 #[pymethods]
 impl VideoRepeats {
     #[new]
-    fn new(uid: i64, id: &Obj<'_>, remote: &Obj<'_>, repeat: &Obj<'_>) -> PyResult<Self> {
+    pub(super) fn new(
+        uid: i64,
+        id: &Obj<'_>,
+        remote: &Obj<'_>,
+        repeat: &Obj<'_>,
+    ) -> PyResult<Self> {
         let py = id.py();
         let app = py.import("videos")?;
         let (row, target) = if remote.is_none() {
@@ -265,74 +270,75 @@ fn video_repeat_series(
     remote: &Obj<'_>,
     repeat: &Obj<'_>,
 ) -> PyResult<Task> {
-    let mut series = VideoRepeats::new(uid, id, remote, repeat)?;
-    let local = remote.is_none();
-    Ok(Task::new(move |io| async move {
-        let input = if local {
-            let image = io
-                .wait(|py| {
-                    let app = py.import("videos")?;
-                    app.getattr("forms")?.call_method1(
-                        "photo",
-                        (
-                            uid,
-                            py.None(),
-                            series.source(py)?,
-                            app.getattr("VIDEO_PIXELS")?,
-                        ),
-                    )
-                })
-                .await;
-            Python::attach(|py| {
+    let series = VideoRepeats::new(uid, id, remote, repeat)?;
+    Ok(Task::new(move |io| run_repeats(io, series)))
+}
+
+pub(super) async fn run_repeats(io: Io, mut series: VideoRepeats) -> PyResult<Value> {
+    let uid = series.uid;
+    let local = matches!(series.target, Target::Gateway { .. });
+    let input = if local {
+        let image = io
+            .wait(|py| {
                 let app = py.import("videos")?;
-                match image {
-                    Err(e) if e.is_instance(py, &app.getattr("UploadError")?) => {
-                        let details = obj!(py,"code"=>"image","message"=>e.value(py).str()?);
-                        Err(PyErr::from_value(app.call_method1(
-                            "HTTPException",
-                            (e.value(py).getattr("status")?, details),
-                        )?))
-                    }
-                    result => result,
-                }
-            })?
-        } else {
-            Python::attach(|py| py.None())
-        };
-        let mut failure = None;
-        while let Some(request) = Python::attach(|py| {
-            series
-                .next_request(input.bind(py))
-                .map(|next| next.map(Bound::unbind))
-        })? {
-            let reply = io.wait(|py| Ok(request.into_bound(py))).await;
-            let error = Python::attach(|py| -> PyResult<_> {
-                match reply {
-                    Err(e)
-                        if e.is_instance(py, &py.import("videos")?.getattr("HTTPException")?) =>
-                    {
-                        Ok(Some(e.into_value(py).into_any()))
-                    }
-                    result => {
-                        series.received(&py.import("state")?.getattr("DB")?, result?.bind(py))?;
-                        Ok(None)
-                    }
-                }
-            })?;
-            if error.is_some() {
-                failure = error;
-                break;
-            }
-        }
-        Python::attach(|py| {
-            series
-                .finish(
-                    &py.import("state")?.getattr("DB")?,
-                    failure.unwrap_or_else(|| py.None()).bind(py),
+                app.getattr("forms")?.call_method1(
+                    "photo",
+                    (
+                        uid,
+                        py.None(),
+                        series.source(py)?,
+                        app.getattr("VIDEO_PIXELS")?,
+                    ),
                 )
-                .map(|out| out.into_any().unbind())
-        })
-    }))
+            })
+            .await;
+        Python::attach(|py| {
+            let app = py.import("videos")?;
+            match image {
+                Err(e) if e.is_instance(py, &app.getattr("UploadError")?) => {
+                    let details = obj!(py,"code"=>"image","message"=>e.value(py).str()?);
+                    Err(PyErr::from_value(app.call_method1(
+                        "HTTPException",
+                        (e.value(py).getattr("status")?, details),
+                    )?))
+                }
+                result => result,
+            }
+        })?
+    } else {
+        Python::attach(|py| py.None())
+    };
+    let mut failure = None;
+    while let Some(request) = Python::attach(|py| {
+        series
+            .next_request(input.bind(py))
+            .map(|next| next.map(Bound::unbind))
+    })? {
+        let reply = io.wait(|py| Ok(request.into_bound(py))).await;
+        let error = Python::attach(|py| -> PyResult<_> {
+            match reply {
+                Err(e) if e.is_instance(py, &py.import("videos")?.getattr("HTTPException")?) => {
+                    Ok(Some(e.into_value(py).into_any()))
+                }
+                result => {
+                    series.received(&py.import("state")?.getattr("DB")?, result?.bind(py))?;
+                    Ok(None)
+                }
+            }
+        })?;
+        if error.is_some() {
+            failure = error;
+            break;
+        }
+    }
+    Python::attach(|py| {
+        series
+            .finish(
+                &py.import("state")?.getattr("DB")?,
+                failure.unwrap_or_else(|| py.None()).bind(py),
+            )
+            .map(|out| out.into_any().unbind())
+    })
 }
 
 #[pyfunction]

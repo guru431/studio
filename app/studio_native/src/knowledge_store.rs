@@ -24,7 +24,7 @@ type Vectors<'py> = (String, String, List<'py>);
 type Ranked<'py> = Vec<(Obj<'py>, f64)>;
 
 #[pyfunction]
-fn chat_memory_save<'py>(
+pub(super) fn chat_memory_save<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     project: &Obj<'py>,
@@ -56,7 +56,7 @@ fn chat_memory_save<'py>(
 }
 
 #[pyfunction]
-fn knowledge_change_source<'py>(
+pub(super) fn knowledge_change_source<'py>(
     db: &Obj<'py>,
     key: &str,
     value: &Obj<'py>,
@@ -392,7 +392,7 @@ fn knowledge_read_chunk<'py>(
 }
 
 #[pyfunction]
-fn knowledge_create_base<'py>(
+pub(super) fn knowledge_create_base<'py>(
     db: &Obj<'py>,
     owner: &Obj<'py>,
     name: &Obj<'py>,

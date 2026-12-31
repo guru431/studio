@@ -27,7 +27,7 @@ fn dialog_expire_links<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn dialog_disown_links<'py>(db: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn dialog_disown_links<'py>(db: &Obj<'py>) -> PyResult<i64> {
     db.run(
         "DELETE FROM chat_shares WHERE agent_id IS NOT NULL AND user_id IS NOT (SELECT user_id FROM \
         agents WHERE id = chat_shares.agent_id)",
@@ -129,7 +129,7 @@ pub(super) fn dialog_shared_translation<'py>(db: &Obj<'py>, id: &Obj<'py>) -> Py
 }
 
 #[pyfunction]
-fn dialog_public_link<'py>(
+pub(super) fn dialog_public_link<'py>(
     db: &Obj<'py>,
     live: &str,
     hash: &Obj<'py>,
@@ -143,7 +143,7 @@ fn dialog_public_link<'py>(
 }
 
 #[pyfunction]
-fn dialog_snapshot_has_file<'py>(
+pub(super) fn dialog_snapshot_has_file<'py>(
     db: &Obj<'py>,
     mid: &Obj<'py>,
     uid: &Obj<'py>,
@@ -155,7 +155,11 @@ fn dialog_snapshot_has_file<'py>(
 }
 
 #[pyfunction]
-fn dialog_revoke_chat_link<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn dialog_revoke_chat_link<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<i64> {
     db.run(
         "DELETE FROM chat_shares WHERE chat_id = ? AND user_id = ?",
         (chat, uid),
@@ -165,13 +169,13 @@ fn dialog_revoke_chat_link<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) 
 }
 
 #[pyfunction]
-fn dialog_revoke_link<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_revoke_link<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<()> {
     db.run("DELETE FROM chat_shares WHERE id = ?", (id,))?;
     Ok(())
 }
 
 #[pyfunction]
-fn dialog_revoke_item_link<'py>(
+pub(super) fn dialog_revoke_item_link<'py>(
     db: &Obj<'py>,
     kind: &Obj<'py>,
     item: &Obj<'py>,

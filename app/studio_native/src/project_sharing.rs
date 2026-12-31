@@ -62,7 +62,7 @@ fn dialog_project_members<'py>(db: &Obj<'py>, pid: &Obj<'py>) -> PyResult<Bound<
 }
 
 #[pyfunction]
-fn dialog_project_recipient<'py>(
+pub(super) fn dialog_project_recipient<'py>(
     db: &Obj<'py>,
     uid: i64,
     login: &Obj<'py>,
@@ -95,7 +95,7 @@ pub(super) fn dialog_project_grant<'py>(
 }
 
 #[pyfunction]
-fn dialog_project_role<'py>(
+pub(super) fn dialog_project_role<'py>(
     db: &Obj<'py>,
     role: &Obj<'py>,
     pid: &Obj<'py>,
@@ -110,7 +110,11 @@ fn dialog_project_role<'py>(
 }
 
 #[pyfunction]
-fn dialog_project_revoke<'py>(db: &Obj<'py>, pid: &Obj<'py>, member: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn dialog_project_revoke<'py>(
+    db: &Obj<'py>,
+    pid: &Obj<'py>,
+    member: &Obj<'py>,
+) -> PyResult<i64> {
     db.run(
         "DELETE FROM chat_project_members WHERE project_id = ? AND user_id = ?",
         (pid, member),

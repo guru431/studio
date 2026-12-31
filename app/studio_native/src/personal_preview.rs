@@ -125,7 +125,7 @@ fn personal_preview_page<'py>(
 }
 
 #[pyfunction]
-fn personal_content_headers<'py>(session: &Obj<'py>, path: &str) -> PyResult<D<'py>> {
+pub(super) fn personal_content_headers<'py>(session: &Obj<'py>, path: &str) -> PyResult<D<'py>> {
     let py = session.py();
     let headers = session
         .call_method("headers", (), Some(&obj!(py,"rpc"=>false)))?

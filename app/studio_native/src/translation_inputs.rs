@@ -534,7 +534,7 @@ fn require_file(app: &Obj<'_>, uid: i64, row: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn translation_repeat_plan<'py>(
+pub(super) fn translation_repeat_plan<'py>(
     db: &Obj<'py>,
     uid: i64,
     row: &Obj<'py>,
@@ -578,7 +578,7 @@ fn translation_repeat_plan<'py>(
 }
 
 #[pyfunction]
-fn translation_repeat_file<'py>(
+pub(super) fn translation_repeat_file<'py>(
     uid: i64,
     row: &Obj<'py>,
     request: &Obj<'py>,

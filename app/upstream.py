@@ -16,7 +16,6 @@ https: при каждом запросе сервер разрешает его
 `fetch_certificate`).
 """
 import asyncio
-import socket
 import ssl
 from contextlib import asynccontextmanager
 
@@ -82,11 +81,7 @@ def is_allowed(url) -> bool:
 
 
 async def _resolve(host: str, port: int) -> list[str]:
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError:
-        raise httpx.ConnectError("имя не разрешилось") from None
-    return core.gateway_addresses(infos)
+    return await execute(core.gateway_resolve(host, port))
 
 
 #: разрешение имени (хост, порт) → адреса; тесты подменяют

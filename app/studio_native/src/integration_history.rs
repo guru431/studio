@@ -512,7 +512,107 @@ fn mcp_retry_file(
     })
 }
 
+#[pyfunction]
+fn mcp_end_record<'py>(
+    id: &Bound<'py, PyAny>,
+    status: &Bound<'py, PyAny>,
+    error: &Bound<'py, PyAny>,
+) -> PyResult<()> {
+    let py = id.py();
+    let now = py.import("clock")?.call_method0("NOW")?;
+    if crate::mcp_activity::mcp_end_history(
+        &py.import("state")?.getattr("DB")?,
+        id,
+        status,
+        error,
+        &now,
+    )? {
+        py.import("transcripts")?
+            .call_method1("import_mcp_history", (id,))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn mcp_checked_record<'py>(
+    uid: &Bound<'py, PyAny>,
+    section: &Bound<'py, PyAny>,
+    id: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = id.py();
+    let db = py.import("state")?.getattr("DB")?;
+    let check = py.import("mcp_sections")?.getattr("section_tools")?;
+    let row = crate::source_exchange::mcp_history_record(&db, uid, section, id, &check)?;
+    if row.is_none() {
+        return Err(PyErr::from_value(py.import("mcp_client")?.call_method1(
+            "refused",
+            ("Запись истории MCP недоступна", "not_found", 404),
+        )?));
+    }
+    Ok(row)
+}
+
+#[pyfunction]
+fn mcp_publish_record(session: Value, row: Value, response: Value) -> Task {
+    Task::new(move |io| async move {
+        let target = Python::attach(|py| -> PyResult<_> {
+            let row = row.bind(py);
+            let uid = row.get_item("user_id")?;
+            let id = row.get_item("id")?;
+            py.import("operations")?.call_method1("check", (uid,))?;
+            if crate::mcp_activity::mcp_history_exists(&py.import("state")?.getattr("DB")?, &id)?
+                .is_truthy()?
+            {
+                return Ok(Some((row.get_item("section")?.unbind(), id.unbind())));
+            }
+            Ok(None)
+        })?;
+        if let Some((section, id)) = target {
+            io.wait(|py| {
+                py.import("mcp_sections")?
+                    .call_method1("save_history", (session, section, id, response))
+            })
+            .await?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+#[pyfunction]
+fn mcp_drop_gallery_file(row: Value, files: (Value, Value, Value)) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("mcp_sections")?;
+            let uid = row.bind(py).get_item("user_id")?.extract()?;
+            let refs = (
+                files.0.into_bound(py),
+                files.1.into_bound(py),
+                files.2.into_bound(py),
+            );
+            let active = (
+                app.getattr("GALLERY_ACTIVE")?,
+                app.getattr("HISTORY_ACTIVE")?,
+            );
+            let ids = crate::mcp_task_flow::mcp_delete_gallery(
+                &py.import("state")?.getattr("DB")?,
+                row.bind(py),
+                refs,
+                active,
+                &app.getattr("HTTPException")?,
+            )?;
+            let release = super::transfers::mcp_release_media(uid, ids.into_any().unbind());
+            py.import("studio_native")?
+                .call_method1("execute", (release,))
+        })
+        .await
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_end_record, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_checked_record, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_publish_record, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_drop_gallery_file, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_record_result, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_retry_file, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_section_status, m)?)?;

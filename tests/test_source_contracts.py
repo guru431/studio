@@ -129,12 +129,12 @@ def test_browser_storage_dialogs_and_errors_follow_their_contracts():
 def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime():
     import manage
     permanent = {
-        "account_mail": "smtp", "account_profile": "exa_keys", "chat_shares": "shares",
+        "account_mail": "smtp", "account_profile": "exa_keys",
         "cleaner_route": "cleaner_gateway",
         "connections": "tokens", "knowledge_records": "knowledge_files", "ldap_auth": "ldap", "mcp_client": "mcp",
-        "media_proxy": "media_proxy", "memory": "memory", "mirror_groups": "mirrors", "my_files": "file_links",
+        "media_proxy": "media_proxy", "mirror_groups": "mirrors", "my_files": "file_links",
         "ntfy": "notifications", "owui_tokens": "owui", "project_links": "file_links",
-        "push": "notifications", "studio_cli": "studio_cli", "totp": "totp", "yandex_disk": "yandex_disk",
+        "push": "notifications", "studio_cli": "studio_cli", "yandex_disk": "yandex_disk",
         "work_notes": "work_items",
     }
     # Установочный билет моста, билет MCP и временная проба голоса.
@@ -156,6 +156,7 @@ def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime(
         "chat_publication": "shares", "chat_resume": "pending",
         "cleaner_gateway": "cleaner", "integration_cleaner": "cleaner", "personal_delivery": "file_links",
         "integration_manual": "cleaner", "integration_accounts": "owui",
+        "session_keys": "totp", "shares": "shares", "memory": "memory", "file_links": "file_links",
     }
     # Web Push encrypts the message, rotation rewrites existing fields, media jobs have a temporary proxy snapshot.
     other = {"notice_delivery", "snapshot_verification", "workbench_requests"}

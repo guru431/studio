@@ -172,7 +172,7 @@ pub(super) fn scan_accept_upload<'py>(
 }
 
 #[pyfunction]
-fn scan_retry_request<'py>(
+pub(super) fn scan_retry_request<'py>(
     uid: i64,
     sid: &V<'py>,
     row: &V<'py>,

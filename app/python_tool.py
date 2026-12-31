@@ -43,8 +43,4 @@ def decode(raw):
 
 
 async def run(files, opts):
-    error = documents.DocumentError("Проверьте подтверждение, лимиты и настройку изолированного Python")
-    try:
-        return await execute(core.file_isolated_python(files, opts))
-    except (ValueError, OSError, TypeError, RecursionError):
-        raise error from None
+    return await execute(core.file_run_python(files, opts))

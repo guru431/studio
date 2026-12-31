@@ -200,10 +200,7 @@ async def _busy(job: Job, waited: "tuple[float, float] | None") -> tuple[float, 
     остановка — сразу после паузы. Срок не идёт, пока карту держит своё распознавание пользователя
     (`ocr.holding`: следующий его скан, другой снимок): её освободит его конец, а не «попробуйте позже». Итог —
     (начало ожидания для слов, начало отсчёта срока)."""
-    stage, times = core.document_wait(state.DB, job, waited, False)
-    await _abortable(job, clock.SLEEP(RETRY_SEC))
-    core.document_resume_stage(state.DB, job, stage, False)
-    return times
+    return await execute(core.translation_wait_card(job, waited))
 
 
 async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = False, context: str = "") -> str:
@@ -214,13 +211,8 @@ async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = F
 async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) -> str:
     source, uid = job.mcp_source, job.user_id
     try:
-        async with mcp_sections.media_tool(uid, "translate", source) as (session, tool, listed):
-            output, instructions = core.TranslationPieces.for_tool(text, context, tool, source["arguments"], translate_text)
-            while values := output.values(job, origin, lang, instructions, translate_text.PROMPT_RULES):
-                args = mcp_sections.media_arguments("translate", tool, values, set())
-                result = await mcp_sections.media_result(uid, "translate", source, session, tool, listed, args)
-                output.accept_tool(result, translate_text)
-            return output.text
+        async with mcp_sections.media_tool(uid, "translate", source) as session:
+            return await execute(core.translation_tool_request(session, job, source, text, origin, lang, context))
     except HTTPException as exc:
         raise translate_text.TranslateError(core.translation_mcp_error(exc.detail, False)) from None
 
@@ -268,15 +260,7 @@ async def _await_idle(job: Job):
 
 async def _spotted(job: Job, png: bytes) -> str:
     """Ответ распознавания снимка с координатами; 503 — ждать и повторять, как кусок."""
-    waited = None
-    while True:
-        try:
-            job.check_reader(cleaner_route)
-            return await ocr.recognize(job.ocr_conn, png, translate_spot.PROMPT, model=job.ocr_model)
-        except HTTPException as e:
-            raise ocr.OcrError(e.detail["message"]) from None
-        except ocr.Busy:
-            waited = await _busy(job, waited)
+    return await execute(core.translation_spot_page(job, png))
 
 
 async def _spot(job: Job, row):
@@ -550,17 +534,7 @@ async def repeat(tid: str, body: RepeatIn, request: Request):
     готов — его текст сейчас (страницы могли дораспознать), без распознавания; нет — известный исходник (у снимка —
     блоки с рамками); иначе (скан не распознан) — файл с шары проходит путь загрузки, скан — новым документом
     «Сканов». Файла нет — 409 gone."""
-    uid = request.state.user.id
-    row = _row(uid, tid)
-    new, engine = core.translation_repeat_plan(state.DB, uid, row, request, body)
-    if new is None:
-        file = None
-        if row["kind"] != "photo":
-            data = await _read_media(uid, row["source_media_id"])
-            file = await _read_file(uid, row["name"], data)
-        new = core.translation_repeat_file(uid, row, request, body, engine, file)
-    log.info("перевод %s: повтор %s", new[:8], tid[:8])
-    return _out(_row(uid, new))
+    return await execute(core.translation_repeat_request(request.state.user.id, tid, body, request))
 
 
 @router.get("/{tid}/export")
@@ -571,12 +545,7 @@ async def export(tid: str, request: Request,
     у текста — «Перевод.ru.txt» (по-английски, `lang` — «Translation.ru.txt»). md — перевод как есть.
     `bilingual` — двуязычный docx (`exports.pairs_docx`: готовые куски подряд, исходник и перевод строкой)
     «<имя>.<язык исходника>-<язык перевода>.docx»."""
-    uid = request.state.user.id
-    plan = core.TranslationExport(_row(uid, tid), format, lang)
-    data = await _read_media(uid, plan.source) if plan.source is not None else None
-    body, mime, headers = await asyncio.to_thread(plan.render, data, plan.pairs(state.DB))
-    if plan.source is not None:
-        auth.recheck(request)
+    body, mime, headers = await execute(core.translation_export_file(request.state.user.id, tid, format, lang, request))
     return Response(body, media_type=mime, headers=headers)
 
 
@@ -611,13 +580,4 @@ async def purge(user_id: int, item_id: str, *, expires_before: float | None = No
     Скан ещё останавливается — 409, запись остаётся (уборка повторит через сутки). Затем
     исходный файл, если на него больше ничто не ссылается. Строки уже нет — ничего. Скан, ушедший в корзину с
     записью (`SCAN_WITH`), уборка и очистка корзины сами не трогают — его удаляет только эта функция."""
-    with state.transaction():
-        result = core.translation_purge(state.DB, user_id, item_id, expires_before, ocr.TERMINAL, HTTPException)
-    if result is None:
-        return
-    scan, media_id = result
-    if scan is not None:
-        await ocr.remove(user_id, scan)
-    if media_id is not None and not media.referenced(user_id, media_id):
-        await media.delete_async(user_id, media_id)
-    log.info("перевод %s: удалён", item_id[:8])
+    await execute(core.translation_purge_record(user_id, item_id, expires_before))

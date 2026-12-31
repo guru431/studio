@@ -186,13 +186,8 @@ async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, dow
 async def save_temporary(user_id: int, path: Path, mime: str, download_name: str, max_bytes: int) -> str:
     """Готовый MP3 или MP4. До удаления временного файла дождаться уже начатого чтения."""
     reader = core.RecordingPlayback(path)
-
-    async def chunks():
-        while block := await asyncio.to_thread(reader.read):
-            yield block
-
     try:
-        return await save_stream(user_id, chunks(), mime, download_name, max_bytes)
+        return await save_stream(user_id, stream(core.media_recording_chunks(reader)), mime, download_name, max_bytes)
     finally:
         await async_file.file_io(reader.close)
 
@@ -238,18 +233,13 @@ def queue(user_id: int, rows) -> None:
 
 async def _purge(rows: list) -> None:
     """Файлы путей очереди — в потоке; удалённые снимаются с очереди, прочие ждут следующего прохода."""
-    missed = await asyncio.to_thread(remove_files, rows)
-    failed = core.media_mark_removed(state.DB, rows, missed)
-    if failed:
-        log.warning("очередь удаления: не удалилось файлов — %d", failed)
+    await execute(core.media_purge_paths(rows))
 
 
 async def purge(user_id: int | None = None) -> None:
     """Проход очереди удаления — вся (start_purger) или одного пользователя (стирание его истории);
     пути, которые ещё пишутся (SAVING), пропускаются."""
-    rows = core.media_batch_paths(state.DB, user_id, SAVING)
-    if rows:
-        await _purge(rows)
+    await execute(core.media_purge_pending(user_id))
 
 
 def waiting(user_id: int | None = None) -> tuple[int, float | None]:
@@ -270,14 +260,7 @@ def usage(user_id: int) -> dict:
 
 
 async def _purge_loop() -> None:
-    while True:
-        try:
-            await purge()
-            if orphans_due():
-                await sweep_orphans()
-        except Exception as e:                    # noqa: BLE001 — очередь не должна вставать
-            log.warning("очередь удаления: сбой прохода (%s)", type(e).__name__)
-        await clock.SLEEP(PURGE_SEC)
+    await execute(core.media_purge_loop())
 
 
 def start_purger() -> asyncio.Task:
@@ -385,14 +368,7 @@ def _archive_rows(user_id: int, ids: list[str]) -> list:
 async def _archive_ready(user_id: int, ids: list[str]) -> list:
     """Строки архива; ни одной — 404, шара не отвечает (stat первого файла) или не смонтирована (нет
     первого файла и каталога шары) — 503."""
-    rows = _archive_rows(user_id, ids)
-    core.media_archive_access(user_id, rows, protected_policy.require_media, HTTPException, GONE)
-    try:
-        await asyncio.to_thread(core.media_archive_probe, state.CFG.media_dir, rows[0]["rel_path"])
-    except OSError:
-        log.warning("archive: хранилище недоступно")
-        raise HTTPException(503, {"code": "storage", "message": "хранилище недоступно"}) from None
-    return rows
+    return await execute(core.media_prepare_archive(user_id, ids))
 
 
 def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=None):
@@ -434,23 +410,14 @@ def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *
 async def create_archive(body: ArchiveIn, request: Request):
     """Список выделенного → токен архива. Список едет телом, а не строкой запроса: строка упирается
     в предел Apache (8190 знаков) и пишется в его журнал."""
-    uid = request.state.user.id
-    ids, now = core.media_archive_request(body.media_ids, ARCHIVE_MAX, ARCHIVES, clock.NOW, ARCHIVE_TTL_SEC,
-                                          HTTPException)
-    rows = await _archive_ready(uid, ids)
-    token = secrets.token_urlsafe(18)
-    return core.media_archive_create(ARCHIVES, uid, token, rows, now, ARCHIVE_KEEP)
+    return await execute(core.media_create_archive(request.state.user.id, body.media_ids))
 
 
 @router.get("/media/archives/{token}")
 async def get_archive(token: str, request: Request):
     uid = request.state.user.id
-    held = core.media_archive_lookup(ARCHIVES, uid, token, clock.NOW(), ARCHIVE_TTL_SEC, HTTPException, GONE)
-    rows = await _archive_ready(uid, held)
-    log.info("archive: %d файлов", len(rows))
-    entries, assets, zone, headers = core.media_archive_plan(rows, state.CFG.media_dir, uid, user_zone, clock.NOW)
-
-    chunks = core.media_archive_chunks(_zip_chunks(entries, zone), iterate_in_threadpool, request, uid, (assets, held))
+    blocks, headers, selection = await execute(core.media_open_selection(uid, token))
+    chunks = core.media_archive_chunks(blocks, iterate_in_threadpool, request, uid, selection)
     return StreamingResponse(stream(chunks), media_type="application/zip", headers=headers)
 
 
@@ -461,18 +428,10 @@ async def get_media(media_id: str, request: Request, thumb: str = "", download: 
 
 async def serve(uid: int, media_id: str, request: Request, *, thumb: str = "", download: str = "",
                 filename: str | None = None, cache: str = "private, max-age=86400", live=None, attachment=False):
-    row = _row(uid, media_id)
-    file = _file(row, thumb == "1")
-    try:
-        size = (await asyncio.to_thread(file.stat)).st_size
-    except FileNotFoundError:
-        raise HTTPException(404, GONE) from None
-    except OSError:
-        log.warning("media %s: хранилище недоступно", row["id"])
-        raise HTTPException(503, {"code": "storage", "message": "хранилище недоступно"}) from None
-    mime, headers = core.media_file_response(row, filename, attachment, download == "1", cache, file.name)
-    if live is None:
-        viewer, sections = core.media_viewer_access(uid, media_id, request, lock_policy.media_sections)
+    file, size, mime, headers, audience = await execute(core.media_prepare_file(
+        uid, media_id, request, thumb == "1", (filename, attachment, download == "1", cache), live is None))
+    if audience is not None:
+        viewer, sections = audience
         def live():
             return lock_policy.stream_live(request.state.digest, viewer, sections)
     return ranged_file(file, size, mime, request, headers, live)

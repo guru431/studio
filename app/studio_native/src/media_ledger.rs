@@ -50,7 +50,11 @@ fn media_queue_files(db: &Obj<'_>, uid: &Obj<'_>, rows: &Obj<'_>, now: &Obj<'_>)
 }
 
 #[pyfunction]
-fn media_mark_removed(db: &Obj<'_>, rows: &Obj<'_>, missed: &Obj<'_>) -> PyResult<usize> {
+pub(super) fn media_mark_removed(
+    db: &Obj<'_>,
+    rows: &Obj<'_>,
+    missed: &Obj<'_>,
+) -> PyResult<usize> {
     let (removed, failed) = media_purged(rows, missed)?;
     db.batch("DELETE FROM purge WHERE media_id = ?", removed)?;
     db.batch(
@@ -61,7 +65,11 @@ fn media_mark_removed(db: &Obj<'_>, rows: &Obj<'_>, missed: &Obj<'_>) -> PyResul
 }
 
 #[pyfunction]
-fn media_batch_paths<'py>(db: &Obj<'py>, uid: &Obj<'py>, saving: &Obj<'py>) -> PyResult<List<'py>> {
+pub(super) fn media_batch_paths<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    saving: &Obj<'py>,
+) -> PyResult<List<'py>> {
     let (sql, args) = media_purge_query(uid)?;
     media_pending(&db.run(sql, args)?, saving)
 }
@@ -205,7 +213,11 @@ pub(super) fn file_link_quota(
 }
 
 #[pyfunction]
-fn file_link_list<'py>(db: &Obj<'py>, uid: &Obj<'py>, now: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn file_link_list<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    now: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     expire_links(db, now)?;
     db.all(
         "SELECT l.*, s.name AS server FROM file_links l JOIN mcp_servers s ON s.id = l.server_id \
@@ -215,7 +227,7 @@ fn file_link_list<'py>(db: &Obj<'py>, uid: &Obj<'py>, now: &Obj<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn file_link_revocation(
+pub(super) fn file_link_revocation(
     db: &Obj<'_>,
     uid: &Obj<'_>,
     lid: &Obj<'_>,

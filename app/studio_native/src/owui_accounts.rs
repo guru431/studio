@@ -199,7 +199,11 @@ pub(super) fn owui_has_draft<'py>(
 }
 
 #[pyfunction]
-fn owui_forget_draft<'py>(db: &Obj<'py>, aid: &Obj<'py>, file: &Obj<'py>) -> PyResult<()> {
+pub(super) fn owui_forget_draft<'py>(
+    db: &Obj<'py>,
+    aid: &Obj<'py>,
+    file: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id = ?",
         (aid, file),

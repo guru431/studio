@@ -96,7 +96,7 @@ fn chat_drive_calls(task: Value, calls: Py<PyList>, start: usize) -> Task {
 }
 
 #[pyfunction]
-fn chat_drive_rounds(task: Value) -> Task {
+pub(crate) fn chat_drive_rounds(task: Value) -> Task {
     Task::new(move |io| async move {
         let mut rounds = Python::attach(|py| ChatLoop::new(task.bind(py)))?;
         drive(&io, |py, result| rounds.advance(task.bind(py), result)).await?;

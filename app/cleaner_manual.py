@@ -123,11 +123,7 @@ def _secret(row) -> str:
 
 
 async def _call(uid: int, base_url: str, key: str, method: str, path: str, **kwargs) -> dict:
-    conn = core.cleaner_connection(connections.Connection, uid, base_url, upstream.is_allowed(base_url))
-    auth_message = ("Cleaner не подтвердил доступ через Studio"
-                    if key.startswith(cleaner_oidc.MANUAL_TOKEN_PREFIX) else None)
-    return await cleaner_client.call(conn, method, "/manual" + path, auth=f"Bearer {key}",
-                                     auth_message=auth_message, preserve_missing=True, **kwargs)
+    return await execute(core.cleaner_manual_call(uid, base_url, key, method, path, kwargs))
 
 
 def _credentials(request, uid):

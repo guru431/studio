@@ -202,7 +202,7 @@ pub(super) fn scan_upload_pages<'py>(
 
 /// Для удаления не нужны распознанный текст, правки и координаты всех страниц.
 #[pyfunction]
-fn scan_discard_files<'py>(
+pub(super) fn scan_discard_files<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     sid: &Obj<'py>,
@@ -281,17 +281,17 @@ pub(super) fn document_chat_file<'py>(
 // Пока шлюз обрабатывает страницу, другие раннеры не освобождают слот.
 // После ответа пользователь ждёт release, остальные могут занять слот заново.
 #[pyclass(module = "studio_native._core")]
-struct ScanBorrow {
+pub(super) struct ScanBorrow {
     key: String,
     uid: i64,
     #[pyo3(get)]
-    releasing: bool,
+    pub(super) releasing: bool,
 }
 
 #[pymethods]
 impl ScanBorrow {
     #[new]
-    fn new(key: String, uid: i64) -> Self {
+    pub(super) fn new(key: String, uid: i64) -> Self {
         Self {
             key,
             uid,
@@ -299,13 +299,13 @@ impl ScanBorrow {
         }
     }
 
-    fn __enter__(&self, py: Python<'_>) -> PyResult<()> {
+    pub(super) fn __enter__(&self, py: Python<'_>) -> PyResult<()> {
         py.import("ocr")?
             .getattr("EXTERNAL")?
             .set_item(&self.key, self.uid)
     }
 
-    fn acquired(&self, conn: &Obj<'_>) -> PyResult<()> {
+    pub(super) fn acquired(&self, conn: &Obj<'_>) -> PyResult<()> {
         conn.py()
             .import("ocr")?
             .getattr("LEASED")?
@@ -313,6 +313,20 @@ impl ScanBorrow {
     }
 
     fn __exit__(&mut self, _ty: &Obj<'_>, error: &Obj<'_>, _tb: &Obj<'_>) -> PyResult<()> {
+        self.finish(error)
+    }
+
+    pub(super) fn released(&mut self, py: Python<'_>) -> PyResult<()> {
+        py.import("ocr")?
+            .getattr("RELEASING")?
+            .call_method1("pop", (&self.key, py.None()))?;
+        self.releasing = false;
+        Ok(())
+    }
+}
+
+impl ScanBorrow {
+    pub(super) fn finish(&mut self, error: &Obj<'_>) -> PyResult<()> {
         let py = error.py();
         let app = py.import("ocr")?;
         app.getattr("EXTERNAL")?
@@ -321,14 +335,6 @@ impl ScanBorrow {
             app.getattr("RELEASING")?.set_item(&self.key, self.uid)?;
             self.releasing = true;
         }
-        Ok(())
-    }
-
-    fn released(&mut self, py: Python<'_>) -> PyResult<()> {
-        py.import("ocr")?
-            .getattr("RELEASING")?
-            .call_method1("pop", (&self.key, py.None()))?;
-        self.releasing = false;
         Ok(())
     }
 }
@@ -346,7 +352,10 @@ fn scan_settle_later(py: Python<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn scan_release_tasks(py: Python<'_>, uid: i64) -> PyResult<Option<(Bound<'_, PySet>, f64)>> {
+pub(super) fn scan_release_tasks(
+    py: Python<'_>,
+    uid: i64,
+) -> PyResult<Option<(Bound<'_, PySet>, f64)>> {
     let app = py.import("ocr")?;
     if !scan_leased(app.getattr("LEASED")?.cast()?, uid)? {
         return Ok(None);

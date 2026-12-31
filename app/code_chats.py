@@ -1,6 +1,5 @@
 """Сессии помощников проекта, история, ходы и очередь ввода."""
 from pydantic import BaseModel
-import asyncio
 import auth
 import bridge
 import clock
@@ -155,18 +154,7 @@ async def search_everywhere(body: DiscoveryQuery, request: Request):
     """Общий поиск Студии, чип «Агенты»: каждому своему компьютеру на связи — одна просьба `chat_search_all`
     (мост 0.47.0) по всем его проектам, параллельно, не дольше `SEARCH_WAIT` с. Компьютер без PIN открывается,
     как значком «В работе»; с PIN — только уже открытый. Находки идут только в ответ: ни в базу, ни в журнал."""
-    plan = core.WorkspaceSearch(state.DB, request, body.query, bridge.LINKS, ACCESS, _refuse)
-
-    async def one(index: int, agent: dict) -> None:
-        try:
-            data = await open_without_pin(request, agent, lambda: code_transport.ask(
-                request, agent["id"], "chat_search_all", quiet=True, reply_timeout=SEARCH_WAIT, query=plan.query))
-        except HTTPException as error:
-            data = error
-        plan.received(index, agent, data, ACCESS)
-
-    await asyncio.gather(*(one(index, agent) for index, agent in plan.active))
-    return plan.results(request, code_transport._session_open, _refuse)
+    return await execute(core.workspace_search_all(request, body.query))
 
 
 def _branch_engine(request, aid, chat, fork=None):
@@ -203,11 +191,7 @@ async def chats(aid: int, pid: str, request: Request):
     """Сессии машины с отметками студии; открытые строки `code_chats` проекта без сессии на машине (новый чат
     без хода) — тоже, с `empty: true`, закрытые — нет: сессию, что Claude Code вычистил по сроку, список не
     воскрешает «Новым чатом». Открытые, затем закрытые, внутри — новые сверху."""
-    agent = code_transport.project_request(request, aid, pid)
-    refresh = request.query_params.get("refresh") == "true" or request.headers.get('x-studio-refresh') == 'true'
-    data = await code_transport.ask(request, aid, "chats", project=pid, refresh=refresh)
-    include_studio = studio_cli.available(request.state.user.id, agent["user_id"])
-    return core.agent_chat_index(state.DB, agent["user_id"], aid, pid, data, include_studio, ACCESS)
+    return await execute(core.workspace_chat_listing(request, aid, pid))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats")
@@ -234,13 +218,7 @@ async def set_chat_state(aid: int, pid: str, chat: str, body: ChatState, request
 async def rename_chat(aid: int, pid: str, chat: str, body: ChatTitle, request: Request):
     """Своё название сессии — просьба `chat_rename` мосту с `hello.chat_manage`: название хранит помощник
     (`custom-title` Claude Code, имя thread Codex), студия его не помнит. Только владельцу компьютера."""
-    code_transport.project_request(request, aid, pid, chat, owner=True)
-    title = body.title.strip()
-    if not title:
-        raise _refuse(422, "title", "нужно название")
-    require_capability(aid, "chat_manage")
-    await code_transport.ask(request, aid, "chat_rename", project=pid, chat=chat, title=title)
-    return {"title": title}
+    return await execute(core.workspace_rename_chat(request, aid, pid, chat, body))
 
 
 @router.delete("/agents/{aid}/projects/{pid}/chats/{chat}", status_code=204)
@@ -349,11 +327,7 @@ class UnsentAck(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/recovered", status_code=204)
 async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Request):
-    # Мост подтверждает только возврат собственного текста отправителю, очередь проекта не меняется.
-    code_transport.project_request(request, aid, pid, chat)
-    options = core.workspace_recovery_options(bridge.LINKS.get(aid), body, _refuse, BAD_BODY)
-    if options:
-        await code_transport.ask(request, aid, "unsent_ack", project=pid, chat=chat, **options)
+    await execute(core.workspace_answer_request(request, aid, pid, chat, body, True))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/pause")
@@ -370,11 +344,7 @@ async def queue_edit(aid: int, pid: str, chat: str, body: QueueEdit, request: Re
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/claim")
 async def claim(aid: int, pid: str, chat: str, body: Claim, request: Request):
-    code_transport.project_request(request, aid, pid, chat, edit=True)
-    link = bridge.LINKS.get(aid)
-    if link is not None and not link.hello.get("chat_control"):
-        raise _refuse(409, "unsupported", "Обновите мост для переноса управления сессией")
-    return _relay(await code_transport.ask(request, aid, "claim", project=pid, chat=chat, fork=body.fork))
+    return _relay(await execute(core.workspace_claim_chat(request, aid, pid, chat, body)))
 
 
 @router.get("/agents/{aid}/projects/{pid}/chats/{chat}/live")
@@ -393,9 +363,7 @@ async def answer(aid: int, pid: str, chat: str, body: Answer, request: Request):
     вкладка), её нет у моста — 410 `gone`. Закрытие карточки (`asked`) мост шлёт всем наблюдателям. Мосту с
     `hello.answer_takeover` — и окна, что смотрят чат (`bridge.windows`): окно-владельца хода никто не смотрит —
     ответ из другого окна мост примет и передаст ему управление, без «Продолжить здесь»."""
-    code_transport.project_request(request, aid, pid, chat)
-    options = core.agent_answer_options(bridge.LINKS.get(aid), body, aid, chat, pid, bridge.windows)
-    await code_transport.ask(request, aid, "answer", project=pid, chat=chat, **options)
+    await execute(core.workspace_answer_request(request, aid, pid, chat, body, False))
     return Response(status_code=204)
 
 

@@ -293,7 +293,7 @@ pub(super) fn owui_refreshed<'py>(
 }
 
 #[pyfunction]
-fn owui_tree_view<'py>(
+pub(super) fn owui_tree_view<'py>(
     acc: &Obj<'py>,
     pinned: &Obj<'py>,
     folders: &Obj<'py>,

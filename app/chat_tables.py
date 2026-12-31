@@ -24,13 +24,7 @@ def subtotal(text, delimiter, column, groups, where, subtract=None):
 
 
 def call(task, args):
-    try:
-        result = core.dialog_table_call(state.DB, task, args, MAX_CHARS, csv.field_size_limit())
-    except (ValueError, csv.Error) as exc:
-        return {"kind": "table", "error": str(exc)}
-    if result is None:
-        return {"kind": "table", "error": "Для этого вызова нужна одна видимая исходная таблица с указанным именем."}
-    return result
+    return core.chat_table_call(task, args)
 
 
 class InputError(ValueError):
@@ -42,22 +36,9 @@ class DuplicateField(InputError):
 
 
 def _json(text, field, line=1):
-    try:
-        return core.table_json(text)
-    except (ValueError, RecursionError):
-        # Диагностика повторов и ошибок синтаксиса учитывает номер строки исходной таблицы.
-        pass
-
-    def unique(pairs):
-        return core.unique_pairs(pairs, field, line, DuplicateField)
-
-    return json.loads(text, parse_float=str, object_pairs_hook=unique)
+    return core.chat_table_json(text, field, line)
 
 
 def audit(source, corrections, key, column, group, where, model):
     """Apply an explicit patch to copies of unique rows and check decimal totals."""
-    result = core.dialog_table_audit((source, corrections), (key, column, group), where, model, _json,
-                                     csv.field_size_limit())
-    if result is None:
-        raise InputError("В ответе модели нужны группы и их числовые суммы.")
-    return result
+    return core.chat_table_review((source, corrections), (key, column, group), where, model)

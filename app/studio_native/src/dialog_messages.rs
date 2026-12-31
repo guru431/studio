@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
 
 #[pyfunction]
-fn dialog_user_message<'py>(
+pub(super) fn dialog_user_message<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     message: &Obj<'py>,
@@ -139,7 +139,7 @@ fn dialog_request_text<'py>(db: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn dialog_cleaner_request<'py>(
+pub(super) fn dialog_cleaner_request<'py>(
     db: &Obj<'py>,
     message: &Obj<'py>,
     chat: &Obj<'py>,
@@ -151,7 +151,7 @@ fn dialog_cleaner_request<'py>(
 }
 
 #[pyfunction]
-fn dialog_browser_heartbeat<'py>(
+pub(super) fn dialog_browser_heartbeat<'py>(
     db: &Obj<'py>,
     now: &Obj<'py>,
     message: &Obj<'py>,
@@ -179,7 +179,7 @@ pub(super) fn dialog_pending_card<'py>(
 }
 
 #[pyfunction]
-fn dialog_visible<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_visible<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM chats WHERE id = ? AND deleted IS NULL",
         (chat,),
@@ -274,7 +274,7 @@ fn dialog_route_attachments<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<()>
 }
 
 #[pyfunction]
-fn dialog_recover_streams<'py>(db: &Obj<'py>, interrupted: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn dialog_recover_streams<'py>(db: &Obj<'py>, interrupted: &Obj<'py>) -> PyResult<i64> {
     db.run(
         "UPDATE messages SET status = 'error', content = content || ? WHERE status = 'streaming' AND \
         via = 'server'",

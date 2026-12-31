@@ -118,7 +118,7 @@ pub(super) fn rehearsal_prepare<'py>(
 }
 
 #[pyfunction]
-fn rehearsal_probe<'py>(
+pub(super) fn rehearsal_probe<'py>(
     web: &Obj<'py>,
     client: &Obj<'py>,
     meta: &Dict<'py>,

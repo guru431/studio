@@ -108,7 +108,7 @@ pub(super) fn photo_cancel(
 }
 
 #[pyfunction(signature=(jobs,user_id=None))]
-fn photo_tasks<'py>(
+pub(super) fn photo_tasks<'py>(
     jobs: &Value<'py>,
     user_id: Option<&Value<'py>>,
 ) -> PyResult<Bound<'py, PySet>> {

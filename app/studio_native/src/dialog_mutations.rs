@@ -341,7 +341,7 @@ pub(crate) fn dialog_move_query<'py>(
 }
 
 #[pyfunction]
-fn dialog_streams<'py>(
+pub(super) fn dialog_streams<'py>(
     streams: &Dict<'py>,
     chat: &Value<'py>,
     uid: &Value<'py>,

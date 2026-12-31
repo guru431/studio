@@ -50,10 +50,7 @@ async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=F
 
 
 def remember(preview):
-    ticket = core.cleaner_add_ticket(TICKETS, preview, clock.NOW, USER_TICKETS, TICKETS_MAX, uuid.uuid4)
-    if ticket is None:
-        raise refused("Слишком много открытых предпросмотров: повторите позже", 429)
-    return ticket
+    return core.cleaner_remember(preview)
 
 
 def forget(user_id, item_id=None):
@@ -61,35 +58,15 @@ def forget(user_id, item_id=None):
 
 
 def take(ticket, conn, item_id, model, messages):
-    preview = core.cleaner_ticket_take(TICKETS, ticket, conn, item_id, (model, messages), clock.NOW, connections.snapshot)
-    if preview is None:
-        raise refused("Запрос изменился или предпросмотр истёк: проверьте данные ещё раз")
-    return preview
+    return core.cleaner_take(ticket, conn, item_id, model, messages)
 
 
-async def events(preview):
-    conn = preview.conn
-    feed = await execute(core.cleaner_submit(preview, conn, preview.remote_id))
-    try:
-        async with upstream.stream(conn, "GET", feed.url, timeout=httpx.Timeout(1900, connect=15)) as response:
-            async for event in stream(core.cleaner_read_events(feed, response, refused)):
-                yield event
-    finally:
-        if stop := feed.stop_path:
-            try:
-                async with asyncio.timeout(3):
-                    await call(conn, "POST", stop, timeout=3)
-            except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused, TimeoutError):
-                pass
+def events(preview):
+    return stream(core.cleaner_events(preview))
 
 
 async def translate(conn, item_id, model, system, text, on_text):
-    preview, shown = await prepare(conn, "translate", item_id, model,
-                                   [{"role": "system", "content": system}, {"role": "user", "content": text}])
-    translation = core.CleanerTranslation(shown, on_text, refused)
-    async for kind, data in events(preview):
-        translation.receive(kind, data)
-    return translation.answer
+    return await execute(core.cleaner_translate(conn, item_id, model, system, text, on_text))
 
 
 async def redact(conn, resource, item_id, text):
@@ -128,10 +105,4 @@ def stalled(user_id: int) -> list[dict]:
 
 
 async def sweep():
-    while True:
-        try:
-            core.cleaner_ticket_expire(TICKETS, clock.NOW)
-            await purge()
-        except Exception as e:                    # noqa: BLE001 — уборка не должна вставать до перезапуска
-            log.warning("Cleaner: сбой уборки (%s)", type(e).__name__)
-        await clock.SLEEP(60)
+    await execute(core.cleaner_sweep())

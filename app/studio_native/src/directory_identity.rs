@@ -152,7 +152,10 @@ pub(super) fn ldap_identities<'py>(entries: &Value<'py>) -> PyResult<Bound<'py, 
 }
 
 #[pyfunction]
-fn ldap_removed<'py>(rows: &Value<'py>, allowed: &Value<'py>) -> PyResult<Bound<'py, PyList>> {
+pub(super) fn ldap_removed<'py>(
+    rows: &Value<'py>,
+    allowed: &Value<'py>,
+) -> PyResult<Bound<'py, PyList>> {
     let result = PyList::empty(rows.py());
     for row in rows.try_iter()? {
         let row = row?;

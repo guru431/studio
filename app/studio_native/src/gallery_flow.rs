@@ -232,7 +232,7 @@ fn video_pick<'py>(
 }
 
 #[pyfunction]
-fn video_repeat_limit(remote: &Value<'_>, maximum: u64) -> PyResult<u64> {
+pub(super) fn video_repeat_limit(remote: &Value<'_>, maximum: u64) -> PyResult<u64> {
     if !remote.is_none() && !remote.get_item("source_media_id")?.is_truthy()? {
         Ok(maximum.div_ceil(3) * 4 + 4096)
     } else {

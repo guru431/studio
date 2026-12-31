@@ -42,24 +42,8 @@ def operation(action, files, opts):
 
 @router.post("/files/{action}")
 async def process(action: str, request: Request):
-    try:
-        # Last multipart part is the settings object. Keep user text and filenames out of URLs.
-        data, opts = await execute(core.file_upload(action, request))
-    except documents.DocumentError as e:
-        raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
-    except (ValueError, IndexError, RecursionError):
-        raise HTTPException(422, {"code": "format", "message": "проверьте файлы, лист и параметры обработки"}) from None
-    return await execute_files(action, request, data, opts)
+    return await execute(core.file_tool_request(action, request, None))
 
 
 async def execute_files(action, request, data, opts):
-    try:
-        return await execute(core.file_execute(action, request, data, opts))
-    except HTTPException:
-        raise
-    except office_preview.PreviewError:
-        raise HTTPException(422, {"code": "convert", "message": "конвертер недоступен или файл не удалось обработать"}) from None
-    except documents.DocumentError as e:
-        raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
-    except Exception:
-        raise HTTPException(422, {"code": "format", "message": "проверьте файлы, лист и параметры обработки"}) from None
+    return await execute(core.file_tool_request(action, request, (data, opts)))

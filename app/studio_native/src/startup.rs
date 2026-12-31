@@ -122,6 +122,86 @@ fn service_database(app: &Obj<'_>, db: &Obj<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// Сначала отмечаем остановку наблюдателей, затем заполняем список.
+/// Если запуск прерван, AsyncExitStack всё равно отменит уже созданные задачи.
+#[pyfunction]
+fn service_open(app: Value, cleanup: Value) -> Task {
+    Task::new(move |io| async move {
+        let start = Python::attach(|py| -> PyResult<bool> {
+            let app = app.bind(py);
+            let cleanup = cleanup.bind(py);
+            let state = app.getattr("state")?;
+            let cfg = app.getattr("config")?.call_method0("load")?;
+            state.setattr("CFG", &cfg)?;
+            let conn = app
+                .getattr("db")?
+                .call_method1("connect", (cfg.getattr("db_path")?,))?;
+            state.setattr("DB", &conn)?;
+            cleanup.call_method1("callback", (conn.getattr("close")?,))?;
+            app.call_method0("prepare_database")?;
+            if app
+                .getattr("os")?
+                .getattr("environ")?
+                .call_method1("get", ("STUDIO_REHEARSAL_CHILD",))?
+                .eq("1")?
+            {
+                return Ok(false);
+            }
+            service_recover(app, cleanup)?;
+            let tasks = PyList::empty(py);
+            let cancel = service_cancel(tasks.clone().into_any().unbind());
+            cleanup.call_method1(
+                "push_async_callback",
+                (py.import("studio_native")?.getattr("execute")?, cancel),
+            )?;
+            service_watchers(app, &tasks)?;
+            Ok(true)
+        })?;
+        if start {
+            let broker = io
+                .wait(|py| {
+                    app.bind(py)
+                        .getattr("media_workbench")?
+                        .call_method0("start_broker")
+                })
+                .await?;
+            Python::attach(|py| -> PyResult<()> {
+                if !broker.is_none(py) {
+                    cleanup.call_method1(
+                        py,
+                        "push_async_callback",
+                        (broker.getattr(py, "close")?,),
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+#[pyfunction]
+fn service_cancel(tasks: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let batch = py
+                .import("builtins")?
+                .call_method1("tuple", (tasks,))?
+                .cast_into::<PyTuple>()?;
+            for task in batch.iter() {
+                task.call_method0("cancel")?;
+            }
+            py.import("asyncio")?.call_method(
+                "gather",
+                batch,
+                Some(&obj!(py,"return_exceptions"=>true)),
+            )
+        })
+        .await?;
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 #[pyfunction]
 fn service_recover(app: &Obj<'_>, cleanup: &Obj<'_>) -> PyResult<()> {
     run(
@@ -325,6 +405,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(service_registry, m)?)?;
     m.add_function(wrap_pyfunction!(service_database, m)?)?;
     m.add_function(wrap_pyfunction!(service_recover, m)?)?;
+    m.add_function(wrap_pyfunction!(service_open, m)?)?;
+    m.add_function(wrap_pyfunction!(service_cancel, m)?)?;
     m.add_function(wrap_pyfunction!(service_watchers, m)?)?;
     Ok(())
 }

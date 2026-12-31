@@ -46,7 +46,7 @@ pub(crate) fn mcp_publish_copy<'py>(
 }
 
 #[pyfunction]
-fn mcp_media_fields<'py>(
+pub(super) fn mcp_media_fields<'py>(
     headers: &Obj<'py>,
     maximum: usize,
     extensions: &Bound<'py, PyDict>,
@@ -230,7 +230,7 @@ pub(crate) struct McpResultCopies {
 #[pymethods]
 impl McpResultCopies {
     #[staticmethod]
-    fn plan<'py>(
+    pub(crate) fn plan<'py>(
         task: &Obj<'py>,
         step: &Obj<'py>,
         lookup: &Obj<'py>,

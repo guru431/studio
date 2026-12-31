@@ -199,7 +199,7 @@ pub(super) fn dialog_archive_allowed(
 }
 
 #[pyfunction]
-fn dialog_project_deletable(
+pub(super) fn dialog_project_deletable(
     uid: &Obj<'_>,
     row: &Obj<'_>,
     readable: &Obj<'_>,

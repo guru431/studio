@@ -18,21 +18,9 @@ def run(kind, files, *args):
 
 
 def main():
-    if sys.platform == "linux":
-        import resource
-        import media_sandbox
-        media_sandbox.restrict(Path.cwd(), media_tools=False, office=False, document_code=Path(__file__).parent)
-        resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
-        resource.setrlimit(resource.RLIMIT_CPU, (25, 30))
-    import documents
-    from starlette.responses import Response
-
     from studio_native import core
 
-    stream = sys.stdin.buffer
-    header, data = core.document_child_request(stream, documents, Response)
-    sys.stdout.buffer.write(header)
-    sys.stdout.buffer.write(data)
+    core.document_process_main(Path(__file__).parent, sys.stdin.buffer, sys.stdout.buffer)
 
 
 if __name__ == "__main__":

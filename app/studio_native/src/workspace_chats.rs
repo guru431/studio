@@ -414,7 +414,7 @@ fn workspace_watch_result<'py>(
 }
 
 #[pyfunction]
-fn workspace_recovery_options<'py>(
+pub(super) fn workspace_recovery_options<'py>(
     link: &Obj<'py>,
     body: &Obj<'py>,
     refuse: &Obj<'py>,
@@ -720,7 +720,258 @@ fn workspace_live(request: Value, aid: i64, pid: Value, chat: Value) -> Task {
     })
 }
 
+fn search_agent(
+    plan: std::sync::Arc<WorkspaceSearch>,
+    request: Value,
+    index: usize,
+    agent: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let answer=io.wait(|py|{
+            let m=py.import("code_chats")?;
+            let aid=agent.bind(py).get_item("id")?;
+            let options=obj!(py,"quiet"=>true,"reply_timeout"=>m.getattr("SEARCH_WAIT")?,"query"=>&plan.query);
+            let invoke=py.import("functools")?.call_method("partial",(py.import("code_transport")?.getattr("ask")?,&request,aid,"chat_search_all"),Some(&options))?;
+            m.call_method1("open_without_pin",(&request,&agent,invoke))
+        }).await;
+        Python::attach(|py| {
+            let m = py.import("code_chats")?;
+            let data = match answer {
+                Ok(data) => data,
+                Err(e) if e.is_instance(py, &m.getattr("HTTPException")?) => {
+                    e.into_value(py).into_any()
+                }
+                Err(e) => return Err(e),
+            };
+            plan.received(
+                index,
+                agent.bind(py),
+                data.bind(py),
+                m.getattr("ACCESS")?.cast()?,
+            )?;
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_search_all(request: Value, query: Value) -> Task {
+    Task::new(move |io| async move {
+        let plan = Python::attach(|py| {
+            let m = py.import("code_chats")?;
+            WorkspaceSearch::new(
+                &py.import("state")?.getattr("DB")?,
+                request.bind(py),
+                query.bind(py),
+                m.getattr("bridge")?.getattr("LINKS")?.cast()?,
+                m.getattr("ACCESS")?.cast()?,
+                &m.getattr("_refuse")?,
+            )
+        })?;
+        let plan = std::sync::Arc::new(plan);
+        io.wait(|py| {
+            let mut work = Vec::new();
+            for entry in plan.active.bind(py).iter() {
+                let (index, agent) = entry.extract()?;
+                work.push(search_agent(
+                    plan.clone(),
+                    request.clone_ref(py),
+                    index,
+                    agent,
+                ));
+            }
+            crate::async_task::gather(py, work)
+        })
+        .await?;
+        Python::attach(|py| {
+            let result = plan.results(
+                request.bind(py),
+                &py.import("code_transport")?.getattr("_session_open")?,
+                &py.import("code_chats")?.getattr("_refuse")?,
+            )?;
+            Ok(result.into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_chat_listing(request: Value, aid: i64, pid: String) -> Task {
+    Task::new(move |io| async move {
+        let agent = Python::attach(|py| {
+            py.import("code_transport")?
+                .call_method1("project_request", (&request, aid, &pid))
+                .map(Bound::unbind)
+        })?;
+        let data = io
+            .wait(|py| {
+                let r = request.bind(py);
+                let refresh = r
+                    .getattr("query_params")?
+                    .call_method1("get", ("refresh",))?
+                    .eq("true")?
+                    || r.getattr("headers")?
+                        .call_method1("get", ("x-studio-refresh",))?
+                        .eq("true")?;
+                py.import("code_transport")?.call_method(
+                    "ask",
+                    (&request, aid, "chats"),
+                    Some(&obj!(py,"project"=>&pid,"refresh"=>refresh)),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            let m = py.import("code_chats")?;
+            let owner = agent.bind(py).get_item("user_id")?;
+            let include = m
+                .getattr("studio_cli")?
+                .call_method1("available", (actor(request.bind(py))?, &owner))?
+                .is_truthy()?;
+            let view = crate::project_records::agent_chat_index(
+                &py.import("state")?.getattr("DB")?,
+                owner.extract()?,
+                aid,
+                pid,
+                data.bind(py),
+                include,
+                &m.getattr("ACCESS")?,
+            )?;
+            Ok(view.into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_rename_chat(request: Value, aid: i64, pid: Value, chat: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let title = Python::attach(|py| -> PyResult<_> {
+            let c = py.import("code_transport")?;
+            c.call_method(
+                "project_request",
+                (&request, aid, &pid, &chat),
+                Some(&obj!(py,"owner"=>true)),
+            )?;
+            let title = body.bind(py).getattr("title")?.call_method0("strip")?;
+            let m = py.import("code_chats")?;
+            if !title.is_truthy()? {
+                return Err(denied(
+                    &m.getattr("_refuse")?,
+                    422,
+                    "title",
+                    "нужно название",
+                ));
+            }
+            m.call_method1("require_capability", (aid, "chat_manage"))?;
+            Ok(title.unbind())
+        })?;
+        io.wait(|py| {
+            let fields = obj!(py,"project"=>pid,"chat"=>chat,"title"=>&title);
+            py.import("code_transport")?.call_method(
+                "ask",
+                (request, aid, "chat_rename"),
+                Some(&fields),
+            )
+        })
+        .await?;
+        Python::attach(|py| Ok(obj!(py,"title"=>title).into_any().unbind()))
+    })
+}
+
+#[pyfunction]
+fn workspace_claim_chat(request: Value, aid: i64, pid: Value, chat: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let c = py.import("code_transport")?;
+            c.call_method(
+                "project_request",
+                (&request, aid, &pid, &chat),
+                Some(&obj!(py,"edit"=>true)),
+            )?;
+            let link = py
+                .import("bridge")?
+                .getattr("LINKS")?
+                .call_method1("get", (aid,))?;
+            if !link.is_none()
+                && !link
+                    .getattr("hello")?
+                    .call_method1("get", ("chat_control",))?
+                    .is_truthy()?
+            {
+                return Err(denied(
+                    &py.import("code_chats")?.getattr("_refuse")?,
+                    409,
+                    "unsupported",
+                    "Обновите мост для переноса управления сессией",
+                ));
+            }
+            let options = obj!(py,"project"=>pid,"chat"=>chat,"fork"=>body.getattr(py,"fork")?);
+            c.call_method("ask", (request, aid, "claim"), Some(&options))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn workspace_answer_request(
+    request: Value,
+    aid: i64,
+    pid: Value,
+    chat: Value,
+    body: Value,
+    unsent: bool,
+) -> Task {
+    Task::new(move |io| async move {
+        let fields = Python::attach(|py| -> PyResult<_> {
+            py.import("code_transport")?
+                .call_method1("project_request", (&request, aid, &pid, &chat))?;
+            let bridge = py.import("bridge")?;
+            let link = bridge.getattr("LINKS")?.call_method1("get", (aid,))?;
+            let values = if unsent {
+                let m = py.import("code_chats")?;
+                let recovery = workspace_recovery_options(
+                    &link,
+                    body.bind(py),
+                    &m.getattr("_refuse")?,
+                    m.getattr("BAD_BODY")?.extract()?,
+                )?;
+                let Some(options) = recovery.filter(|v| !v.is_empty()) else {
+                    return Ok(None);
+                };
+                options
+            } else {
+                crate::agent_commands::agent_answer_options(
+                    &link,
+                    body.bind(py),
+                    aid,
+                    chat.bind(py),
+                    pid.bind(py),
+                    &bridge.getattr("windows")?,
+                )?
+            };
+            values.set_item("project", pid)?;
+            values.set_item("chat", chat)?;
+            Ok(Some(values.unbind()))
+        })?;
+        if let Some(fields) = fields {
+            let op = if unsent { "unsent_ack" } else { "answer" };
+            io.wait(|py| {
+                py.import("code_transport")?.call_method(
+                    "ask",
+                    (request, aid, op),
+                    Some(fields.bind(py)),
+                )
+            })
+            .await?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(workspace_search_all, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_chat_listing, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_rename_chat, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_claim_chat, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_answer_request, m)?)?;
     m.add_function(wrap_pyfunction!(workspace_live, m)?)?;
     m.add_function(wrap_pyfunction!(workspace_history, m)?)?;
     m.add_function(wrap_pyfunction!(workspace_remove_chat, m)?)?;

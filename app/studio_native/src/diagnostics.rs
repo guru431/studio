@@ -139,7 +139,7 @@ pub(super) fn browser_check<'py>(
 }
 
 #[pyfunction]
-fn profile_refusal(
+pub(super) fn profile_refusal(
     name: Option<&str>,
     sampling: &Value<'_>,
     effort: &Value<'_>,

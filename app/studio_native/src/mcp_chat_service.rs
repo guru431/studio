@@ -32,7 +32,7 @@ fn allowed(uid: &Obj<'_>, sid: &Obj<'_>, check: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn mcp_chat_offer<'py>(
+pub(super) fn mcp_chat_offer<'py>(
     uid: &Obj<'py>,
     sid: &Obj<'py>,
     tools: &Obj<'py>,
@@ -149,7 +149,7 @@ pub(crate) fn mcp_chat_model_check(
 }
 
 #[pyfunction]
-fn mcp_chat_request<'py>(
+pub(super) fn mcp_chat_request<'py>(
     sid: &Obj<'py>,
     item: &Obj<'py>,
     target: &Obj<'py>,

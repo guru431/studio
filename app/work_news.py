@@ -38,13 +38,7 @@ parse = core.work_publication
 
 
 async def source(url, topic):
-    try:
-        async with clock.TIMEOUT(web_page.TIMEOUT):
-            data = await web_page._fetch(url, feed=True)
-        return await asyncio.to_thread(parse, *data, url, topic)
-    except (ValueError, LookupError, OSError, TimeoutError, ParserError, ParseError,
-            DefusedXmlException, httpx.InvalidURL, httpx.HTTPError):
-        return None
+    return await execute(core.web_source(url, topic, True))
 
 
 class Topic(BaseModel):
@@ -84,22 +78,14 @@ def reminders():
     core.work_reminders(state.DB, notes.local_now, notes.decode, operations.check, notes.notify, HTTPException)
 
 
-async def tick():
-    reminders()
-    if not cleaner_route.web_allowed(None):
-        return
-    due = core.work_due(state.DB, clock.NOW())
+async def _daily(ident, uid, revision):
+    with operations.bind(uid):
+        await execute(core.work_daily(uid, ident, revision))
 
-    async def daily(ident, uid, revision):
-        with operations.bind(uid):
-            await execute(core.work_daily(uid, ident, revision))
-    await asyncio.gather(*(daily(*row) for row in due))
+
+async def tick():
+    await execute(core.work_tick())
 
 
 async def watch():
-    while True:
-        try:
-            await tick()
-        except Exception:
-            log.warning("Не удалось обновить рабочие записи")
-        await clock.SLEEP(60)
+    await execute(core.work_watch())

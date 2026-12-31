@@ -209,7 +209,7 @@ pub(super) fn export_info<'py>(
 }
 
 #[pyfunction]
-fn export_ticket<'py>(
+pub(super) fn export_ticket<'py>(
     held: &Value<'py>,
     uid: i64,
     now: &Value<'py>,

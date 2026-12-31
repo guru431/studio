@@ -43,7 +43,12 @@ mod streams;
 #[path = "integration_transfers.rs"]
 mod transfers;
 
-async fn close(io: &Io, session: &Value, result: PyResult<Value>) -> PyResult<Value> {
+pub(super) use cleaner::cleaner_submit;
+pub(super) use links::owui_connect_socket;
+pub(super) use streams::{forward_cleaner, mcp_file_bytes, owui_stream_file};
+pub(super) use transfers::mcp_release_media;
+
+pub(super) async fn close(io: &Io, session: &Value, result: PyResult<Value>) -> PyResult<Value> {
     io.wait(|py| session.bind(py).call_method0("close")).await?;
     result
 }

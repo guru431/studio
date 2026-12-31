@@ -6,7 +6,9 @@ use crate::async_task::{Io, Task, Value};
 use crate::bounded_body::BoundedBody;
 use crate::file_conversion_flow::{FileConversion, file_prepare_fb2, file_searchable_output};
 use crate::file_outputs::{file_action_valid, file_upload_count, isolated_python_job};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{
+    PyException, PyIndexError, PyOSError, PyRecursionError, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -325,7 +327,103 @@ fn file_isolated_python(files: Value, opts: Value) -> Task {
     })
 }
 
+fn reject_file(error: PyErr, upload: bool) -> Reply {
+    Python::attach(|py| {
+        let http = py.import("file_tools")?.getattr("HTTPException")?;
+        if error.matches(py, &http)? {
+            return Err(error);
+        }
+        let (status, code, message) = if !upload
+            && error.matches(py, &py.import("office_preview")?.getattr("PreviewError")?)?
+        {
+            (
+                422,
+                "convert",
+                "конвертер недоступен или файл не удалось обработать".to_string(),
+            )
+        } else if error.matches(py, &py.import("documents")?.getattr("DocumentError")?)? {
+            let detail = error.value(py);
+            (
+                detail.getattr("status")?.extract::<u16>()?,
+                "document",
+                detail.str()?.to_str()?.to_owned(),
+            )
+        } else if error.is_instance_of::<PyValueError>(py)
+            || error.is_instance_of::<PyIndexError>(py)
+            || error.is_instance_of::<PyRecursionError>(py)
+            || (!upload && error.is_instance_of::<PyException>(py))
+        {
+            (
+                422,
+                "format",
+                "проверьте файлы, лист и параметры обработки".to_string(),
+            )
+        } else {
+            return Err(error);
+        };
+        let issue = obj!(py, "code"=>code, "message"=>message);
+        Err(PyErr::from_value(http.call1((status, issue))?))
+    })
+}
+
+#[pyfunction]
+fn file_tool_request(action: String, request: Value, input: Option<(Value, Value)>) -> Task {
+    Task::new(move |io| async move {
+        let (data, options) = if let Some(submitted) = input {
+            submitted
+        } else {
+            // Последняя часть формы содержит настройки, имена файлов и текст не идут в URL.
+            let upload = io
+                .wait(|py| {
+                    let operation = file_upload(action.clone(), request.clone_ref(py));
+                    py.import("studio_native")?
+                        .call_method1("execute", (operation,))
+                })
+                .await
+                .or_else(|e| reject_file(e, true))?;
+            Python::attach(|py| upload.extract(py))?
+        };
+        io.wait(|py| {
+            let operation = file_execute(action, request, data, options);
+            py.import("studio_native")?
+                .call_method1("execute", (operation,))
+        })
+        .await
+        .or_else(|e| reject_file(e, false))
+    })
+}
+
+#[pyfunction]
+fn file_run_python(files: Value, opts: Value) -> Task {
+    Task::new(move |io| async move {
+        let result = io
+            .wait(|py| {
+                let operation = file_isolated_python(files, opts);
+                py.import("studio_native")?
+                    .call_method1("execute", (operation,))
+            })
+            .await;
+        Python::attach(|py| match result {
+            Err(e)
+                if e.is_instance_of::<PyOSError>(py)
+                    || e.is_instance_of::<PyValueError>(py)
+                    || e.is_instance_of::<PyTypeError>(py)
+                    || e.is_instance_of::<PyRecursionError>(py) =>
+            {
+                let words = "Проверьте подтверждение, лимиты и настройку изолированного Python";
+                Err(PyErr::from_value(
+                    py.import("documents")?
+                        .call_method1("DocumentError", (words,))?,
+                ))
+            }
+            other => other,
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(file_tool_request, m)?)?;
+    m.add_function(wrap_pyfunction!(file_run_python, m)?)?;
     m.add_function(wrap_pyfunction!(file_upload, m)?)?;
     m.add_function(wrap_pyfunction!(file_execute, m)?)?;
     m.add_function(wrap_pyfunction!(file_isolated_python, m)?)?;

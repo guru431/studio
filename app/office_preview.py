@@ -59,41 +59,14 @@ async def convert(data: bytes, suffix: str, target=".pdf") -> bytes:
 
 async def render(data, suffix, binary, target=".pdf"):
     with tempfile.TemporaryDirectory(prefix="office-") as temp:
-        directory = Path(temp)
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
-        target, empty_djvu, steps, env = await asyncio.to_thread(
-            core.office_preview_plan, directory, data, suffix, target, str(binary),
-            (sys.executable, sandbox, LIMIT, RESTART), (BOOKS, OCR_LANGS, PROFILE, os.defpath))
-        await execute(core.office_run_steps(steps, env, temp))
-        return await asyncio.to_thread(core.office_preview_result, directory, target, media_spool.open_regular,
-                                       LIMIT, PreviewError, empty_djvu)
+        return await execute(core.office_render_job(temp, Path(temp), data, suffix, target, str(binary), sandbox))
+
+
+async def _serve(binary, slots, reader, writer):
+    await execute(core.office_serve_client(binary, slots, reader, writer))
 
 
 async def start(root):
     # oosplash expects a writable /tmp or /var/tmp. The server binary can put its socket in the job directory.
-    converter = core.office_find_converter(root, SOCKET, shutil.which, os.access, os.X_OK)
-    if converter is None:
-        return None
-    binary, path = converter
-    slots = asyncio.Semaphore(1)
-
-    async def serve(reader, writer):
-        try:
-            async with asyncio.timeout(TIMEOUT):
-                if slots.locked():
-                    raise PreviewError()
-                async with slots:
-                    pdf = await execute(core.office_receive_worker(reader, binary))
-                    if pdf is None:
-                        return
-                writer.write(len(pdf).to_bytes(SIZE_BYTES, "big"))
-                writer.write(pdf)
-                await writer.drain()
-        except (PreviewError, OSError, EOFError):
-            writer.write(bytes(SIZE_BYTES))
-        finally:
-            writer.close()
-
-    server = await asyncio.start_unix_server(serve, path)
-    path.chmod(0o600)
-    return server
+    return await execute(core.worker_open_listener(root, False, _serve))

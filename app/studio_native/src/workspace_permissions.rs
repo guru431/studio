@@ -1,6 +1,7 @@
 //! Права, вкладки и выдачи совместных проектов. Очистка памяти и оповещение
 //! наблюдателей выполняются только после успешной фиксации отзыва в SQLite.
 use crate::{
+    async_task::{Task, Value},
     project_membership::{member_agent, member_role_change},
     project_records::{
         project_expire_grants, project_leave_grants, project_present, project_revoke_grant,
@@ -98,7 +99,7 @@ fn workspace_accessible_agent<'py>(
 }
 
 #[pyfunction]
-fn workspace_share_check<'py>(
+pub(super) fn workspace_share_check<'py>(
     request: &Obj<'py>,
     aid: i64,
     pid: &Obj<'py>,
@@ -300,7 +301,88 @@ impl WorkspaceRoleChange {
     }
 }
 
+#[pyfunction]
+fn workspace_verify_project(request: Value, aid: i64, pid: Value) -> Task {
+    Task::new(move |io| async move {
+        let services = Python::attach(|py| -> PyResult<_> {
+            let m = py.import("project_access")?;
+            let checks = (
+                m.getattr("owner")?,
+                py.import("claude_code")?.getattr("check_pid")?,
+                m.getattr("HTTPException")?,
+            );
+            workspace_share_check(request.bind(py), aid, pid.bind(py), None, checks.clone())?;
+            Ok((checks.0.unbind(), checks.1.unbind(), checks.2.unbind()))
+        })?;
+        let projects = io
+            .wait(|py| {
+                py.import("claude_code")?
+                    .call_method1("ask", (&request, aid, "projects"))
+            })
+            .await?;
+        Python::attach(|py| {
+            let checks = (
+                services.0.into_bound(py),
+                services.1.into_bound(py),
+                services.2.into_bound(py),
+            );
+            workspace_share_check(
+                request.bind(py),
+                aid,
+                pid.bind(py),
+                Some(projects.bind(py).cast()?),
+                checks,
+            )?;
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_change_member(request: Value, aid: i64, pid: Value, uid: i64, role: String) -> Task {
+    Task::new(move |io| async move {
+        let change = Python::attach(|py| {
+            let m = py.import("project_access")?;
+            WorkspaceRoleChange::new(
+                &py.import("state")?.getattr("DB")?,
+                request.bind(py),
+                (aid, pid.bind(py).clone(), uid),
+                role,
+                (
+                    m.getattr("owner")?,
+                    py.import("claude_code")?.getattr("check_pid")?,
+                    m.getattr("expire")?,
+                    m.getattr("HTTPException")?,
+                ),
+            )
+        })?;
+        if change.confirm {
+            io.wait(|py| {
+                py.import("project_access")?
+                    .call_method1("_check", (&request, aid, pid))
+            })
+            .await?;
+        }
+        Python::attach(|py| {
+            let m = py.import("project_access")?;
+            let view = change.apply(
+                &m.getattr("state")?.getattr("DB")?,
+                request.bind(py),
+                (
+                    m.getattr("expire")?,
+                    m.getattr("HTTPException")?,
+                    m.getattr("_journal")?,
+                    m.getattr("log")?,
+                ),
+            )?;
+            Ok(view.into_any().unbind())
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(workspace_verify_project, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_change_member, m)?)?;
     m.add_class::<WorkspaceRoleChange>()?;
     m.add_function(wrap_pyfunction!(workspace_apply_action, m)?)?;
     m.add_function(wrap_pyfunction!(workspace_expire_members, m)?)?;

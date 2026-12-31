@@ -36,7 +36,7 @@ pub(super) fn notify_live_session<'py>(
 }
 
 #[pyfunction]
-fn notify_unsubscribe<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn notify_unsubscribe<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.run("DELETE FROM push_subs WHERE digest = ?", (digest,))?
         .getattr("rowcount")
 }
@@ -59,7 +59,7 @@ pub(super) fn notify_endpoint<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult
 }
 
 #[pyfunction]
-fn notify_live_chat<'py>(db: &Obj<'py>, chat_id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn notify_live_chat<'py>(db: &Obj<'py>, chat_id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM chats WHERE id = ? AND deleted IS NULL",
         (chat_id,),
@@ -83,7 +83,7 @@ fn screen_seen<'py>(db: &Obj<'py>, value: &Obj<'py>, digest: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn screen_clear_presence<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<()> {
+pub(super) fn screen_clear_presence<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE sessions SET present = NULL WHERE digest = ?",
         (digest,),
@@ -104,7 +104,7 @@ pub(super) fn screen_mobile<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<(
 }
 
 #[pyfunction]
-fn screen_delete_pin<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn screen_delete_pin<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.run(
         "UPDATE users SET pin_hash = NULL WHERE id = ? AND pin_hash IS NOT \
         NULL",

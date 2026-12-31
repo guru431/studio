@@ -306,7 +306,7 @@ fn catalogue_checked_file<'py>(
 }
 
 #[pyfunction]
-fn catalogue_response_route<'py>(
+pub(super) fn catalogue_response_route<'py>(
     url: &Obj<'py>,
     response: &Obj<'py>,
     download: bool,

@@ -13,7 +13,8 @@ import auth
 import documents
 import media
 import ocr_render
-from studio_native import core
+from async_file import file_io
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/ocr/pdf-tools")
 Operation = Literal["info", "merge", "split", "rotate", "delete", "compress", "png", "spread", "text", "tables"]
@@ -79,13 +80,8 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
 async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):
     import document_worker
     call = (document_worker.run, "pdf", files, operation) if document_worker.enabled() else (apply, operation, files)
-    task = asyncio.create_task(asyncio.to_thread(*call, *args))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # Вызов PDFium или pypdf продолжает работать в потоке после ухода клиента.
-        await asyncio.gather(task, return_exceptions=True)
-        raise
+    # PDFium и pypdf продолжают работу в потоке после ухода клиента.
+    return await file_io(*call, *args)
 
 
 @router.post("/{operation}")
@@ -106,15 +102,5 @@ async def execute_pdf(operation, request, files, pages, angle, right_first, prev
     if WORK.locked():
         raise HTTPException(409, {"code": "busy", "message": "Подождите, пока завершится обработка PDF"})
     async with WORK:
-        try:
-            result = await _process(operation, files, pages, angle, right_first, preview, dpi, details, quality, max_chars, single_png)
-        except (PdfToolError, documents.DocumentError, ocr_render.ScanError) as err:
-            raise HTTPException(err.status, {"code": "pdf", "message": str(err)}) from None
-        except Exception:  # noqa: BLE001 — парсеры PDF могут выбрасывать разные исключения, включая текст файла
-            raise HTTPException(422, {"code": "pdf", "message": documents.BROKEN}) from None
-        auth.recheck(request)
-    if isinstance(result, dict):
-        return result
-    data, name = result
-    return Response(data, media_type=core.pdf_result_type(name),
-                    headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
+        args = pages, angle, right_first, preview, dpi, details, quality, max_chars, single_png
+        return await execute(core.pdf_execute_job(request, operation, files, args))

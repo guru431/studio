@@ -6,7 +6,6 @@
 Журнал — только id: имена и промпты туда не пишутся.
 """
 import logging
-import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 import clock
 import forms
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/images/presets")
@@ -50,19 +49,11 @@ def items(uid, section):
 
 def save(uid, section, name, values):
     # Без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой.
-    item = core.provider_write_preset(state.DB, uid, section, name, values, PRESETS_MAX, (clock.NOW, lambda: uuid.uuid4().hex))
-    if item is None:
-        raise HTTPException(409, {"code": "presets",
-                                  "message": f"не больше {PRESETS_MAX} пресетов — удалите ненужные"})
-    log.info("пресет %s сохранён", item["id"][:8])
-    return item
+    return core.chat_preset_save(uid, section, name, values)
 
 
 def remove(uid, section, preset_id):
-    count = core.provider_remove_preset(state.DB, preset_id, uid, section)
-    if not count:
-        raise HTTPException(404, {"code": "gone", "message": "такого пресета нет"})
-    return Response(status_code=204)
+    return core.chat_preset_remove(uid, section, preset_id)
 
 
 @router.get("")
@@ -72,11 +63,7 @@ async def list_presets(request: Request):
 
 @router.post("", status_code=201)
 async def save_preset(request: Request):
-    try:
-        body = PresetIn.model_validate_json(await forms.read_body(request, BODY_MAX))
-    except ValidationError:
-        raise HTTPException(422, INPUT) from None
-    return save(request.state.user.id, SECTION, body.name, body.params.model_dump())
+    return await execute(core.chat_preset_request(request))
 
 
 @router.delete("/{preset_id}", status_code=204)

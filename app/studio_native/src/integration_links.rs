@@ -99,7 +99,7 @@ fn owui_rotate_token(acc: Value, force: bool, stale: Value, uuid: Value) -> Task
 }
 
 #[pyfunction]
-fn owui_connect_socket(link: Value, acc: Value) -> Task {
+pub(crate) fn owui_connect_socket(link: Value, acc: Value) -> Task {
     Task::new(move |io| async move {
         let version = io
             .wait(|py| py.import("owui")?.call_method1("_config", (&acc,)))

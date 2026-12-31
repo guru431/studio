@@ -18,7 +18,6 @@
 """
 import logging
 import re
-import uuid
 from collections import namedtuple
 from typing import Annotated, Literal
 
@@ -26,12 +25,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictStr, StringConstraints, ValidationError
 
-import clock
 import code_actions
 import forms
-import sections
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/skills")
@@ -102,70 +99,37 @@ class OrderIn(BaseModel):
 
 async def read(request: Request, model: type[BaseModel]):
     """Тело с отказом словами раздела: разбор FastAPI ответил бы общим «неверные данные запроса»."""
-    try:
-        return model.model_validate_json(await forms.read_body(request, BODY_MAX))
-    except ValidationError:
-        raise HTTPException(422, INPUT) from None
+    return await execute(core.chat_library_input(request, model, True))
 
 
 # ---- умолчания -------------------------------------------------------------------
 
 def seed_defaults() -> None:
     """Новая база получает весь набор. При обновлении добавляем только новые для этой версии кнопки."""
-    with sections.transaction():
-        added = core.library_seed_skills(state.DB, SEEDED, (LANGS, BUILTIN, Builtin), _BUTTON_BATCHES, MAX_SKILLS,
-                                         lambda: uuid.uuid4().hex, clock.NOW)
-    if added is not None:
-        log.info("навыки: добавлено умолчаний %d", added)
+    core.chat_library_seed(True)
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
     return core.library_default_list(state.DB, lang, True)
 
 
-def _default(did: int):
-    row = core.library_default_skill(state.DB, did)
-    if row is None:
-        raise HTTPException(404, GONE)
-    return row
-
-
 def create_default(body: DefaultIn) -> dict:
-    with sections.transaction():
-        did = core.library_insert_skill(state.DB, None, body, MAX_SKILLS, None, None)
-        if did is None:
-            raise HTTPException(422, FULL)
-    log.info("умолчание навыка %d создано", did)
-    return core.skill_rows([_default(did)], True, True)[0]
+    return core.chat_default_skill(None, body)
 
 
 def update_default(did: int, body: SkillIn) -> dict:
-    _default(did)
-    core.library_edit_skill(state.DB, body, did, None, None)
-    log.info("умолчание навыка %d изменено", did)
-    return core.skill_rows([_default(did)], True, True)[0]
+    return core.chat_default_skill(did, body)
 
 
 def delete_default(did: int) -> None:
-    if not core.library_remove_skill_default(state.DB, did):
-        raise HTTPException(404, GONE)
-    log.info("умолчание навыка %d удалено", did)
+    core.chat_default_delete(did, True)
 
 
 # ---- библиотека учётки -----------------------------------------------------------
 
 def _ensure_seeded(uid: int, lang: str, *, refill=False) -> None:
     """При первом чтении переносим быстрые действия. При явном пополнении учитываем уже добавленные умолчания."""
-    legacy = code_actions.for_account, code_actions.DEFAULTS, _BUTTON_BATCHES
-    with sections.transaction():
-        result = core.library_install_skills(state.DB, uid, lang, refill, legacy, MAX_SKILLS,
-                                             (lambda: uuid.uuid4().hex, clock.NOW))
-    if result is not None:
-        added, moved = result
-        if moved is None:
-            log.info("навыки учётки %d: добавлено умолчаний %d", uid, added)
-        else:
-            log.info("навыки учётки %d: засеяно %d, из них быстрых действий %d", uid, added, moved)
+    core.chat_install_skills(uid, lang, refill)
 
 
 def list_for(uid: int, lang: str, scope: "str | None" = None) -> list[dict]:
@@ -175,44 +139,24 @@ def list_for(uid: int, lang: str, scope: "str | None" = None) -> list[dict]:
 
 
 def get(uid: int, skill_id: str) -> dict:
-    item = core.library_account_skill(state.DB, uid, skill_id)
-    if item is None:
-        raise HTTPException(404, GONE)
-    return item
+    return core.chat_skill_get(uid, skill_id)
 
 
 def create(uid: int, body: SkillIn, lang: str = "ru") -> dict:
-    with sections.transaction(immediate=True):
-        _ensure_seeded(uid, lang)
-        skill_id = core.library_insert_skill(state.DB, uid, body, MAX_SKILLS, lambda: uuid.uuid4().hex, clock.NOW)
-        if skill_id is None:
-            raise HTTPException(422, FULL)
-    log.info("навык %s создан", skill_id[:8])
-    return get(uid, skill_id)
+    return core.chat_skill_save(uid, None, body, lang)
 
 
 def replace(uid: int, skill_id: str, body: SkillIn) -> dict:
-    skill = core.dialog_update_skill(state.DB, uid, skill_id, body, clock.NOW)
-    if skill is None:
-        raise HTTPException(404, GONE)
-    log.info("навык %s изменён", skill_id[:8])
-    return skill
+    return core.chat_skill_save(uid, skill_id, body, None)
 
 
 def reorder(uid: int, ids: list[str], lang: str = "ru") -> list[dict]:
     """Новый порядок — перестановка всех своих id; иначе (список изменился в другой вкладке, чужой id) — 409."""
-    _ensure_seeded(uid, lang)
-    with sections.transaction():
-        if not core.library_apply_order(state.DB, uid, ids):
-            raise HTTPException(409, ORDER)
-    log.info("навыки учётки %d: порядок изменён, %d", uid, len(ids))
-    return core.library_account_skills(state.DB, uid, None, SCOPES)
+    return core.chat_skill_order(uid, ids, lang)
 
 
 def delete(uid: int, skill_id: str) -> None:
-    if not core.library_remove_skill(state.DB, skill_id, uid):
-        raise HTTPException(404, GONE)
-    log.info("навык %s удалён", skill_id[:8])
+    core.chat_library_delete(uid, skill_id, True)
 
 
 def add_defaults(uid: int, lang: str) -> list[dict]:

@@ -146,7 +146,7 @@ impl RecycleBatch {
 }
 
 #[pyfunction]
-fn recycle_delete_group(
+pub(super) fn recycle_delete_group(
     db: &Obj<'_>,
     kind: Value,
     name: String,
@@ -266,7 +266,7 @@ fn cleanup(db: Value, kinds: &Bound<'_, PyDict>, mode: Cleanup) -> PyResult<Task
 }
 
 #[pyfunction]
-fn recycle_empty(
+pub(super) fn recycle_empty(
     db: Value,
     kinds: &Bound<'_, PyDict>,
     uid: i64,
@@ -285,7 +285,7 @@ fn recycle_empty(
 }
 
 #[pyfunction]
-fn recycle_expire(
+pub(super) fn recycle_expire(
     db: Value,
     kinds: &Bound<'_, PyDict>,
     edge: f64,

@@ -197,12 +197,7 @@ def recheck(request: HTTPConnection) -> None:
     тела, которые разбирает FastAPI, читаются до зависимостей; чтение тела потоком (`small_body`,
     `forms.read_body`, `documents`, запись расшифровки) зовёт её само. Свежая учётка — в `request.state.user`:
     `require_admin` видит роль из базы. Без сессии `guard` (открытые входы, WebSocket) и для GET — ничего."""
-    status = core.session_revalidate(request, COOKIE, SCREEN_LOCK_PATHS, _live, lock_policy, require_admin)
-    if status == 401:
-        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    if status == 423:
-        raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"},
-                            headers={"Cache-Control": "no-store"})
+    core.session_check_body(request)
 
 
 async def recheck_after_body(request: HTTPConnection) -> None:
@@ -312,10 +307,7 @@ async def login_page(request: Request):
 
 @router.post("/login")
 async def login(request: Request):
-    ip = client_ip(request)
-    foreign = foreign_origin(request)
-    body = None if foreign else await small_body(request, LOGIN_BODY_MAX)
-    return await execute(core.login_submit(request, ip, foreign, body))
+    return await execute(core.session_login_request(request))
 
 
 def identity_name(value: str) -> str:

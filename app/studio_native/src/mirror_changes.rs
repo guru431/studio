@@ -176,7 +176,7 @@ pub(super) fn mirror_legacy_pair<'py>(sid: i64, did: i64, row: &Value<'py>) -> P
 }
 
 #[pyfunction]
-fn mirror_peers<'py>(rows: &Value<'py>, source: i64) -> PyResult<List<'py>> {
+pub(super) fn mirror_peers<'py>(rows: &Value<'py>, source: i64) -> PyResult<List<'py>> {
     let peers = PyList::empty(rows.py());
     for row in rows.try_iter()? {
         let row = row?;

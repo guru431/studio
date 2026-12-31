@@ -18,7 +18,7 @@ import chat_exports
 import chat_shares
 import owui
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/owui")
@@ -26,10 +26,7 @@ router = APIRouter(prefix="/api/owui")
 
 async def snapshot(acc, chat: str) -> dict:
     """Снимок переписки для ссылки и экспорта; больше предела ссылки — 413 `share_size`."""
-    view = await owui.read_chat(acc, chat)
-    shot = core.owui_snapshot(view)
-    chat_shares._encode(shot)
-    return shot
+    return await execute(core.owui_snapshot_chat(acc, chat))
 
 
 def _source(request: Request, aid: int, chat: str):
@@ -47,9 +44,7 @@ async def chat_share(aid: int, chat: str, request: Request):
 async def create_chat_share(aid: int, chat: str, body: chat_shares.ShareIn, request: Request):
     acc, source = _source(request, aid, chat)
     async with owui.chat_lock(aid, chat):
-        expected = chat_shares._owned(request, **source)
-        shot = await snapshot(acc, chat)
-        out = await chat_shares._store(request, body, shot, expected, **source)
+        out = await execute(core.owui_share_chat(acc, chat, source, request, body, False))
     log.info("owui %d: ссылка «Поделиться» создана", aid)
     return out
 
@@ -58,9 +53,7 @@ async def create_chat_share(aid: int, chat: str, body: chat_shares.ShareIn, requ
 async def refresh_chat_share(aid: int, chat: str, body: chat_shares.RefreshIn, request: Request):
     acc, source = _source(request, aid, chat)
     async with owui.chat_lock(aid, chat):
-        expected = chat_shares._owned(request, **source) or chat_shares._gone()
-        shot = await snapshot(acc, chat)
-        return await chat_shares._store(request, body, shot, expected, refresh=True, **source)
+        return await execute(core.owui_share_chat(acc, chat, source, request, body, True))
 
 
 @router.delete("/accounts/{aid}/chats/{chat}/share", status_code=204)

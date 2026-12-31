@@ -176,7 +176,7 @@ pub(super) fn worker_output_records<'py>(
 }
 
 #[pyfunction]
-fn worker_problem(
+pub(super) fn worker_problem(
     exc: &V<'_>,
     failed: bool,
     full: &V<'_>,
@@ -213,7 +213,7 @@ pub(super) fn worker_confirm_start(folder: &V<'_>, allowed: &V<'_>) -> PyResult<
 }
 
 #[pyfunction]
-fn worker_doctor<'py>(tools: &V<'py>, script: &str) -> PyResult<(L<'py>, D<'py>)> {
+pub(super) fn worker_doctor<'py>(tools: &V<'py>, script: &str) -> PyResult<(L<'py>, D<'py>)> {
     let py = tools.py();
     let program = tools.call_method1("joinpath", ("yt-dlp", script))?.str()?;
     let argv = PyList::new(
@@ -228,7 +228,7 @@ fn worker_doctor<'py>(tools: &V<'py>, script: &str) -> PyResult<(L<'py>, D<'py>)
 }
 
 #[pyfunction]
-fn worker_process_log<'py>(path: &V<'py>) -> PyResult<V<'py>> {
+pub(super) fn worker_process_log<'py>(path: &V<'py>) -> PyResult<V<'py>> {
     child(path, "run")?.call_method(
         "mkdir",
         (),
@@ -325,7 +325,7 @@ fn workbench_upload_check(
 }
 
 #[pyfunction]
-fn workbench_results<'py>(
+pub(super) fn workbench_results<'py>(
     path: &V<'py>,
     spool: &V<'py>,
     complete: bool,

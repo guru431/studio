@@ -18,9 +18,7 @@ SPECS, NAMES = core.chat_project_schemas()
 
 
 def commands(task):
-    if core.dialog_tool_restricted(task):
-        return set()
-    return core.project_commands(chat_documents._request_text(task), NAMES)
+    return core.chat_tool_commands(task)
 
 
 def project(task):
@@ -38,11 +36,4 @@ def selected(task, pid, paths):
 
 
 async def call(task, action, args):
-    step = {"kind": "document"}
-    if action not in commands(task):
-        return step | {"error": "Укажите команду в начале сообщения."}
-    try:
-        return await execute(core.chat_project_action(task, action, args))
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, HTTPException, media.StorageError,
-            documents.DocumentError, httpx.HTTPError, upstream.UpstreamRefused):
-        return step | {"error": "Проверьте параметры, доступ к личному проекту и размер файлов."}
+    return await execute(core.chat_tool_action(task, action, args))

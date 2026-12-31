@@ -110,7 +110,7 @@ fn dialog_round_limit(
 }
 
 #[pyfunction]
-fn dialog_active_ids<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn dialog_active_ids<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Bound<'py, PySet>> {
     let out = PySet::empty(db.py())?;
     for row in db
         .run(

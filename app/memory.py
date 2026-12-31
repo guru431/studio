@@ -9,7 +9,6 @@
 (`takeout`) её содержит, удаление учётки — каскадом. В журнал — только id учётки и числа: ни текста, ни id записей.
 """
 import logging
-import uuid
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
@@ -52,30 +51,17 @@ def entry_ids(uid: int, project_id: str | None = None) -> list[str]:
 def save(uid: int, text: str, project_id: str | None = None) -> str:
     """Новая запись шифром; итог — её id. Пустая или длиннее ITEM_MAX — 422 `invalid`, уже MAX_ITEMS — 409
     `memory_full`. Проверка числа и вставка — без await между ними."""
-    handlers = (lambda: uuid.uuid4().hex, security.encrypt, clock.NOW)
-    item_id = core.chat_memory_save(state.DB, uid, project_id, text, (ITEM_MAX, MAX_ITEMS), handlers)
-    if item_id is None:
-        raise HTTPException(422, INVALID)
-    if item_id is False:
-        raise HTTPException(409, {"code": "memory_full",
-                                  "message": f"в памяти уже {MAX_ITEMS} записей — удалите ненужные"})
-    log.info("пользователь %d: память — запись добавлена", uid)
-    return item_id
+    return core.chat_memory_add(uid, text, project_id)
 
 
 def forget(uid: int, item_id: str, project_id: str | None = None) -> bool:
     """Удалить свою запись; чужой или нет — False."""
-    gone = core.library_memory_forget(state.DB, uid, project_id, item_id)
-    if gone:
-        log.info("пользователь %d: память — запись удалена", uid)
-    return gone
+    return core.chat_memory_forget(uid, item_id, project_id)
 
 
 def clear(uid: int) -> int:
     """Все записи учётки; итог — сколько удалено."""
-    count = core.library_memory_clear(state.DB, uid)
-    log.info("пользователь %d: память очищена (%d)", uid, count)
-    return count
+    return core.chat_memory_clear(uid)
 
 
 def enabled(uid: int, project_id: str | None = None) -> bool:
@@ -90,9 +76,7 @@ async def get_memory(request: Request):
 
 @router.post("", status_code=201)
 async def post_memory(body: MemoryIn, request: Request):
-    operations.check(request.state.user.id)
-    item_id = save(request.state.user.id, body.text)
-    return next(item for item in list_for(request.state.user.id) if item["id"] == item_id)
+    return core.chat_memory_post(request, body.text)
 
 
 @router.delete("", status_code=204)

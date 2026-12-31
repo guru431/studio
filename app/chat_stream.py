@@ -43,8 +43,7 @@ class StreamTask(core.ChatTask):
         после генерации), как перед переводом и озвучкой, — но только когда карта занята, а не перед каждым
         ходом: тёплый Lustify без нужды не выгружается. Итог не важен: идущую генерацию release не оборвёт (409),
         её дождётся `_wait_card`."""
-        chat_limits.log.info("чат %s: ответ %s — освобождаю модели картинок", self.chat_id[:8], self.message_id[:8])
-        await images.free_models(self.conn)
+        await execute(core.chat_free_images(self))
 
     async def _pings(self) -> None:
         await execute(core.chat_ping_loop(self))
@@ -68,9 +67,7 @@ class StreamTask(core.ChatTask):
         ответа не пишутся, но предел текста — ANSWER_MAX, а `usage` и время входят в ответ; срок части — `part_deadline`;
         рассуждение круга части сверх STRAY_MAX (кнопка выключена) или REASONING_MAX — ошибка части (chat_parts.LOOPED,
         chat_parts.THINK_LONG), ход идёт дальше."""
-        if self.mcp_model_sid is not None:
-            return await self._mcp_round(payload, silent=silent, part=part)
-        return await execute(core.chat_gateway_round(self, payload, (offer, builtin_only), (silent, part)))
+        return await execute(core.chat_model_round(self, payload, (offer, builtin_only), (silent, part)))
 
     async def _compact(self, specs, force: bool = False):
         """Сжать только завершённые старые ходы, оставив запрос и вызовы текущего хода целиком. `force` — шлюз
@@ -87,9 +84,7 @@ class StreamTask(core.ChatTask):
 
     async def _tools(self, calls: "list[chat_context.ToolCall]", text: str) -> "str | object | None":
         """Вызовы круга: в историю — сообщение модели с ними, затем исполнение (`_calls`)."""
-        # битые аргументы — не назад в запрос: vLLM их разбирает и ответил бы 400
-        self.messages.append(core.tool_message(calls, text, len(self.steps), web.args_of))
-        return await self._calls(calls, 0)
+        return await execute(core.chat_send_tools(self, calls, text))
 
     async def _calls(self, calls: "list[chat_context.ToolCall]", start: int) -> "str | object | None":
         """Вызовы круга по порядку, `start` — номер первого в круге: событие `tool`, шаг в `steps` и в базу, ответ
@@ -107,8 +102,7 @@ class StreamTask(core.ChatTask):
         return await execute(core.chat_call_mcp(self, call, key, step, contract))
 
     async def _call_web(self, call, primary):
-        return await web.call(call.name, call.arguments, lambda: web.exa_key(self.user_id), self.tools, self.known,
-                              primary_search=primary, web_on=self._web_on, page_cache=self.page_cache)
+        return await execute(core.chat_call_web(self, call, primary))
 
     async def _result_images(self, step: dict, images: list) -> None:
         """Картинки результата MCP (`mcp_client.Tools.call`, ключ `images`) — вложениями ответа (`attachments`,
@@ -130,9 +124,6 @@ class StreamTask(core.ChatTask):
         Картинки payload хранит ссылкой (photo_refs): файлы читаются заново, пропавший — пометкой (fill_photos)."""
         return await execute(core.chat_resume_tools(self))
 
-    async def _mcp_round(self, payload, *, silent, part):
-        return await execute(core.chat_mcp_round(self, payload, (silent, part)))
-
     async def _read(self) -> str | None:
         """Инструменты выбранных MCP (mcp_client.Tools.discover), затем ответ модели. Сервер, что не ответил, —
         шаг-ошибка с его именем (событие `tool` с `skipped`: страница перечитает ответ, не крутя плашку); ответ
@@ -149,10 +140,7 @@ class StreamTask(core.ChatTask):
         tool_rounds кругов запрос без tools. Срок — один на весь ответ: проверяется и перед каждым кругом и вызовом.
         Последний круг кончился вызовами, которые уже не исполнялись, или `finish_reason: tool_calls` без вызовов —
         и без текста: ошибка NO_ANSWER, а не пустой ответ."""
-        if self.conn is not None and self.conn.cleaner:
-            return await execute(core.chat_cleaner_events(self))
-
-        return await execute(core.chat_drive_rounds(self))
+        return await execute(core.chat_model_stream(self))
 
     async def _await_scans(self) -> str | None:
         """Ход со сканом: ждать документы раз в SCAN_POLL_SEC (событие `ocr` — при смене страниц без слоя),
@@ -168,9 +156,6 @@ class StreamTask(core.ChatTask):
 
     async def run(self) -> None:
         await execute(core.chat_run_stream(self))
-
-
-_sse = core.stream_sse
 
 
 def _session_open(digest: str) -> bool:
@@ -197,14 +182,9 @@ class _EventStream(StreamingResponse):
         self.st = st
 
     async def __call__(self, scope, receive, send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            self.st.disconnect()
-            await self.body_iterator.aclose()           # генератор без finally: отмена не мешает
+        await execute(core.chat_event_response(self, super().__call__, (scope, receive, send)))
 
 
-async def _ended(user_message_id: str, answer_id: str, status: str):
+def _ended(user_message_id: str, answer_id: str, status: str):
     """Поток SSE хода, чей ответ кончился до запроса к модели (остановлен, пока ход читал фото)."""
-    yield _sse("turn", {"user_message_id": user_message_id, "assistant_message_id": answer_id})
-    yield _sse("done", {"status": status, "usage": None, "gen_ms": None, "total_ms": None})
+    return stream(core.chat_ended_events(user_message_id, answer_id, status))

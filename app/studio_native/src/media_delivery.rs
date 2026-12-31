@@ -119,107 +119,126 @@ fn workbench_copy_input(
     limit: i128,
     reserve: i128,
 ) -> Task {
-    Task::new(move |io| async move {
-        let budget = Python::attach(|py| Py::new(py, TransferBudget::new(limit, reserve)))?;
-        let source = Python::attach(|py| {
-            request
-                .bind(py)
-                .call_method0("stream")?
-                .call_method0("__aiter__")
-                .map(Bound::unbind)
+    Task::new(move |io| copy_input(io, request, stream, path, temp, limit, reserve))
+}
+
+pub(crate) async fn copy_input(
+    io: Io,
+    request: Value,
+    stream: Value,
+    path: Value,
+    temp: Value,
+    limit: i128,
+    reserve: i128,
+) -> PyResult<Value> {
+    let budget = Python::attach(|py| Py::new(py, TransferBudget::new(limit, reserve)))?;
+    let source = Python::attach(|py| {
+        request
+            .bind(py)
+            .call_method0("stream")?
+            .call_method0("__aiter__")
+            .map(Bound::unbind)
+    })?;
+    while let Some(chunk) = io.next(&source).await? {
+        let present = Python::attach(|py| {
+            let app = py.import("media_workbench")?;
+            media_upload_chunk(
+                budget.try_borrow_mut(py)?,
+                chunk.bind(py),
+                path.bind(py),
+                temp.bind(py),
+                &app.getattr("shutil")?.getattr("disk_usage")?,
+                &app.getattr("HTTPException")?,
+            )?;
+            chunk.is_truthy(py)
         })?;
-        while let Some(chunk) = io.next(&source).await? {
-            let present = Python::attach(|py| {
-                let app = py.import("media_workbench")?;
-                media_upload_chunk(
-                    budget.try_borrow_mut(py)?,
-                    chunk.bind(py),
-                    path.bind(py),
-                    temp.bind(py),
-                    &app.getattr("shutil")?.getattr("disk_usage")?,
-                    &app.getattr("HTTPException")?,
-                )?;
-                chunk.is_truthy(py)
-            })?;
-            if !present {
-                continue;
-            }
-            io.wait(|py| {
-                py.import("asyncio")?
-                    .call_method1("to_thread", (stream.getattr(py, "write")?, chunk))
-            })
-            .await?;
-            Python::attach(|py| {
-                let status = path.bind(py).call_method1("joinpath", ("status.json",))?;
-                py.import("os")?
-                    .call_method1("utime", (status, py.None()))
-                    .map(|_| ())
-            })?;
+        if !present {
+            continue;
         }
-        Python::attach(|py| budget.try_borrow(py)?.size.into_py_any(py))
-    })
+        io.wait(|py| {
+            py.import("asyncio")?
+                .call_method1("to_thread", (stream.getattr(py, "write")?, chunk))
+        })
+        .await?;
+        Python::attach(|py| {
+            let status = path.bind(py).call_method1("joinpath", ("status.json",))?;
+            py.import("os")?
+                .call_method1("utime", (status, py.None()))
+                .map(|_| ())
+        })?;
+    }
+    Python::attach(|py| budget.try_borrow(py)?.size.into_py_any(py))
 }
 
 #[pyfunction]
 fn workbench_send_result(uid: i64, request: Value, body: Value, target: Value, raw: Value) -> Task {
-    Task::new(move |io| async move {
-        let (name, mime) = Python::attach(|py| {
+    Task::new(move |io| send_result(io, uid, request, body, target, raw))
+}
+
+pub(crate) async fn send_result(
+    io: Io,
+    uid: i64,
+    request: Value,
+    body: Value,
+    target: Value,
+    raw: Value,
+) -> PyResult<Value> {
+    let (name, mime) = Python::attach(|py| {
+        let app = py.import("media_workbench")?;
+        py.import("operations")?.call_method1("check", (uid,))?;
+        workbench_destination(
+            uid,
+            body.bind(py),
+            raw.bind(py),
+            (
+                app.getattr("chat")?.getattr("_chat_row")?,
+                app.getattr("chat_projects")?.getattr("access")?,
+            ),
+            &app.getattr("chat_project_files")?,
+            &app.getattr("my_files")?,
+            &app.getattr("transcribe_type")?,
+        )
+        .map(|(name, mime)| (name.unbind(), mime.unbind()))
+    })?;
+    let media = io
+        .wait(|py| {
             let app = py.import("media_workbench")?;
-            py.import("operations")?.call_method1("check", (uid,))?;
-            workbench_destination(
-                uid,
-                body.bind(py),
-                raw.bind(py),
-                (
-                    app.getattr("chat")?.getattr("_chat_row")?,
-                    app.getattr("chat_projects")?.getattr("access")?,
-                ),
-                &app.getattr("chat_project_files")?,
-                &app.getattr("my_files")?,
-                &app.getattr("transcribe_type")?,
-            )
-            .map(|(name, mime)| (name.unbind(), mime.unbind()))
-        })?;
-        let media = io
-            .wait(|py| {
-                let app = py.import("media_workbench")?;
-                let chunks = app.call_method1("result_bytes", (target,))?;
-                let limit = app.getattr("chat_project_files")?.getattr("UPLOAD_MAX")?;
-                py.import("media")?
-                    .call_method1("save_stream", (uid, chunks, &mime, &name, limit))
-            })
-            .await?;
-        let result = Python::attach(|py| {
-            let app = py.import("media_workbench")?;
-            py.import("auth")?.call_method1("recheck", (&request,))?;
-            py.import("operations")?.call_method1("check", (uid,))?;
-            let reply = workbench_deliver(
-                &py.import("state")?.getattr("DB")?,
-                uid.into_pyobject(py)?.as_any(),
-                body.bind(py),
-                (
-                    media.bind(py).clone(),
-                    name.into_bound(py),
-                    mime.into_bound(py),
-                ),
-                (
-                    app.getattr("chat")?.getattr("_chat_row")?,
-                    app.getattr("chat_projects")?.getattr("access")?,
-                    app.getattr("fail")?,
-                ),
-                &app.getattr("chat_project_files")?,
-                (
-                    app.getattr("uuid")?.getattr("uuid4")?,
-                    py.import("clock")?.getattr("NOW")?,
-                ),
-            )?;
-            reply.into_py_any(py)
-        });
-        if result.is_err() {
-            discard(&io, uid, &media).await?;
-        }
-        result
-    })
+            let chunks = app.call_method1("result_bytes", (target,))?;
+            let limit = app.getattr("chat_project_files")?.getattr("UPLOAD_MAX")?;
+            py.import("media")?
+                .call_method1("save_stream", (uid, chunks, &mime, &name, limit))
+        })
+        .await?;
+    let result = Python::attach(|py| {
+        let app = py.import("media_workbench")?;
+        py.import("auth")?.call_method1("recheck", (&request,))?;
+        py.import("operations")?.call_method1("check", (uid,))?;
+        let reply = workbench_deliver(
+            &py.import("state")?.getattr("DB")?,
+            uid.into_pyobject(py)?.as_any(),
+            body.bind(py),
+            (
+                media.bind(py).clone(),
+                name.into_bound(py),
+                mime.into_bound(py),
+            ),
+            (
+                app.getattr("chat")?.getattr("_chat_row")?,
+                app.getattr("chat_projects")?.getattr("access")?,
+                app.getattr("fail")?,
+            ),
+            &app.getattr("chat_project_files")?,
+            (
+                app.getattr("uuid")?.getattr("uuid4")?,
+                py.import("clock")?.getattr("NOW")?,
+            ),
+        )?;
+        reply.into_py_any(py)
+    });
+    if result.is_err() {
+        discard(&io, uid, &media).await?;
+    }
+    result
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

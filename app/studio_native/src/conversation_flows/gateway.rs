@@ -299,7 +299,7 @@ impl Request {
 }
 
 #[pyfunction]
-fn chat_gateway_round(task: Value, payload: Value, flags: Mode, mode: Mode) -> Task {
+pub(crate) fn chat_gateway_round(task: Value, payload: Value, flags: Mode, mode: Mode) -> Task {
     Task::new(move |io| async move {
         let request = Python::attach(|py| -> PyResult<_> {
             let task = task.bind(py);
@@ -377,7 +377,7 @@ fn ask(_context: Value, task: Value, payload: Value) -> Task {
 }
 
 #[pyfunction]
-fn chat_mcp_round(task: Value, payload: Value, mode: Mode) -> Task {
+pub(crate) fn chat_mcp_round(task: Value, payload: Value, mode: Mode) -> Task {
     Task::new(move |io| async move {
         let (silent, part) = mode;
         let reply = io
@@ -489,7 +489,7 @@ fn cleaner_events(_context: Value, task: Value) -> Task {
 }
 
 #[pyfunction]
-fn chat_cleaner_events(task: Value) -> Task {
+pub(crate) fn chat_cleaner_events(task: Value) -> Task {
     Task::new(move |io| async move {
         let result = io
             .wait(|py| {

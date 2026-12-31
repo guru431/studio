@@ -251,7 +251,7 @@ fn scan_lines_source<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn scan_launch_layer<'py>(
+pub(super) fn scan_launch_layer<'py>(
     db: &V<'py>,
     uid: i64,
     sid: &V<'py>,

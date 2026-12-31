@@ -131,7 +131,7 @@ pub(super) fn dialog_model_controls<'py>(
 }
 
 #[pyfunction]
-fn dialog_model_admit<'py>(
+pub(super) fn dialog_model_admit<'py>(
     uid: &Obj<'py>,
     conn: &Obj<'py>,
     model: &Obj<'py>,
@@ -181,7 +181,7 @@ fn dialog_model_vision(
 }
 
 #[pyfunction]
-fn dialog_context_text<'py>(
+pub(super) fn dialog_context_text<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     context: (Obj<'py>, Obj<'py>, Obj<'py>),
@@ -329,7 +329,7 @@ pub(super) fn dialog_adjust_profile<'py>(
 }
 
 #[pyfunction]
-fn dialog_update_role<'py>(
+pub(super) fn dialog_update_role<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     ident: &Obj<'py>,
@@ -345,7 +345,7 @@ fn dialog_update_role<'py>(
 }
 
 #[pyfunction]
-fn dialog_update_skill<'py>(
+pub(super) fn dialog_update_skill<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     ident: &Obj<'py>,

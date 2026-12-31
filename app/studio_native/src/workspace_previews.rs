@@ -115,7 +115,7 @@ fn workspace_image<'py>(
 }
 
 #[pyfunction]
-fn workspace_upload<'py>(
+pub(super) fn workspace_upload<'py>(
     request: &Obj<'py>,
     aid: i64,
     raw: &Obj<'py>,

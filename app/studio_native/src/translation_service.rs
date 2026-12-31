@@ -20,7 +20,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList};
 /// Восстановление исходного макета требует оригинала. Двуязычный Word использует
 /// только готовые пары до первого незаконченного фрагмента.
 #[pyclass(module = "studio_native._core")]
-struct TranslationExport {
+pub(super) struct TranslationExport {
     id: String,
     format: String,
     lang: String,
@@ -31,13 +31,13 @@ struct TranslationExport {
     markdown: bool,
     rtl: [bool; 2],
     #[pyo3(get)]
-    source: Option<String>,
+    pub(super) source: Option<String>,
 }
 
 #[pymethods]
 impl TranslationExport {
     #[new]
-    fn new(row: &Obj<'_>, format: String, lang: String) -> PyResult<Self> {
+    pub(super) fn new(row: &Obj<'_>, format: String, lang: String) -> PyResult<Self> {
         let app = row.py().import("translate")?;
         let caption = app
             .getattr("exports")?
@@ -70,7 +70,7 @@ impl TranslationExport {
         })
     }
 
-    fn pairs<'py>(&self, db: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+    pub(super) fn pairs<'py>(&self, db: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
         let py = db.py();
         let id = self.id.as_str().into_pyobject(py)?;
         if self.source.is_some() {

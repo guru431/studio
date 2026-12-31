@@ -112,7 +112,7 @@ fn authenticator_code(
 }
 
 #[pyfunction]
-fn authenticator_enroll<'py>(
+pub(super) fn authenticator_enroll<'py>(
     db: &Obj<'py>,
     uid: i64,
     body: &Obj<'py>,

@@ -49,7 +49,7 @@ fn mcp_check_invocation<'py>(
 }
 
 #[pyfunction]
-fn mcp_allow_files<'py>(
+pub(super) fn mcp_allow_files<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,
@@ -453,7 +453,7 @@ pub(crate) fn mcp_status_response<'py>(
 }
 
 #[pyfunction]
-fn mcp_status_list<'py>(items: &Obj<'py>, found: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mcp_status_list<'py>(items: &Obj<'py>, found: &Obj<'py>) -> PyResult<Dict<'py>> {
     let result = PyDict::new(items.py());
     for (row, value) in items.try_iter()?.zip(found.try_iter()?) {
         let (row, value) = (row?, value?);

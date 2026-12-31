@@ -22,7 +22,6 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import logging
 import re
-import shutil
 from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import unquote
@@ -30,12 +29,10 @@ from urllib.parse import unquote
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
-import httpx
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 import auth
-import audio
 import chat_shares
 import clock
 import documents
@@ -51,11 +48,9 @@ import office_preview
 import ocr_render
 import protected_policy
 import security
-import security_log
 import state
 from http_json import JSONResponse
 from studio_native import core, execute, stream, within
-import upstream
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/my-files")
@@ -150,9 +145,7 @@ async def _server(request, sid):
 
 
 async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout=mcp.TIMEOUT):
-    code, reply = await mcp_contracts.call(session, "POST", f"/files/{route}", content=core.json_bytes(body),
-                                           content_type="application/json", reply_max=reply_max, timeout=timeout)
-    return core.personal_post_reply(code, reply, mcp_contracts._failed)
+    return await execute(core.personal_post(session, route, body, reply_max, timeout))
 
 
 file_timestamp = core.file_timestamp
@@ -160,9 +153,7 @@ file_timestamp = core.file_timestamp
 
 async def _entry(session, path, *, timeout=mcp.TIMEOUT):
     """Запись файла `path` из списка его папки (имя, размер); нет или папка — 404."""
-    parent, _, name = path.rpartition("/")
-    reply = await _post(session, "list", {"path": parent}, LIST_MAX, timeout=timeout)
-    return core.personal_lookup_entry(reply, name, NAME_MAX, _not_found)
+    return await execute(core.personal_stat(session, path, timeout))
 
 
 # ---- ticket скачивания ---------------------------------------------------------------------------------------
@@ -260,10 +251,7 @@ web_document = core.personal_preview_text
 async def servers(request: Request, sections: bool = False):
     """[{sid, name, max_upload, chunk, protected}] серверов учётки с «Моими файлами»; кусок — не больше CHUNK;
     `protected` — защищённый источник: ссылки на файл нет (`create_link` — 409 `protected`)."""
-    uid = request.state.user.id
-    declared = await _declared(uid)
-    return core.personal_inventory(state.DB, uid, declared, bool(studio_files(uid, limit=1)), sections,
-                                   (STUDIO_FILE_SOURCES, STUDIO_SECTIONS, CHUNK))
+    return await execute(core.personal_servers_view(request, sections))
 
 
 async def storage(uid) -> list:
@@ -274,21 +262,13 @@ async def storage(uid) -> list:
 @router.post("/{sid}/list")
 async def list_files(sid: int, body: PathIn, request: Request, after: str = "", section: str = "",
                      sort: FileSort = "created", direction: SortDirection = "desc"):
-    if sid == 0:
-        return core.personal_local_entries(request.state.user.id, body.path, after, section, (sort, direction),
-                                           (ID_RE, studio_file_entries, _not_found))
-    path = _path(body.path, root=True)
-    async with _server(request, sid) as (session, _):
-        reply = await _post(session, "list", {"path": path}, LIST_MAX)
-        return core.personal_listing(reply, path, NAME_MAX, ENTRIES_MAX, PREVIEW_MEDIA, PREVIEW_TEXT)
+    return await execute(core.personal_folder(request, sid, "list", body, (after, section, sort, direction)))
 
 
 @router.post("/{sid}/ticket")
 async def ticket(sid: int, body: TicketIn, request: Request):
     """Адрес скачивания или предпросмотра файла."""
-    path = _path(body.path)
-    async with _server(request, sid) as (session, _):
-        return core.personal_get_ticket(session, path, body.preview, preview_kind, _ticket, mcp.refused)
+    return await execute(core.personal_folder(request, sid, "ticket", body, None))
 
 
 async def preview_file(session, path, request):
@@ -335,55 +315,34 @@ async def upload(sid: int, request: Request):
 
 @router.post("/{sid}/mkdir")
 async def mkdir(sid: int, body: PathIn, request: Request):
-    async with _server(request, sid) as (session, _):
-        reply = await _post(session, "mkdir", {"path": _path(body.path)})
-    return core.personal_reply_field(reply, "path")
+    return await execute(core.personal_folder(request, sid, "mkdir", body, None))
 
 
 @router.post("/{sid}/delete")
 async def delete(sid: int, body: PathIn, request: Request):
     """В корзину сервера: `{id}` записи корзины."""
-    async with _server(request, sid) as (session, _):
-        reply = await _post(session, "delete", {"path": _path(body.path)})
-    return core.personal_reply_field(reply, "id")
+    return await execute(core.personal_folder(request, sid, "delete", body, None))
 
 
 @router.post("/{sid}/trash")
 async def trash(sid: int, request: Request):
-    async with _server(request, sid) as (session, _):
-        reply = await _post(session, "trash", {}, LIST_MAX)
-    return core.personal_trash(reply, ENTRIES_MAX)
+    return await execute(core.personal_folder(request, sid, "trash", None, None))
 
 
 @router.post("/{sid}/restore")
 async def restore(sid: int, body: IdIn, request: Request):
-    async with _server(request, sid) as (session, _):
-        reply = await _post(session, "restore", {"id": body.id})
-    return core.personal_reply_field(reply, "path")
+    return await execute(core.personal_folder(request, sid, "restore", body, None))
 
 
 @router.post("/{sid}/copy")
 async def permanent_copy(sid: int, body: CopyIn, request: Request):
-    data = core.personal_copy_body(body, _path)
-    async with _server(request, sid) as (session, _):
-        reply = await _post(session, "copy", data, timeout=ZIP_SEC)
-        return {"path": _path(reply.get("path"))}
+    return await execute(core.personal_folder(request, sid, "copy", body, None))
 
 
 @router.post("/{sid}/zip")
 async def zip_files(sid: int, body: ZipIn, request: Request):
     """ZIP папки или файла на сервере → `{url, size}`: адрес скачивания по ticket (Range — докачка)."""
-    path = _path(body.path, root=True)
-    async with _server(request, sid) as (session, _):
-        try:
-            data, name = core.personal_zip(path, body.exclude, NAME_MAX)
-        except ValueError:
-            raise mcp.refused("Неверное имя файла", "invalid", 422) from None
-        reply = await _post(session, "zip", data, timeout=ZIP_SEC)
-        result = core.personal_archive_reply(session, reply, name, _ticket)
-        if result is None:
-            raise mcp.refused("MCP не вернул архив")
-        return result
+    return await execute(core.personal_folder(request, sid, "zip", body, None))
 
 
 # ---- личные ссылки -------------------------------------------------------------------------------------------
@@ -406,19 +365,12 @@ async def create_link(sid: int, body: PathIn, request: Request):
 @router.get("/links")
 async def links(request: Request):
     """Свои действующие ссылки, новые первыми."""
-    rows = core.file_link_list(state.DB, request.state.user.id, clock.NOW())
-    import project_links
-    return core.file_link_cards(rows, _plain, project_links.links(request))
+    return core.personal_links(request)
 
 
 @router.delete("/links/{lid}", status_code=204)
 async def revoke(lid: str, request: Request):
-    uid = request.state.user.id
-    if not core.file_link_revocation(state.DB, uid, lid, clock.NOW):
-        raise _not_found("Ссылки нет")
-    security_log.record(uid, "file_link_revoke", digest=request.state.digest, ip=auth.client_ip(request))
-    log.info("пользователь %d: ссылка на файл %s отозвана", uid, lid[:8])
-    return Response(status_code=204)
+    return core.personal_revoke(request, lid)
 
 
 # ---- анонимный вход `/f` -------------------------------------------------------------------------------------
@@ -433,10 +385,7 @@ def _ip(request):
 
 def _link_source(row):
     """Источнику действующей ссылки всё ещё разрешена выдача с теми же настройками."""
-    item = core.personal_link_source(row, mcp.row, HTTPException)
-    if item is None:
-        raise _gone()
-    return item
+    return core.personal_source(row)
 
 
 def _resolve(row):
@@ -449,28 +398,13 @@ def _require_live_link(lid, session):
 
 
 @asynccontextmanager
-async def _link_slot(lid, ip):
-    core.personal_open_slot((LINK_OPEN_IDS, LINK_OPEN_IPS), lid, ip, LINK_OPENS_MAX,
-                            chat_shares.PUBLIC_HEADERS, HTTPException)
-    try:
-        yield
-    finally:
-        LINK_OPEN_IDS.remove(lid)
-        LINK_OPEN_IPS.remove(ip)
+def _link_slot(lid, ip):
+    return stream(core.personal_link_slot(lid, ip))
 
 
 async def _link_content(session, path, snapshot=None, *, expected_size=None):
     """Hash the exact full response. Save those same bytes when serving a download."""
-    headers = core.personal_content_headers(session, path)
-    try:
-        async with asyncio.timeout(LINK_DOWNLOAD_SEC), upstream.stream(
-                SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, "/files/content"),
-                keyless=True, headers=headers, timeout=mcp.TIMEOUT) as response:
-            limits = LINK_HASH_CHUNK, LINK_DISK_RESERVE
-            hooks = state.CFG.tmp_dir, shutil.disk_usage, audio.file_io, _gone
-            return await execute(core.personal_capture(response, expected_size, snapshot, limits, hooks))
-    except (OSError, TimeoutError, ValueError, httpx.HTTPError, upstream.UpstreamRefused):
-        raise _gone() from None
+    return await execute(core.personal_link_content(session, path, snapshot, expected_size))
 
 
 async def _link_metadata(session, row, path):
@@ -501,19 +435,13 @@ async def page():
 
 @public.post("/f/check")
 async def check(body: TokenIn, request: Request):
-    row, name, size = await _verified(body, request)
-    return JSONResponse(core.personal_download_card(row, name, size), headers=chat_shares.PUBLIC_HEADERS)
+    return await execute(core.personal_inspect_link(body, request, None))
 
 
 @public.post("/f/open", status_code=204)
 async def open_link(body: TokenIn, request: Request):
-    row, _, entries = await _verified(body, request)
-    response = Response(status_code=204, headers=chat_shares.PUBLIC_HEADERS)
     digest = lambda: security.digest(request.cookies[auth.COOKIE])
-    core.personal_issue_cookie(row, entries, body.item, COOKIE, clock.NOW(), OPEN_SEC,
-                               (digest, security.encrypt, _gone, response))
-    log.info("ссылка на файл %s открыта", row["id"][:8])
-    return response
+    return await execute(core.personal_inspect_link(body, request, digest))
 
 
 @public.get("/f/file")

@@ -66,7 +66,7 @@ fn workspace_forget_chat<'py>(db: &Obj<'py>, aid: i64, pid: &str, chat: &str) ->
 }
 
 #[pyfunction]
-fn agent_chat_index<'py>(
+pub(super) fn agent_chat_index<'py>(
     db: &Obj<'py>,
     uid: i64,
     aid: i64,

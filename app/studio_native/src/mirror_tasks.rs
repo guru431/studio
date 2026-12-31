@@ -288,7 +288,7 @@ pub(super) fn mirror_tree_plan<'py>(
 }
 
 #[pyfunction]
-fn mirror_checkpoint(
+pub(super) fn mirror_checkpoint(
     mine: i64,
     comparison: &Obj<'_>,
     pair: &Obj<'_>,
@@ -343,7 +343,7 @@ pub(super) fn mirror_check_policy<'py>(
 }
 
 #[pyfunction]
-fn mirror_copy_status<'py>(
+pub(super) fn mirror_copy_status<'py>(
     items: &List<'py>,
     inventories: &Obj<'py>,
     fetch: &Obj<'py>,
