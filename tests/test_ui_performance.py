@@ -185,8 +185,9 @@ def test_history_strength_includes_retired_models(browser, live):
     assert result['values']['strength'] == [0.65, 0.65, 0.65, 0.65, None]
 
 
-def test_cross_project_cached_text_does_not_wait_for_catalog_but_sending_does(browser, live):
-    login = 'perf-cross-project'
+@pytest.mark.parametrize('width', [320, 1280])
+def test_cross_project_cached_text_does_not_wait_for_catalog_but_sending_does(browser, live, width):
+    login = f'perf-cross-project-{width}'
     live.add_user(login)
     machine = FakeMachine({'alpha': {'chats': {A: session('Alpha text')}},
                            'beta': {'chats': {B: session('Beta text')}}})
@@ -210,15 +211,56 @@ def test_cross_project_cached_text_does_not_wait_for_catalog_but_sending_does(br
             ('eval', 'hold', 'window.__hold=true; true'), *go(alpha),
             ('wait', "typeof window.__release==='function' && document.querySelector('#code-feed .md')?.textContent.trim()==='Alpha text'"),
             ('eval', 'waiting', "document.querySelector('#code-chat').dataset.loaded!=='1' && document.querySelector('#code-send').disabled"),
+            ('eval', 'navigation', "[...document.querySelectorAll('.code-chat-history nav > button')]"
+             ".filter(button => button.getBoundingClientRect().width > 0).map(button => button.id)"),
+            ('click', '#code-find'), ('wait', "document.activeElement?.id === 'code-find-input'"),
             ('eval', 'enter', "document.querySelector('#code-text').value='Do not send'; document.querySelector('#code-text').closest('form').requestSubmit(); true"),
             ('eval', 'noTurn', 'window.__turns===0'),
             ('eval', 'release', 'window.__hold=false; window.__release(); true'), code_tab_ready(A),
-            ('eval', 'messages', CODE_MSGS)], width=1280)
+            ('eval', 'messages', CODE_MSGS)], width=width, mobile=width == 320, touch=width == 320)
     finally:
         bridge.stop()
     assert not result.get('failed'), result
     assert result['values']['waiting'] and result['values']['noTurn']
+    assert result['values']['navigation'] == [
+        'code-find', 'code-read', 'code-message-up', 'code-toggle-steps', 'code-message-down',
+    ]
     assert result['values']['messages'] == [['assistant', 'Alpha text']]
+    assert not problems(result), problems(result)
+
+
+@pytest.mark.parametrize('direct_chat, persistent', [(False, False), (True, False), (False, True)])
+def test_partial_session_list_retries_in_background(browser, live, direct_chat, persistent):
+    class PartialMachine(FakeMachine):
+        def _op_chats(self, req, events):
+            self.listings.append(req)
+            if persistent or len(self.listings) == 1:
+                return {'items': [], 'complete': False}
+            return super()._op_chats(req, events)
+
+    login = f'perf-session-recovery-{int(direct_chat)}-{int(persistent)}'
+    live.add_user(login)
+    machine = PartialMachine({'alpha': {'chats': {A: session('Recovered session')}}})
+    machine.listings = []
+    machine.passive_requests = True
+    aid, bridge = code_online(live, login, machine)
+    tail = f'/{A}' if direct_chat else '?tab=new'
+    ready = code_tab_ready(A) if direct_chat else (
+        'wait', f"!!document.querySelector('#code-chats li[data-chat=\"{A}\"]')")
+    if persistent:
+        ready = ('wait', "document.querySelector('#code-status')?.textContent.includes('Не все сессии')")
+    try:
+        result = browser.drive(live.url + '/', [*signin(login), ('wait', READY),
+            *go(f'code/{aid}/{pid("alpha")}{tail}'), ready,
+            ('eval', 'status', "document.querySelector('#code-status').textContent")], width=1280)
+    finally:
+        bridge.stop()
+    assert not result.get('failed'), result
+    assert ('Не все сессии' in result['values']['status']) is persistent
+    initial, *repeated = machine.listings
+    assert not initial.get('refresh')
+    assert len(repeated) == (2 if persistent else 1)
+    assert all(req.get('passive') is True for req in repeated)
     assert not problems(result), problems(result)
 
 

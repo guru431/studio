@@ -91,7 +91,12 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
   }
 
   function paint() {
-    if (!scroller || !ready()) return;
+    if (!scroller) return;
+    if (!ready()) {
+      node.hidden = false;
+      read.disabled = previous.disabled = allSteps.disabled = next.disabled = true;
+      return;
+    }
     const { before, after } = messageNeighbours();
     const list = [...feed.querySelectorAll(steps)];
     const nextMode = nextStepMode(list);
@@ -104,6 +109,7 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
     const hasNavigation = !!(feed.querySelector(own) || list.length || hasEarlier());
     node.hidden = !hasNavigation && (!search || search.hidden);
     read.hidden = previous.hidden = allSteps.hidden = next.hidden = !hasNavigation;
+    read.disabled = false;
     previous.disabled = !!earlier?.busy() || (!before && !hasEarlier());
     next.disabled = !after && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
     const nextLabel = after ? tr("Следующее моё сообщение") : tr("В конец чата");

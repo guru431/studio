@@ -245,16 +245,20 @@ class ChatRequests:
 
     async def _op_chats(self, frame, after):
         project = await self._project(frame)
-        refresh = frame.get("refresh") is True and frame.get("passive") is not True
+        requested = frame.get("refresh") is True
+        refresh = requested and frame.get("passive") is not True
+
         async def read(name, backend):
             async def load():
                 async with asyncio.timeout(30):
                     return await self._chat_listing(name, backend, project, refresh=refresh)
             try:
+                key = (frame["project"], "chats", name)
+                cached = self._metadata.peek(key) if requested and not refresh else None
                 # Срок ответа не отменяет общее чтение и не сбрасывает RPC других проектов.
                 async with asyncio.timeout(8):
-                    rows, complete = await self._metadata.get((frame["project"], "chats", name), load, ttl=20,
-                                                              refresh=refresh)
+                    rows, complete = await self._metadata.get(key, load, ttl=20,
+                                                              refresh=refresh or (cached is not None and not cached[1]))
                 live = backend.live()
                 paused = {item["chat"] for item in backend.activity()
                           if item["project"] == frame["project"] and item.get("queue_paused") is True} if live else set()

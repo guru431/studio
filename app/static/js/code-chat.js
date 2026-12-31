@@ -2625,6 +2625,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   scroller?.addEventListener('scroll', markRead, { passive: true });
 
   setRunning(false);
+  nav.paint();
   loadHistory(true);
 
   return {

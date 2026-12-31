@@ -71,6 +71,8 @@ const CHAT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const VIEWS = [['files', 'folder', tr("Файлы")], ['chat', 'chat', tr("Чат")]];
 const IDLE_POLL_SEC = 20;        // метки вкладок: GET …/chats открытого проекта (тесты подменяют паузу setTimeout)
 const IDLE_POLL_FOR_SEC = 1800;  // ... не дольше этого после действия владельца в разделе (как опрос live чата)
+const LISTING_RETRY_MS = 2500;
+const LISTING_RETRIES = 2;
 
 let host = null;
 let ctx = null;
@@ -373,11 +375,19 @@ function toChat(p, chat, focus = true) {
   else if (focus) view?.focus?.();
 }
 
-/** Сессии проекта (GET …/chats): один запрос на открытие проекта; ответ — названия и метки вкладок. */
-function chatsOf(p, fresh = false, passive = false) {
-  if (!p.listing || (fresh && !p.listingPending)) {
+function listingStatus(p, message) {
+  if (proj === p && shownKey === 'chat' && !shownChat && shownStatus?.isConnected
+      && (!shownStatus.textContent || shownStatus.textContent === p.listingNotice)) {
+    shownStatus.textContent = p.listingNotice = message;
+  }
+}
+
+/** Сессии проекта (GET …/chats): общий запрос; принудительное чтение моста — только при refresh. */
+function chatsOf(p, { reload = false, passive = false, refresh = reload } = {}) {
+  if (!p.listing || (reload && !p.listingPending)) {
     p.listingPending = true;
-    const refresh = fresh || (refreshRequested && !p.listing);
+    if (!passive) p.listingRetries = 0;
+    refresh ||= refreshRequested && !p.listing;
     const headers = { ...(refresh ? { 'x-studio-refresh': 'true' } : {}), ...(passive ? { 'x-studio-passive': '1' } : {}) };
     const promise = api('GET', `${base(p.aid, p.pid)}/chats`, undefined, { headers }).then((out) => {
       if (p.listing === promise) {
@@ -387,13 +397,13 @@ function chatsOf(p, fresh = false, passive = false) {
           .map((old) => ({ ...old, empty: false, unknown: true })));
         p.loaded = true;
         p.complete = out.complete !== false;
+        p.listingTrouble = !p.complete;
+        if (p.complete) p.listingRetries = 0;
         p.info = new Map(p.items.map((c) => [c.chat, c]));
         if (proj === p) {
-          const partial = tr("Не все сессии удалось обновить. Показаны последние известные сведения.");
-          if (shownStatus?.isConnected) {
-            if (!p.complete) shownStatus.textContent = partial;
-            else if (shownStatus.textContent === partial) shownStatus.textContent = '';
-          }
+          const recover = retryListingSoon(p);
+          listingStatus(p, !p.complete && !recover
+            ? tr("Не все сессии удалось обновить. Показаны последние известные сведения.") : '');
           const key = cacheKey(p);
           chatLists.delete(key);
           // При возвращении метки активности ждут свежего ответа компьютера.
@@ -402,14 +412,24 @@ function chatsOf(p, fresh = false, passive = false) {
           if (passive) view?.updateSessions?.(p.items);
           paintTabs();
           p.gitActions?.controls();
+          if (passive && shownStatus?.isConnected && shownStatus.dataset.retryChat
+              && (p.complete || p.info.has(shownChat))) render();
         }
       }
       return p.items;
     });
     p.listing = promise;
-    promise.catch(() => {
-      if (p.listing === promise) p.listing = null;
-    }).finally(() => { if (!p.listing || p.listing === promise) p.listingPending = false; });
+    promise.then(() => {
+      if (p.listing === promise) p.listingPending = false;
+    }, (err) => {
+      if (p.listing !== promise) return;
+      p.listing = null;
+      p.listingPending = false;
+      if (transientFailure(err)) {
+        p.listingTrouble = true;
+        if (!retryListingSoon(p) && passive) listingStatus(p, words(err));
+      }
+    });
   }
   return p.listing;
 }
@@ -446,20 +466,35 @@ function stopPoll() {
   pollTimer = null;
 }
 
+function retryListingSoon(p) {
+  if (!p.listingTrouble || p.listingRetries >= LISTING_RETRIES || !polling(p)) return false;
+  stopPoll();
+  ensurePoll();
+  return true;
+}
+
 function ensurePoll() {
   const p = proj;
   if (pollTimer || !polling(p)) return;
+  const recovering = p.listingTrouble && p.listingRetries < LISTING_RETRIES;
   pollTimer = setTimeout(async () => {
     pollTimer = null;
     if (!polling(p)) return;
+    if (recovering && !p.listingTrouble) return ensurePoll();
     try {
-      await Promise.all([!p.phone && p.repo.refresh(true, true),
-        ...(view?.updateSessions || p.complete === false || tabsOf(p.aid, p.pid).tabs.length ? [chatsOf(p, true, true)] : [])]);
+      if (recovering) {
+        p.listingRetries++;
+        await chatsOf(p, { reload: true, passive: true });
+      } else {
+        await Promise.all([!p.phone && p.repo.refresh(true, true),
+          ...(view?.updateSessions || p.listingTrouble || tabsOf(p.aid, p.pid).tabs.length
+            ? [chatsOf(p, { reload: true, passive: true })] : [])]);
+      }
     } catch (err) {
       if (err.code === 'closed' || err.code === 'offline') return; // скажет о нём показанный чат
     }
     if (proj === p) ensurePoll();
-  }, IDLE_POLL_SEC * (p.items.some((row) => row.running || row.asking) ? 1000 : 3000));
+  }, recovering ? LISTING_RETRY_MS : IDLE_POLL_SEC * (p.items.some((row) => row.running || row.asking) ? 1000 : 3000));
 }
 
 function onAct() {
@@ -511,7 +546,7 @@ function enter(aid, pid) {
   }
   closeProject();
   const pane = (hidden) => el('div', { class: 'code-pane', hidden });
-  const p = { key, aid, pid, naming: null, listing: null, loaded: false, items: [], info: new Map(), bar: null, files: null, git: null,
+  const p = { key, aid, pid, naming: null, listing: null, listingRetries: 0, loaded: false, items: [], info: new Map(), bar: null, files: null, git: null,
     repo: projectGit(aid, pid),
     chatBox: pane(false), filesBox: pane(true), gitBox: pane(true),
     readmeButton: el('button', { type: 'button', id: 'code-project-readme', class: 'chip', hidden: true,
@@ -745,9 +780,9 @@ async function lobby(mine, aid) {
 function sessions(mine, p, status) {
   const picker = el('section', { id: 'code-tab-menu', class: 'code-session-picker', 'aria-label': tr("Новая вкладка") });
   p.chatBox.replaceChildren(picker);
-  const listing = chatsOf(p, true);
+  const listing = chatsOf(p, { reload: true, refresh: p.loaded && p.complete !== false });
   view = sessionList(picker, { aid: p.aid, pid: p.pid, items: p.loaded ? p.items : listing,
-    refresh: p.loaded ? listing : null, reload: () => chatsOf(p, true), exclude: new Set(tabsOf(p.aid, p.pid).tabs),
+    refresh: p.loaded ? listing : null, reload: () => chatsOf(p, { reload: true }), exclude: new Set(tabsOf(p.aid, p.pid).tabs),
     picked: (chat, row) => { if (row) p.info.set(chat, row); toChat(p, chat); },
     contentSearch: !!p.chatSearch,
     starts: !p.readonly, readonly: !!p.readonly,
@@ -757,7 +792,9 @@ function sessions(mine, p, status) {
     deepseek: !!p.deepseek, antigravity: !!p.antigravity, pi: !!p.pi,
     install: p.softwareVersions ? () => panel.programs(Number(p.aid)) : null,
     failed: (err) => {
-      if (mine === gen) failed(err, p.aid, status);
+      if (mine !== gen) return;
+      failed(err, p.aid, status);
+      if (transientFailure(err)) p.listingNotice = status.textContent;
     } });
   const scroller = host.closest('#view');
   if (scroller) scroller.scrollTop = 0;
@@ -861,7 +898,7 @@ async function chat(mine, p, id, agent, section, status) {
     renamed: (title) => {
       p.info.set(id, { ...(p.info.get(id) || { chat: id }), title });
       if (proj === p) paintTabs();
-      chatsOf(p, true).catch(() => {});
+      chatsOf(p, { reload: true }).catch(() => {});
     },
     openFile: (path) => {
       wantFile = path;
@@ -870,6 +907,7 @@ async function chat(mine, p, id, agent, section, status) {
 }
 
 function retryChat(status) {
+  status.dataset.retryChat = '1';
   const retry = el('button', { type: 'button', class: 'btn btn-sm' }, tr("Повторить"));
   retry.addEventListener('click', () => {
     if (proj) proj.listing = null;
@@ -960,7 +998,7 @@ async function openGitPopup(trigger) {
   });
   p.gitActions = { controls, unmount: popup.close, status };
   p.repo.refresh(true);
-  if (buttons.length) chatsOf(p, true).catch((err) => { if (popup.isOpen()) failed(err, p.aid, status); });
+  if (buttons.length) chatsOf(p, { reload: true }).catch((err) => { if (popup.isOpen()) failed(err, p.aid, status); });
   try {
     const { gitView } = await lazy(() => import('./code-files.js'), tr("Не удалось загрузить Git"));
     if (!popup.isOpen() || proj !== p) return;
@@ -980,7 +1018,7 @@ async function runGitAction(p, prompt) {
   popup.controls();
   popup.status.textContent = '';
   try {
-    await chatsOf(p, true);
+    await chatsOf(p, { reload: true });
     if (!current() || !p.canStart) return;
     const { active } = tabsOf(p.aid, p.pid);
     const row = p.info.get(active);
@@ -1092,7 +1130,7 @@ async function project(mine, aid, pid, id, key, path, status) {
   else if (key === 'files') files(mine, p, path, status);
   else if (key === 'git' && !p.phone) git(p);
   else sessions(mine, p, status);
-  if (key !== 'chat') chatsOf(p, key === 'git').catch(() => {}); // Git также сверяет занятость выбранного чата.
+  if (key !== 'chat') chatsOf(p, { reload: key === 'git' }).catch(() => {}); // Git также сверяет занятость выбранного чата.
 }
 
 function render() {

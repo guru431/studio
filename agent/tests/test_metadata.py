@@ -126,6 +126,27 @@ async def test_only_manual_refresh_asks_codex_to_reconcile_its_session_index(hom
     assert sorted(calls) == [('codex', False), ('codex', True), ('opencode', False), ('opencode', False)]
 
 
+async def test_passive_refresh_rereads_only_incomplete_engine_catalog(home, tmp_path, monkeypatch):
+    root = tmp_path / 'projects'; (root / 'demo').mkdir(parents=True)
+    agent = make(home, root)
+    pid = projects.pid('demo')
+    calls = []
+
+    async def codex_chats(project, refresh=False):
+        calls.append(refresh)
+        return [{'chat': CHAT, 'title': 'Recovered catalog'}], len(calls) > 1
+
+    claude = Mock(return_value=[])
+    monkeypatch.setattr(sessions, 'chats', claude)
+    agent.codex = SimpleNamespace(catalog={}, chat_listing=codex_chats, live=lambda: {}, activity=lambda: [])
+    await opened(agent)
+    assert not (await agent.handle(req('chats', project=pid)))[0]['data']['complete']
+    result = (await agent.handle(req('chats', project=pid, refresh=True, passive=True)))[0]['data']
+    assert result['complete'] and result['items'][0]['title'] == 'Recovered catalog'
+    assert calls == [False, False]
+    claude.assert_called_once()
+
+
 async def test_catalog_timeout_keeps_shared_read_until_the_next_request(home, tmp_path, monkeypatch):
     root = tmp_path / 'projects'; (root / 'demo').mkdir(parents=True)
     agent = make(home, root)
