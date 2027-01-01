@@ -833,7 +833,7 @@ def test_ocr_renames_a_document_keeping_its_pages(browser, live, ocr_reply):
 
 def test_ocr_download_and_to_chat(browser, live, ocr_reply):
     """«Скачать ▾» — .txt, .md, .docx, с таблицей — ещё .xlsx и .csv (ссылка на выгрузку); «Копировать» — весь текст по страницам;
-    «В чат ▾» — три просьбы, нажатие ведёт в #/chat?ocr=<id>&ask=<просьба> (вложение — Task 8 чата)."""
+    «В чат ▾» — четыре просьбы, нажатие ведёт в #/chat?ocr=<id>&ask=<просьба> (вложение — Task 8 чата)."""
     from scans import photo
     live.add_user("ocrdl")
     r = browser.drive(live.url + "/", [*recognized("ocrdl", [("Счёт.png", photo("PNG"))]),
@@ -859,7 +859,12 @@ def test_ocr_download_and_to_chat(browser, live, ocr_reply):
     assert v["copied"] == f"## Страница 1\n\n{OCR_MARKDOWN}\n"
     assert v["formats"] == ["txt", "md", "docx", "pdf", "xlsx", "csv"]                # в документе таблица — 05:I4
     assert v["clicked"] == [f"/api/ocr/{v['sid']}/export?format=md&lang=ru", True]
-    assert v["asks"] == [["discuss", "Обсудить в чате"], ["summary", "Кратко пересказать"], ["translate", "Перевести"]]
+    assert v["asks"] == [
+        ["discuss", "Обсудить в чате"],
+        ["summary", "Кратко пересказать"],
+        ["translate", "Перевести"],
+        ["handwriting", "Разобрать рукописную запись"],
+    ]
     assert v["went"] == f"#/chat?ocr={v['sid']}&ask=translate"
     assert v["chat"] == ["#/chat?new=1", "Переведи этот документ на русский"]
     assert not problems(r), problems(r)

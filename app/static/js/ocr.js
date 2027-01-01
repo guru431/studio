@@ -19,7 +19,7 @@ import { language, message as serverMessage, tr } from './i18n.js';
  * Текст страницы — Markdown модели через renderMarkdown(…, { html: true }) (marked + DOMPurify: таблицы
  * HunyuanOCR — HTML-тегами, скрипты — нет; формулы `$…$` рисует KaTeX); прочий текст сервера — только textContent.
  * «Копировать» — весь документ, как выгрузка .md, и он же HTML с формулами MathML (`markdownHtml`); «Прочитать» #ocr-read — его же озвучка (speech-read.js, проигрыватель — #ocr-read-box,
- * другой документ его убирает). «В чат ▾» → #/chat?ocr=<id>&ask=discuss|summary|translate.
+ * другой документ его убирает). «В чат ▾» → #/chat?ocr=<id>&ask=discuss|summary|translate|handwriting.
  * «Перевести» у готового скана — выбор языка и новая запись «Перевода» без повторного распознавания.
  * PDF длиннее предела (422 `pages` с числом страниц) — окно диапазона #ocr-range-dialog и тот же файл заново с
  * x-studio-first-page/x-studio-last-page; страницы документа носят номера исходника (листалка — «страница 51 · 2 из 3»).

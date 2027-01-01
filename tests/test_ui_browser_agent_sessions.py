@@ -2019,9 +2019,11 @@ def test_code_hidden_page_drops_its_stream_and_returns_to_live(browser, live):
     снова live, снимок догоняет ход; ход на машине идёт."""
     import bridge
     login = "code-hidden"
+    initial_text = "Работаю"
+    resumed_text = "Работаю дальше"
     live.add_user(login)
     machine = code_free_machine({CODE_CHAT_A: code_session("Чат A")})
-    machine.script = [{"k": "text", "text": "Работаю"}]
+    machine.script = [{"k": "text", "text": initial_text}]
     aid, sb = code_online(live, login, machine)
     seen = []
 
@@ -2035,24 +2037,26 @@ def test_code_hidden_page_drops_its_stream_and_returns_to_live(browser, live):
         seen.append(True)
         wait_for(lambda: not bridge.watching(aid, CODE_CHAT_A), 60)
         seen.append(False)
+        machine.running[CODE_CHAT_A]["text"] = resumed_text
         signal("снят")
         wait_for(lambda: bridge.watching(aid, CODE_CHAT_A), 60)
         seen.append(True)
         signal("снова")
 
     named = "fetch('/api/agents').then((r) => r.json()).then((j) => j.items.some((a) => a.name === '{}'))"
+    running = "document.querySelector('#code-chat').dataset.running === '1'"
+    answer = "document.querySelector('.code-msg.assistant .md')?.textContent.trim()"
     spy = threading.Thread(target=record, daemon=True)
     spy.start()
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
-            *code_send("Работай"), ("wait", "document.querySelector('#code-chat').dataset.running === '1'"
-                                            " && document.querySelector('.code-msg.assistant .md')?.textContent.trim() === 'Работаю'"),
+            *code_send("Работай"), ("wait", f"{running} && {answer} === {json.dumps(initial_text)}"),
             hide(), ("wait", named.format("снят")),
-            ("eval", "md", "document.querySelector('.code-msg.assistant .md').textContent.trim()"),
+            ("eval", "md", answer),
             show(), ("wait", named.format("снова")),
-            ("wait", "document.querySelector('#code-chat').dataset.running === '1'"),
+            ("wait", f"{running} && {answer} === {json.dumps(resumed_text)}"),
             ("eval", "back", "document.querySelector('#code-chat').dataset.running"),
-            ("eval", "md2", "document.querySelector('.code-msg.assistant .md').textContent.trim()"),
+            ("eval", "md2", answer),
             ("eval", "assistants", "document.querySelectorAll('#code-feed .code-msg.assistant').length")])
     finally:
         spy.join(5)
@@ -2060,7 +2064,7 @@ def test_code_hidden_page_drops_its_stream_and_returns_to_live(browser, live):
     assert not r.get("failed"), r
     v = r["values"]
     assert seen == [True, False, True], seen
-    assert v["md"] == v["md2"] == "Работаю" and v["back"] == "1" and v["assistants"] == 1
+    assert v["md"] == initial_text and v["md2"] == resumed_text and v["back"] == "1" and v["assistants"] == 1, v
     ops = [q["op"] for q in machine.requests]
     assert "watch" in ops[ops.index("turn"):], ops                  # по возвращении — снова live
     assert CODE_CHAT_A in machine.running
