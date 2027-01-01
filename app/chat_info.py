@@ -16,10 +16,6 @@ from typing import Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
-import chat
-import mcp_files
-import operations
-import state
 from studio_native import core, execute
 
 CHANGES_LIMIT = 250
@@ -36,10 +32,7 @@ class TokenBudget(BaseModel):
 
 @router.put("/chats/stats/budget")
 async def set_budget(body: TokenBudget, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    core.dialog_token_budget(state.DB, body.tokens, uid)
-    return {"tokens": body.tokens}
+    return core.chat_set_budget(request, body)
 
 
 @router.get("/chats/stats")
@@ -50,36 +43,23 @@ async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_D
     return core.chat_usage_period(request.state.user.id, days, by, budget)
 
 
-def file_items(uid, row, *, servers=None) -> list[dict]:
-    """Вложения выбранных сообщений, медиа диалога и сохранённые файлы результатов MCP."""
-
-    def resolve(step):
-        nonlocal servers
-        if servers is None:
-            servers = mcp_files.chat_result_servers(uid, row)
-        return mcp_files.chat_result(uid, row, step, servers=servers).get("files")
-
-    return core.dialog_assets(state.DB, row["id"], resolve)
+# Вложения выбранных сообщений, медиа диалога и сохранённые файлы результатов MCP.
+file_items = core.chat_file_items
 
 
 @router.get("/chats/{chat_id}/files")
 async def files(chat_id: str, request: Request):
     """`{items: [{kind, name, size, mime, url}]}`; `size` у файла результата MCP — null."""
-    uid = request.state.user.id
-    return {"items": file_items(uid, chat._chat_row(uid, chat_id))}
+    return core.chat_files_view(request, chat_id, False)
 
 
-def _session_versions(uid, row):
-    chat_id = row["id"]
-    # Шаги без сохранённых файлов не должны вытеснять старые версии из выборки.
-    return core.dialog_version_groups(state.DB, chat_id, uid, CHANGES_LIMIT)
+# Шаги без сохранённых файлов не должны вытеснять старые версии из выборки.
+_session_versions = core.chat_session_versions
 
 
 @router.get("/chats/{chat_id}/changes")
 async def file_changes(chat_id: str, request: Request):
-    uid = request.state.user.id
-    groups, truncated = _session_versions(uid, chat.unprotected(chat._chat_row(uid, chat_id)))
-    return core.version_list(groups, truncated)
+    return core.chat_files_view(request, chat_id, True)
 
 
 @router.get("/chats/{chat_id}/changes/{mid}")

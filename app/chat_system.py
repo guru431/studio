@@ -59,35 +59,28 @@ MONTHS = ("января", "февраля", "марта", "апреля", "ма�
 
 # C0 без \t и \n; встраивания и изоляты направления текста; знаки нулевой ширины (и BOM)
 
-def today_line(now: float, zone: str = "Europe/Moscow") -> str:
-    d = datetime.fromtimestamp(now, ZoneInfo(zone))
-    return core.chat_prompt_date(d, zone, WEEKDAYS, MONTHS)
+today_line = core.chat_today_line
 
 
-def base(user_id: int, conn, role_row: "dict | None", project_id: str | None = None) -> str:
-    """Куски 1–3: дата, профиль подключения `conn` (None или Cleaner — без профиля), роль (`roles.get`)."""
-    return core.chat_prompt_base(user_id, conn, role_row, project_id)
+# Куски 1–3: дата, профиль подключения `conn` (None или Cleaner — без профиля), роль (`roles.get`).
+base = core.chat_base_prompt
 
 
-def memory_block(user_id: int, project_id: str | None = None) -> str:
-    """Кусок «Что известно о пользователе» (после роли): личная память (`memory`) при `users.memory_on`, новые
-    записи первыми строками `- [номер] текст` (номер — первые 8 знаков id, им модель зовёт `memory_forget`); весь
-    кусок — не длиннее `memory.BLOCK_MAX`, старые записи сверх него не идут. О пустой памяти сообщаем модели отдельно."""
-    return core.chat_memory_context(user_id, project_id)
+# Кусок «Что известно о пользователе» (после роли): личная память (`memory`) при `users.memory_on`, новые
+# записи первыми строками `- [номер] текст` (номер — первые 8 знаков id, им модель зовёт `memory_forget`); весь
+# кусок — не длиннее `memory.BLOCK_MAX`, старые записи сверх него не идут. О пустой памяти сообщаем модели отдельно.
+memory_block = core.chat_prompt_memory
 
 
 wrap = core.system_messages
 
 
-def clean(text: str, limit: int) -> str:
-    """Текст источника для системного сообщения: NFC, без скрытых и управляющих знаков, не больше двух пустых
-    строк подряд, без разметки `<mcp-rules`, не длиннее `limit` (с пометкой CUT)."""
-    return core.clean_instructions(unicodedata.normalize("NFC", text), limit, CUT)
+# Текст источника для системного сообщения: NFC, без скрытых и управляющих знаков, не больше двух пустых
+# строк подряд, без разметки `<mcp-rules`, не длиннее `limit` (с пометкой CUT).
+clean = core.chat_clean_instruction
 
 
-def mcp_block(servers, files) -> str:
-    """Кусок 5: `servers` — пары (имя сервера из базы Studio, его `instructions`), `files` — строки о файлах
-    диалога на серверах. Правила — в рамке Studio, по серверу `<mcp-rules server="…">`, каждый до
-    `mcp_sources.INSTRUCTIONS_MAX`, все — до `mcp_sources.INSTRUCTIONS_TOTAL`; пусто — пустая строка."""
-    return core.mcp_rule_block(servers, files, MCP_FRAME, CUT, mcp_sources.INSTRUCTIONS_MAX,
-                               mcp_sources.INSTRUCTIONS_TOTAL)
+# Кусок 5: `servers` — пары (имя сервера из базы Studio, его `instructions`), `files` — строки о файлах
+# диалога на серверах. Правила — в рамке Studio, по серверу `<mcp-rules server="…">`, каждый до
+# `mcp_sources.INSTRUCTIONS_MAX`, все — до `mcp_sources.INSTRUCTIONS_TOTAL`; пусто — пустая строка.
+mcp_block = core.chat_mcp_block

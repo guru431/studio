@@ -17,7 +17,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Crypto<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn service_oidc_config<'py>(
+pub(super) fn service_oidc_config<'py>(
     env: &Obj<'py>,
     names: (&str, &str, &str),
     origin: &str,
@@ -68,7 +68,7 @@ fn service_oidc_config<'py>(
 }
 
 #[pyfunction]
-fn service_configuration<'py>(
+pub(super) fn service_configuration<'py>(
     env: &Obj<'py>,
     required: Vec<String>,
     validate: &Obj<'py>,
@@ -195,7 +195,10 @@ fn service_session_device<'py>(
 }
 
 #[pyfunction]
-fn service_https_status<'py>(managed: bool, directory: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn service_https_status<'py>(
+    managed: bool,
+    directory: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     let py = directory.py();
     if managed {
         let path = directory.extract::<PathBuf>()?.join("status.json");

@@ -26,24 +26,19 @@ def _image_row(user_id: int, media_id: str):
 
 def of_source(user_id: int, media_id: "str | None") -> list[dict]:
     """Цепочка исходника: картинка истории этого пользователя — её цепочка, прочее — шаг `upload`."""
-    sources = core.GallerySources(state.DB, user_id, of_image)
-    return core.source_chain(media_id, sources.local, sources.remote, MAX_DEPTH)
+    return core.gallery_source_chain(user_id, media_id)
 
 
-def of_image(user_id: int, row) -> list[dict]:
-    return core.image_chain(row, lambda mid: _image_row(user_id, mid), MAX_DEPTH)
-
-
-def of_video(user_id: int, row) -> list[dict]:
-    return core.video_chain(row, lambda mid: of_source(user_id, mid))
+of_image = core.gallery_image_chain
+of_video = core.gallery_video_chain
 
 
 def video_counts(user_id: int, rows) -> dict[str, int]:
     """Число шагов ленты без полных цепочек; предки старых роликов — одним запросом, только свои."""
-    return core.video_history_counts(state.DB, user_id, rows, MAX_DEPTH, lambda mid: of_source(user_id, mid))
+    return core.gallery_video_counts(user_id, rows)
 
 
 def annotate(user_id: int, chain: list[dict]) -> list[dict]:
     """Копия для ответа API: `gone` — картинки или ролика шага больше нет или он в корзине (сборка цепочки
     старой строки корзину читает: промпт шага — часть снимка); `media_id` — только своего живого файла."""
-    return core.visible_chain(chain, core.GallerySources(state.DB, user_id, of_image).live)
+    return core.gallery_visible_chain(user_id, chain)

@@ -141,7 +141,7 @@ pub(super) fn project_history_save<'py>(
 }
 
 #[pyfunction]
-fn project_history_revoke<'py>(db: &Obj<'py>, uid: Obj<'py>) -> PyResult<i64> {
+pub(super) fn project_history_revoke<'py>(db: &Obj<'py>, uid: Obj<'py>) -> PyResult<i64> {
     let ((pins, first), (members, second)) = crate::project_listing::chat_project_revoke(uid);
     db.run(pins, first)?;
     db.run(members, second)?.getattr("rowcount")?.extract()

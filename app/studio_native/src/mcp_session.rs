@@ -319,7 +319,7 @@ pub(super) fn mcp_cache_put(
 }
 
 #[pyfunction]
-fn mcp_cache_forget(cache: &Dict<'_>, sid: &Value<'_>) -> PyResult<()> {
+pub(super) fn mcp_cache_forget(cache: &Dict<'_>, sid: &Value<'_>) -> PyResult<()> {
     for key in cache.keys() {
         if key.get_item(0)?.eq(sid)? {
             cache.del_item(key)?;

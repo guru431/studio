@@ -98,6 +98,38 @@ fn document_docx(
 }
 
 #[pyfunction]
+fn read_office<'py>(ext: &V<'py>, raw: &V<'py>) -> PyResult<V<'py>> {
+    ext.py()
+        .import("office_tools")?
+        .call_method1("extract", (ext, raw))
+}
+
+#[pyfunction]
+fn document_extract_text<'py>(name: &V<'py>, data: &V<'py>) -> PyResult<V<'py>> {
+    let py = data.py();
+    let app = py.import("documents")?;
+    document_extract(
+        name,
+        data,
+        &app.getattr("SUFFIXES")?,
+        (
+            wrap_pyfunction!(read_office, py)?.into_any(),
+            app.getattr("pdf_page_texts")?,
+            app.getattr("_docx")?,
+            app.getattr("_plain")?,
+        ),
+        app.getattr("TEXT_MAX_CHARS")?.extract()?,
+        &app.getattr("DocumentError")?,
+        (
+            app.getattr("UNSUPPORTED")?.extract()?,
+            app.getattr("BROKEN")?.extract()?,
+            app.getattr("SCAN")?.extract()?,
+            app.getattr("TOO_LONG")?.extract()?,
+        ),
+    )
+}
+
+#[pyfunction]
 fn document_extract<'py>(
     name: &V<'py>,
     data: &V<'py>,
@@ -419,6 +451,50 @@ pub(super) fn file_merge_source<'py>(
 }
 
 #[pyfunction]
+fn file_tool_operation<'py>(action: &str, files: &L<'py>, opts: &D<'py>) -> PyResult<V<'py>> {
+    let app = files.py().import("file_tools")?;
+    file_operation(
+        action,
+        files,
+        opts,
+        &app.getattr("office_preview")?.getattr("PAIRS")?,
+        (
+            app.getattr("documents")?,
+            app.getattr("office")?,
+            app.getattr("office_read")?,
+            app.getattr("table_analysis")?,
+        ),
+        (
+            app.getattr("merge")?,
+            app.getattr("document_layout")?.getattr("fill")?,
+            app.getattr("minutes")?.getattr("build")?,
+            app.getattr("exports")?.getattr("text_docx")?,
+        ),
+        &app.getattr("collection")?,
+        &app.getattr("download")?,
+    )
+}
+
+#[pyfunction]
+fn sample_face_graph<'py>(
+    source: &V<'py>,
+    target: &V<'py>,
+    opts: &V<'py>,
+    prefix: &str,
+) -> PyResult<D<'py>> {
+    let py = source.py();
+    let app = py.import("sample_tools")?;
+    let result = crate::creation::face_graph(
+        source,
+        target,
+        opts,
+        prefix,
+        app.getattr("RESTORATION")?.cast()?,
+    );
+    crate::office_packages::checked(result, &app.getattr("documents")?.getattr("DocumentError")?)
+}
+
+#[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn file_operation<'py>(
     action: &str,
@@ -534,6 +610,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(document_pdf_pages, m)?)?;
     m.add_function(wrap_pyfunction!(document_docx, m)?)?;
     m.add_function(wrap_pyfunction!(document_extract, m)?)?;
+    m.add_function(wrap_pyfunction!(document_extract_text, m)?)?;
     m.add_function(wrap_pyfunction!(office_package, m)?)?;
     m.add_function(wrap_pyfunction!(office_book_data, m)?)?;
     m.add_function(wrap_pyfunction!(office_workbook_data, m)?)?;
@@ -551,6 +628,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pdf_thumbnail_data, m)?)?;
     m.add_function(wrap_pyfunction!(file_merge_source, m)?)?;
     m.add_function(wrap_pyfunction!(file_operation, m)?)?;
+    m.add_function(wrap_pyfunction!(file_tool_operation, m)?)?;
+    m.add_function(wrap_pyfunction!(sample_face_graph, m)?)?;
     m.add_function(wrap_pyfunction!(sample_checked_service, m)?)?;
     m.add_function(wrap_pyfunction!(sample_checked_image, m)?)?;
     Ok(())

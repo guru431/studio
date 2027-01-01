@@ -202,7 +202,7 @@ pub(crate) fn deadline_keys(cache: &Dict<'_>, pairs: &Value<'_>, maximum: usize)
 }
 
 #[pyfunction]
-fn knowledge_title(text: &str) -> String {
+pub(super) fn knowledge_title(text: &str) -> String {
     compact(text)
 }
 

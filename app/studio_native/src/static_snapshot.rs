@@ -4,26 +4,36 @@ use pyo3::types::{PyBytes, PyDict};
 type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
-use crate::http_views::static_entry;
+use crate::http_views::{static_entry, static_reply};
 use crate::prompt_rules::static_targets;
 use pyo3::exceptions::PyValueError;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
-#[pyfunction]
-fn static_snapshot<'py>(entries: &Value<'py>, guess: &Value<'py>) -> PyResult<(String, Dict<'py>)> {
-    let out = PyDict::new(entries.py());
-    let mut digest = Sha256::new();
-    for row in entries.try_iter()? {
-        let row = row?;
-        let path = row.get_item(0)?;
-        let name = path.extract::<&str>()?;
-        let bytes = row.get_item(1)?;
-        let raw = bytes.cast::<PyBytes>()?;
-        digest.update(name.as_bytes());
-        digest.update([0]);
-        digest.update(raw.as_bytes());
-        let kind = if name.ends_with(".js") || name.ends_with(".mjs") {
+struct Snapshot<'py> {
+    entries: Dict<'py>,
+    digest: Sha256,
+}
+
+impl<'py> Snapshot<'py> {
+    fn new(py: Python<'py>) -> Self {
+        Self {
+            entries: PyDict::new(py),
+            digest: Sha256::new(),
+        }
+    }
+
+    fn insert(
+        &mut self,
+        name: &str,
+        raw: &Bound<'py, PyBytes>,
+        guess: &Value<'py>,
+    ) -> PyResult<()> {
+        self.digest.update(name.as_bytes());
+        self.digest.update([0]);
+        self.digest.update(raw.as_bytes());
+        let mime = if name.ends_with(".js") || name.ends_with(".mjs") {
             Some("text/javascript".to_owned())
         } else {
             guess
@@ -31,9 +41,110 @@ fn static_snapshot<'py>(entries: &Value<'py>, guess: &Value<'py>) -> PyResult<(S
                 .get_item(0)?
                 .extract::<Option<String>>()?
         };
-        out.set_item(name, static_entry(raw, kind.as_deref())?)?;
+        self.entries
+            .set_item(name, static_entry(raw, mime.as_deref())?)
     }
-    Ok((format!("{:x}", digest.finalize())[..12].to_owned(), out))
+
+    fn finish(self) -> (String, Dict<'py>) {
+        (
+            format!("{:x}", self.digest.finalize())[..12].to_owned(),
+            self.entries,
+        )
+    }
+}
+
+#[pyfunction]
+fn static_snapshot<'py>(entries: &Value<'py>, guess: &Value<'py>) -> PyResult<(String, Dict<'py>)> {
+    let mut snapshot = Snapshot::new(entries.py());
+    for row in entries.try_iter()? {
+        let row = row?;
+        let path = row.get_item(0)?;
+        let name = path.extract::<&str>()?;
+        let bytes = row.get_item(1)?;
+        let raw = bytes.cast::<PyBytes>()?;
+        snapshot.insert(name, raw, guess)?;
+    }
+    Ok(snapshot.finish())
+}
+
+// Сортировка pathlib идёт по компонентам, на Windows — без учёта регистра.
+// Относительное имя входит в хеш, разыменованный путь нужен только для чтения.
+fn static_files(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut files = Vec::new();
+    let mut pending = vec![(root.to_owned(), String::new())];
+    while let Some((directory, prefix)) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            let Some(name) = entry.file_name().to_str().map(|n| format!("{prefix}{n}")) else {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+            };
+            if kind.is_dir() {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    // Точки соединения каталогов могут ссылаться на родителя.
+                    if entry.metadata()?.file_attributes() & 0x400 != 0 {
+                        continue;
+                    }
+                }
+                if path.canonicalize()?.starts_with(root) {
+                    pending.push((path, format!("{name}/")));
+                }
+            } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {
+                let resolved = path.canonicalize()?;
+                if resolved.starts_with(root) {
+                    files.push((name, resolved));
+                }
+            }
+        }
+    }
+    files.sort_by_cached_key(|(name, _)| {
+        name.split('/')
+            .map(|part| {
+                if cfg!(windows) {
+                    part.to_lowercase()
+                } else {
+                    part.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    Ok(files)
+}
+
+#[pyfunction]
+fn static_directory<'py>(directory: PathBuf, guess: &Value<'py>) -> PyResult<(String, Dict<'py>)> {
+    let py = guess.py();
+    let files = py.detach(|| static_files(&directory.canonicalize()?))?;
+    let mut snapshot = Snapshot::new(py);
+    for (name, path) in files {
+        let raw = py.detach(|| std::fs::read(path))?;
+        snapshot.insert(&name, &PyBytes::new(py, &raw), guess)?;
+    }
+    Ok(snapshot.finish())
+}
+
+#[pyfunction]
+fn static_response<'py>(
+    assets: &Dict<'py>,
+    path: &str,
+    scope: &Value<'py>,
+) -> PyResult<Value<'py>> {
+    let py = assets.py();
+    let module = py.import("static_assets")?;
+    let reply = match static_reply(assets, path, scope) {
+        Err(e) if e.is_instance_of::<PyValueError>(py) => {
+            let status = e.value(py).getattr("args")?.get_item(0)?;
+            return Err(PyErr::from_value(
+                module.call_method1("HTTPException", (status,))?,
+            ));
+        }
+        reply => reply?,
+    };
+    module.call_method("Response",(reply.get_item(1)?,),Some(&obj!(py,
+        "status_code"=>reply.get_item(0)?,"media_type"=>reply.get_item(2)?,"headers"=>reply.get_item(3)?)))
 }
 
 #[pyfunction]
@@ -120,6 +231,8 @@ fn snapshot_preloads<'py>(assets: &Dict<'py>, sections: Vec<String>) -> PyResult
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(static_directory, m)?)?;
+    m.add_function(wrap_pyfunction!(static_response, m)?)?;
     m.add_function(wrap_pyfunction!(static_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_text, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_preloads, m)?)?;

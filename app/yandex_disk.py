@@ -3,7 +3,6 @@ import asyncio
 import secrets
 import shutil
 import tempfile
-from contextlib import contextmanager
 from typing import Literal
 from xml.etree import ElementTree
 
@@ -103,24 +102,11 @@ def fail(status, code, message):
     raise HTTPException(status, {"code": code, "message": message})
 
 
-def member(request):
-    return core.disk_member(request, access.in_system_group, HTTPException)
-
-
-def account_rows(uid):
-    return core.disk_account_rows(state.DB, uid)
-
-
-def account_row(uid, account_id):
-    return core.disk_account_row(state.DB, uid, account_id, None)
-
-
-def credentials(blob):
-    return core.disk_credentials(blob, security.decrypt, Credentials.model_validate_json, InvalidToken)
-
-
-def accounts(uid, *, media=False):
-    return core.disk_accounts(account_rows(uid), credentials, connection_id, media)
+member = core.disk_require_member
+account_rows = core.disk_user_accounts
+account_row = core.disk_user_account
+credentials = core.disk_user_credentials
+accounts = core.disk_list_accounts
 
 
 async def read_model(request, model, limit=8192):
@@ -129,7 +115,7 @@ async def read_model(request, model, limit=8192):
 
 @router.get(SETTINGS)
 async def get_settings(request: Request):
-    return core.disk_settings(accounts(member(request)), None)
+    return core.disk_account_settings(request, False)
 
 
 @router.put(SETTINGS)
@@ -147,8 +133,7 @@ async def update_settings(account_id: int, request: Request):
     return await save_account(request, account_id, add=False)
 
 
-def require_account(uid, account_id):
-    return core.disk_account_row(state.DB, uid, account_id, HTTPException)
+require_account = core.disk_require_account
 
 
 async def save_account(request, account_id, *, add):
@@ -157,10 +142,7 @@ async def save_account(request, account_id, *, add):
 
 @router.delete(SETTINGS, status_code=204)
 async def remove_settings(request: Request):
-    uid = member(request)
-    first = next(iter(account_rows(uid)), None)
-    if first is not None:
-        remove_account(uid, first["id"])
+    core.disk_remove_first(request)
 
 
 @router.delete(SETTINGS + "/{account_id}", status_code=204)
@@ -168,8 +150,7 @@ async def remove_settings_account(account_id: int, request: Request):
     remove_account(member(request), account_id)
 
 
-def remove_account(uid, account_id):
-    core.disk_remove_account(state.DB, uid, account_id, HTTPException)
+remove_account = core.disk_delete_account
 
 
 @router.post(SETTINGS + "/{account_id}/check", status_code=204)
@@ -179,45 +160,23 @@ async def check_settings_account(account_id: int, request: Request):
 
 @router.get(MEDIA)
 async def media_config(request: Request):
-    return core.disk_settings(accounts(member(request), media=True), UPLOAD_MAX)
+    return core.disk_account_settings(request, True)
 
 
-def path_parts(path, *, empty=True):
-    return core.disk_path(None, path, empty, PATH_MAX, HTTPException)
-
-
-def child_path(parent, name):
-    return core.disk_path(parent, name, False, PATH_MAX, HTTPException)
-
-
-def url_path(parts, *, folder=False):
-    return core.disk_url(parts, folder)
+path_parts = core.disk_path_parts
+child_path = core.disk_child_path
+url_path = core.disk_url_path
 
 
 def connection_id(blob):
     return core.sha256_hex(blob)
 
 
-def connection_changed():
-    fail(409, "yandex_disk_changed", "Подключение Яндекс Диска изменилось. Обновите список папок")
-
-
-def account_auth(row):
-    return core.disk_account_auth(row, credentials, httpx.BasicAuth, HTTPException)
-
-
-def selected_connection(request):
-    return core.disk_select(account_rows(member(request)), request.headers.get("x-studio-disk-connection"),
-                            account_auth, connection_changed, fail)
-
-
-def check_connection(request, row):
-    core.disk_validate_connection(request, row, auth.recheck, lock_policy.stream_live, member, account_row,
-                                  connection_changed)
-
-
-def check_status(status, expected):
-    core.disk_check_status(status, expected, HTTPException)
+connection_changed = core.disk_changed
+account_auth = core.disk_authorize_account
+selected_connection = core.disk_selected_connection
+check_connection = core.disk_check_connection
+check_status = core.disk_require_status
 
 
 async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs):
@@ -225,8 +184,7 @@ async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs
 
 
 async def properties(authn, parts, *, depth=0, folder=False):
-    path, content, headers = core.disk_resource_properties(parts, folder, depth, LIST_PROPERTIES, PROPERTIES)
-    return await dav(authn, "PROPFIND", path, xml=True, content=content, headers=headers)
+    return await execute(core.disk_read_properties(authn, parts, depth, folder))
 
 
 collections = core.disk_collections
@@ -247,34 +205,26 @@ async def listing(request, row, authn, parent):
 
 @router.post(MEDIA + "/operation", status_code=204)
 async def item_action(request: Request):
-    body = await read_model(request, DiskAction)
-    return await execute(core.disk_do_action(request, body))
+    return await execute(core.disk_action_input(request))
 
 
 @router.post(MEDIA + "/library/list")
 async def export_list(request: Request):
-    body = await read_model(request, MediaSelection)
-    return await execute(core.disk_list_media(request, body))
+    return await execute(core.disk_selection_input(request))
 
 
 async def _archive_plan(request, row, authn, parent, items):
     """Обходим дерево до выдачи ссылки. В ZIP попадут только перечисленные здесь пути."""
-    limits = ARCHIVE_ITEMS, ARCHIVE_DEPTH, ARCHIVE_BYTES, PATH_MAX
-    return await execute(core.disk_archive_plan((request, row, authn), parent, items, limits, listing, fail))
+    return await execute(core.disk_prepare_tree(request, row, authn, parent, items))
 
 
 async def _timed_archive_plan(request, row, authn, parent, items):
-    try:
-        async with asyncio.timeout(120):
-            return await _archive_plan(request, row, authn, parent, items)
-    except TimeoutError:
-        fail(504, "yandex_disk_timeout", "Подготовка архива заняла слишком много времени")
+    return await execute(core.disk_prepare_tree_timed(request, row, authn, parent, items))
 
 
 @router.post(MEDIA + "/downloads")
 async def prepare_download(request: Request):
-    body = await read_model(request, Downloads, 64 * 1024)
-    return await execute(core.disk_issue_download(request, body))
+    return await execute(core.disk_download_input(request))
 
 
 def disk_bytes(request, row, authn, parts):
@@ -285,16 +235,12 @@ def disk_archive(request, row, authn, items):
     return native_stream(core.disk_zip_stream(request, row, authn, items, ARCHIVE_BYTES))
 
 
-def _download(request, token, *, status=False):
-    uid = member(request)
-    return core.disk_download_source(DOWNLOADS, token, uid, clock.NOW(), media.ARCHIVE_TTL_SEC, status,
-                                     (require_account, connection_changed, fail))
+_download = core.disk_load_download
 
 
 @router.get(MEDIA + "/downloads/{token}/status")
 async def download_status(token: str, request: Request):
-    held, _ = _download(request, token, status=True)
-    return held.response()
+    return core.disk_load_status(request, token)
 
 
 @router.get(MEDIA + "/downloads/{token}")
@@ -304,38 +250,28 @@ async def download(token: str, request: Request):
 
 @router.post(MEDIA + "/public-link")
 async def public_link(request: Request):
-    body = await read_model(request, PublishItem)
-    return await execute(core.disk_publish_item(request, body))
+    return await execute(core.disk_link_input(request))
 
 
 @router.post(MEDIA + "/folders")
 async def create_folder(request: Request):
-    body = await read_model(request, NewFolder)
-    return await execute(core.disk_add_folder(request, body))
+    return await execute(core.disk_folder_input(request))
 
 
 @router.patch(MEDIA + "/folders", status_code=204)
 async def rename_folder(request: Request):
-    body = await read_model(request, RenameFolder)
-    return await execute(core.disk_rename_folder(request, body))
+    return await execute(core.disk_rename_input(request))
 
 
 async def stage(request, stream):
-    limits = UPLOAD_MAX, media_spool.DISK_FLOOR
-    return await execute(core.disk_stage(aiter(request.stream()), stream, limits, state.CFG.tmp_dir, shutil.disk_usage, fail))
+    return await execute(core.disk_stage_body(request, stream))
 
 
 def chunks(stream, request, progress):
     return native_stream(core.disk_upload_chunks(stream, request, progress))
 
 
-@contextmanager
-def upload_slot(uid):
-    core.disk_begin_upload(UPLOADS, uid, fail)
-    try:
-        yield
-    finally:
-        UPLOADS.discard(uid)
+upload_slot = core.DiskUploadSlot
 
 
 async def check_destination(request, row, authn, parts):

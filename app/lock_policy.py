@@ -17,49 +17,29 @@ RESTRICTED = ContextVar("studio_locked_sections", default=frozenset())
 RESTRICTED_UID = ContextVar("studio_locked_user", default=None)
 
 
-def require_media(uid: int, media_id: str) -> None:
-    """Проверяется и при передаче файла источником в другой, незапертый раздел."""
-    if core.session_media_locked(uid, media_id, RESTRICTED.get(), RESTRICTED_UID.get(), media_sections):
-        raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
-
-
-def session(digest: str):
-    return core.screen_session(state.DB, digest)
-
-
-def expired(row, now: float | None = None) -> bool:
-    now = clock.NOW() if now is None else now
-    return core.lock_expired(row, now, HEARTBEAT_GRACE)
+#: Проверяется и при передаче файла источником в другой, незапертый раздел.
+require_media = core.lock_require_media
+session = core.lock_session_row
+expired = core.lock_session_expired
 
 
 def protected(row, section: str | None) -> bool:
     return core.section_protected(row, section)
 
 
-def locked(digest: str, section: str | None = None) -> bool:
-    return core.session_lock_policy(session(digest), section, clock.NOW(), HEARTBEAT_GRACE)
+locked = core.lock_session_closed
+hidden = core.lock_hidden_sections
 
+#: Разделы документа «Сканов»: сам «Сканы» и тот, кто его завёл, — вложение чата (`origin = 'chat'`) и
+#: перевод (`translations.scan_id`). Защита любого из них закрывает текст, страницы и файлы скана.
+scan_sections = core.lock_scan_sections
 
-def hidden(digest: str) -> set[str]:
-    return core.session_hidden_sections(session(digest), clock.NOW(), HEARTBEAT_GRACE, SECTIONS)
+#: Подзапрос id сканов закрытых разделов `closed` (как `scan_sections`, но для ленты и поиска) и его
+#: аргументы; нечего прятать — ('', ()). «Сканы» целиком закрывает сам маршрут/раздел, не этот подзапрос.
+hidden_scans = core.lock_hidden_scans
 
-
-def scan_sections(uid: int, sid: str) -> set[str]:
-    """Разделы документа «Сканов»: сам «Сканы» и тот, кто его завёл, — вложение чата (`origin = 'chat'`) и
-    перевод (`translations.scan_id`). Защита любого из них закрывает текст, страницы и файлы скана."""
-    return core.scan_source_sections(state.DB, uid, sid)
-
-
-def hidden_scans(uid: int, closed) -> tuple[str, tuple]:
-    """Подзапрос id сканов закрытых разделов `closed` (как `scan_sections`, но для ленты и поиска) и его
-    аргументы; нечего прятать — ('', ()). «Сканы» целиком закрывает сам маршрут/раздел, не этот подзапрос."""
-    return core.hidden_records(uid, closed, False)
-
-
-def hidden_translations(uid: int, closed) -> tuple[str, tuple]:
-    """Перевод существующего скана сохраняет защиту исходного раздела."""
-    return core.hidden_records(uid, closed, True)
-
+#: Перевод существующего скана сохраняет защиту исходного раздела.
+hidden_translations = core.lock_hidden_translations
 
 #: раздел → таблицы и столбцы файлов его истории; сканы и снимки «Поделиться» — отдельными запросами
 #: `media_sections`. Вместе — все ссылки `media.REFERENCES` (сверяет tests/test_lock_policy.py).
@@ -74,23 +54,14 @@ MEDIA_SOURCES = {
 }
 
 
-def media_sections(uid: int, media_id: str) -> set[str]:
-    """Один файл может использоваться в нескольких разделах: защищённая связь имеет приоритет.
-    Файл скана (исходный PDF, PNG страниц) — разделов его документа (`scan_sections`); файл снимка
-    «Поделиться» — раздела снимка: «Чат», «Агенты» или раздел записи."""
-    return core.screen_media_sections(state.DB, uid, media_id, MEDIA_SOURCES)
+#: Один файл может использоваться в нескольких разделах: защищённая связь имеет приоритет.
+#: Файл скана (исходный PDF, PNG страниц) — разделов его документа (`scan_sections`); файл снимка
+#: «Поделиться» — раздела снимка: «Чат», «Агенты» или раздел записи.
+media_sections = core.lock_media_sections
 
-
-def restricted_media(assets) -> set[tuple[int, str]]:
-    """Protected references for a batch of (owner, media ID) pairs in a project preview."""
-    closed = RESTRICTED.get()
-    viewer = RESTRICTED_UID.get()
-    # auth.guard устанавливает viewer вместе с closed. Без контекста проверяем всех владельцев.
-    return core.restricted_media_rows(state.DB, assets, closed, viewer, MEDIA_SOURCES)
-
-
-def stream_live(digest, uid, sections=None, *, chat_id=None):
-    return core.screen_stream(state.DB, session(digest), uid, clock.NOW(), HEARTBEAT_GRACE, sections, chat_id)
+#: Protected references for a batch of (owner, media ID) pairs in a project preview.
+restricted_media = core.lock_restricted_media
+stream_live = core.lock_stream_live
 
 
 CROSS_SECTION_ROUTES = {
@@ -103,7 +74,4 @@ OPEN_GET = {"/api/connections", "/api/agent/download", "/api/agent/android-relea
 OPEN_POST = {"/api/dictation", "/api/search", "/api/help/server"}
 
 
-def blocks(request, uid: int, digest: str) -> bool:
-    return core.session_blocks(request, uid, digest, session(digest), expired,
-                               (SECTIONS, CROSS_SECTION_ROUTES, OPEN_GET, OPEN_POST),
-                               (scan_sections, media_sections, hidden))
+blocks = core.lock_blocks_request

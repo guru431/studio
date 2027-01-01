@@ -17,7 +17,6 @@ from fastapi import APIRouter, Request, Response
 import chat_exports
 import chat_shares
 import owui
-import state
 from studio_native import core, execute
 
 log = logging.getLogger("studio")
@@ -36,33 +35,22 @@ def _source(request: Request, aid: int, chat: str):
 
 @router.get("/accounts/{aid}/chats/{chat}/share")
 async def chat_share(aid: int, chat: str, request: Request):
-    _, source = _source(request, aid, chat)
-    return chat_shares._out(chat_shares._owned(request, **source), request)
+    return core.owui_share_status(request, aid, chat, False)
 
 
 @router.post("/accounts/{aid}/chats/{chat}/share", status_code=201)
 async def create_chat_share(aid: int, chat: str, body: chat_shares.ShareIn, request: Request):
-    acc, source = _source(request, aid, chat)
-    async with owui.chat_lock(aid, chat):
-        out = await execute(core.owui_share_chat(acc, chat, source, request, body, False))
-    log.info("owui %d: ссылка «Поделиться» создана", aid)
-    return out
+    return await execute(core.owui_publish_request(request, aid, chat, body, False))
 
 
 @router.put("/accounts/{aid}/chats/{chat}/share")
 async def refresh_chat_share(aid: int, chat: str, body: chat_shares.RefreshIn, request: Request):
-    acc, source = _source(request, aid, chat)
-    async with owui.chat_lock(aid, chat):
-        return await execute(core.owui_share_chat(acc, chat, source, request, body, True))
+    return await execute(core.owui_publish_request(request, aid, chat, body, True))
 
 
 @router.delete("/accounts/{aid}/chats/{chat}/share", status_code=204)
 async def revoke_chat_share(aid: int, chat: str, request: Request):
-    _, source = _source(request, aid, chat)
-    row = chat_shares._owned(request, **source)
-    if row:
-        core.dialog_revoke_link(state.DB, row["id"])
-        chat_shares._journal(request, "share_revoke", source)
+    core.owui_share_status(request, aid, chat, True)
     return Response(status_code=204)
 
 

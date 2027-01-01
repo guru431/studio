@@ -24,7 +24,7 @@ fn bytes<'py>(value: &Obj<'py>, encoding: &str) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn verify_database<'py>(
+pub(super) fn verify_database<'py>(
     db: &Obj<'py>,
     cfg: &Obj<'py>,
     report: &Dict<'py>,
@@ -90,7 +90,7 @@ impl RotationCipher {
 }
 
 #[pyfunction]
-fn rotate_database<'py>(
+pub(super) fn rotate_database<'py>(
     db: &Obj<'py>,
     version: i64,
     updates: &Obj<'py>,
@@ -127,7 +127,7 @@ fn rotate_database<'py>(
 }
 
 #[pyfunction]
-fn check_snapshot<'py>(
+pub(super) fn check_snapshot<'py>(
     cfg: &Obj<'py>,
     path: &Obj<'py>,
     names: Vec<String>,

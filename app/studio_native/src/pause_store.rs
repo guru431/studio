@@ -53,7 +53,7 @@ pub(super) fn pending_save<'py>(
 }
 
 #[pyfunction]
-fn pending_unanswer<'py>(db: &Obj<'py>, mid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn pending_unanswer<'py>(db: &Obj<'py>, mid: &Obj<'py>) -> PyResult<()> {
     let row = db.one("SELECT tools FROM messages WHERE id = ?", (mid,))?;
     if row.is_none() {
         return Ok(());
@@ -73,7 +73,7 @@ fn pending_unanswer<'py>(db: &Obj<'py>, mid: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn pending_supersede<'py>(
+pub(super) fn pending_supersede<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     resolve: &str,

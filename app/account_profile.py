@@ -93,16 +93,8 @@ class PasswordChange(BaseModel):
     new: str = Field(max_length=security.PASSWORD_MAX)
 
 
-def _me(request: Request) -> dict:
-    """Из базы, а не из request.state: после PATCH там прежние значения. Умолчание чата — из раздела."""
-    uid = request.state.user.id
-    return core.owner_dashboard(
-        state.DB, uid, ACCENTS, state.CFG.managed_https,
-        (request.state.csrf, request.state.digest, release.VERSION),
-        (sections._snapshot, sections.SERVER_ONLY, connections.dropped),
-        (access.in_system_group, totp.status, images.series_limit, prompt_catalog.public,
-         cleaner_route.web_only, cleaner_route.forced),
-    )
+#: Из базы, а не из request.state: после PATCH там прежние значения. Умолчание чата — из раздела.
+_me = core.owner_profile_view
 
 
 @router.get("/me")
@@ -124,21 +116,14 @@ async def change_password(body: PasswordChange, request: Request):
 @router.put("/me/exa-key", status_code=204)
 async def put_exa_key(body: ExaKey, request: Request):
     """Ключ Exa — шифром; запросом к Exa не проверяется (тратил бы баланс): неверный скажет первый поиск."""
-    uid = request.state.user.id
-    try:
-        core.owner_search_key(state.DB, uid, body.key, EXA_KEY_MAX, security.encrypt)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "exa_key", "message": str(exc)}) from None
-    log.info("пользователь %d: ключ Exa сохранён", uid)
+    core.owner_edit_search_key(request, body)
     return Response(status_code=204)
 
 
 @router.delete("/me/exa-key", status_code=204)
 async def delete_exa_key(request: Request):
     """Remove the optional Exa provider without changing the chat's Internet switch."""
-    uid = request.state.user.id
-    core.account_exa_key(state.DB, None, uid)
-    log.info("пользователь %d: ключ Exa убран", uid)
+    core.owner_edit_search_key(request, None)
     return Response(status_code=204)
 
 
@@ -157,9 +142,7 @@ class FailedSections(BaseModel):
 async def move_failed(body: FailedSections, request: Request):
     """Неудачные и отменённые записи разделов — в корзину (trash.py). Пока заперт хоть один раздел — 423
     (`lock_policy.blocks`)."""
-    if any(section not in trash.FAILED_SECTIONS for section in body.sections):
-        raise HTTPException(422, {"code": "sections", "message": "разделы — " + ", ".join(trash.FAILED_SECTIONS)})
-    return {"moved": trash.move_failed(request.state.user.id, body.sections)}
+    return core.owner_move_failed(request, body)
 
 
 @router.get("/history")

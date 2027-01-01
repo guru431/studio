@@ -66,7 +66,7 @@ pub(super) fn dialog_tool_polls(mcp: &Obj<'_>, call: &Obj<'_>) -> PyResult<bool>
 }
 
 #[pyfunction]
-fn dialog_image_limit<'py>(
+pub(super) fn dialog_image_limit<'py>(
     conn: &Obj<'py>,
     model: &Obj<'py>,
     profiles: &Obj<'py>,
@@ -82,7 +82,7 @@ fn dialog_image_limit<'py>(
 }
 
 #[pyfunction]
-fn dialog_reasoning_mode<'py>(
+pub(super) fn dialog_reasoning_mode<'py>(
     conn: &Obj<'py>,
     model: &Obj<'py>,
     mode: &Obj<'py>,
@@ -100,7 +100,11 @@ fn dialog_reasoning_mode<'py>(
 }
 
 #[pyfunction]
-fn dialog_consent_exempt(conn: &Obj<'_>, model: &Obj<'_>, local: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn dialog_consent_exempt(
+    conn: &Obj<'_>,
+    model: &Obj<'_>,
+    local: &Obj<'_>,
+) -> PyResult<bool> {
     Ok(conn.getattr("cleaner")?.is_truthy()?
         || conn.getattr("routed")?.is_truthy()?
         || local.call1((conn, (model,)))?.is_truthy()?)
@@ -128,7 +132,7 @@ pub(super) fn dialog_export_error<'py>(detail: &Obj<'py>) -> PyResult<Option<Bou
 
 #[pyfunction]
 #[pyo3(signature = (parser, fragment, css, error=None))]
-fn dialog_selection_document(
+pub(super) fn dialog_selection_document(
     parser: &Obj<'_>,
     fragment: &Obj<'_>,
     css: &str,

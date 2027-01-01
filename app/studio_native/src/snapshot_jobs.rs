@@ -54,7 +54,7 @@ fn copy_to<'py>(
 }
 
 #[pyfunction]
-fn snapshot_daily<'py>(
+pub(super) fn snapshot_daily<'py>(
     cfg: &Obj<'py>,
     name: &str,
     operations: Operations<'py>,

@@ -39,7 +39,7 @@ fn bridge_secret<'py>(
 }
 
 #[pyfunction]
-fn mail_token_values<'py>(
+pub(super) fn mail_token_values<'py>(
     password: &Obj<'py>,
     kind: &str,
     code: &Obj<'py>,
@@ -64,7 +64,7 @@ fn mail_token_values<'py>(
 }
 
 #[pyfunction]
-fn mail_token_lookup<'py>(
+pub(super) fn mail_token_lookup<'py>(
     db: &Obj<'py>,
     token: &Obj<'py>,
     kind: &str,
@@ -94,7 +94,7 @@ fn mail_public_data<'py>(raw: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
 }
 
 #[pyfunction]
-fn mail_read_form<'py>(raw: &Obj<'py>, http: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mail_read_form<'py>(raw: &Obj<'py>, http: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = raw.py();
     if raw.is_none() {
         return Err(PyErr::from_value(http.call1((
@@ -112,7 +112,7 @@ fn mail_read_form<'py>(raw: &Obj<'py>, http: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn mail_verify_attempt<'py>(
+pub(super) fn mail_verify_attempt<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     token: &Obj<'py>,
@@ -293,7 +293,7 @@ fn mail_notice_moment<'py>(
 }
 
 #[pyfunction]
-fn smtp_configured(config: &Obj<'_>, modes: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn smtp_configured(config: &Obj<'_>, modes: &Obj<'_>) -> PyResult<bool> {
     Ok(config.call_method1("get", ("host",))?.is_truthy()?
         && config.call_method1("get", ("sender",))?.is_truthy()?
         && modes.contains(config.call_method1("get", ("tls",))?)?)
@@ -332,7 +332,7 @@ fn smtp_transport<'py>(
 }
 
 #[pyfunction]
-fn smtp_message<'py>(
+pub(super) fn smtp_message<'py>(
     config: &Obj<'py>,
     modes: &Obj<'py>,
     make: &Obj<'py>,

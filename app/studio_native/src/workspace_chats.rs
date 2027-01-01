@@ -34,7 +34,7 @@ fn starts<'py>(records: &Dict<'py>, aid: i64) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn workspace_new_session<'py>(
+pub(super) fn workspace_new_session<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     agent: &Obj<'py>,
@@ -190,7 +190,7 @@ fn workspace_mark_session<'py>(
 }
 
 #[pyfunction]
-fn workspace_state_query<'py>(
+pub(super) fn workspace_state_query<'py>(
     request: &Obj<'py>,
     target: Chat<'py>,
     body: &Obj<'py>,

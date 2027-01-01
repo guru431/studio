@@ -103,7 +103,7 @@ fn database_error(py: Python<'_>, message: &str) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn database_integrity(db: &Obj<'_>) -> PyResult<()> {
+pub(super) fn database_integrity(db: &Obj<'_>) -> PyResult<()> {
     let results = db.all("PRAGMA integrity_check", ())?;
     if results.len()? != 1 || !results.get_item(0)?.eq(("ok",))? {
         return database_error(db.py(), "backup integrity check failed");

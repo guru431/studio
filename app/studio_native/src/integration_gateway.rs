@@ -34,7 +34,7 @@ async fn pin(io: &Io, conn: &Value, url: Value, public: &Value) -> PyResult<Valu
 }
 
 #[pyfunction]
-fn gateway_prepare(
+pub(crate) fn gateway_prepare(
     conn: Value,
     url: Value,
     options: Py<PyDict>,
@@ -95,7 +95,7 @@ async fn certificate(io: &Io, address: &Value, name: &Value) -> PyResult<Value> 
 }
 
 #[pyfunction]
-fn gateway_socket(
+pub(crate) fn gateway_socket(
     conn: Value,
     url: Value,
     probe: bool,

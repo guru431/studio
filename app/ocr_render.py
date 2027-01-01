@@ -53,7 +53,7 @@ def _has_image(resources, depth: int = 0) -> bool:
 def is_scan(page, text: str) -> bool:
     """Страница PDF похожа на скан: слоя меньше LAYER_MIN_CHARS знаков без пробелов и на странице есть картинка
     (битые ресурсы — картинка). Без текста и без картинки — пустая страница, не скан."""
-    return not has_layer(text) and _has_image(page.get("/Resources"))
+    return core.pdf_scan_candidate(page, text)
 
 
 def pdf_scan_pages(data: bytes) -> list[tuple[str, bool]]:
@@ -63,15 +63,13 @@ def pdf_scan_pages(data: bytes) -> list[tuple[str, bool]]:
     «Scanned with CamScanner») и страницу без текста; короткая страница без картинки (строка, подписи) — из слоя.
     Страница без текста и без картинки (чистый оборот) требует распознавания, только если в PDF нет ни текста,
     ни страниц-сканов (текст кривыми): иначе она пустая сразу, и текстовый PDF не становится документом «Сканов»."""
-    import document_worker
-    return core.document_pdf_layers(data, True, document_worker, documents.pdf_pages, LAYER_MIN_CHARS)
+    return core.scan_pdf_layers(data, True)
 
 
 def pdf_layer_pages(data: bytes) -> list[tuple[str, bool]]:
     """(текст слоя, похожа ли на скан — `is_scan`) каждой страницы PDF — без распознавания: пустую страницу
     рендером не отличить, она не скан. Отказы — как у pdf_scan_pages."""
-    import document_worker
-    return core.document_pdf_layers(data, False, document_worker, documents.pdf_pages, LAYER_MIN_CHARS)
+    return core.scan_pdf_layers(data, False)
 
 
 # ---- PDF ---------------------------------------------------------------------
@@ -81,15 +79,12 @@ def _open(data: bytes) -> pypdfium2.PdfDocument:
 
 
 def pdf_page_count(data: bytes) -> int:
-    with PDFIUM:
-        return core.pdf_count_scan(data, _open)
+    return core.pdf_scan_count(data)
 
 
 def render_page(data: bytes, index: int, dpi: int = RENDER_DPI) -> bytes:
     """PNG страницы (с 0), длинная сторона не больше MAX_SIDE."""
-    with PDFIUM:
-        image = core.pdf_read_bitmap(data, index, dpi, MAX_SIDE, _open, (pypdfium2.PdfiumError, ScanError), BROKEN)
-    return core.scan_thumbnail(image, MAX_SIDE)                 # округление масштаба не даст 2201
+    return core.pdf_render_scan(data, index, dpi)
 
 
 # ---- фото --------------------------------------------------------------------

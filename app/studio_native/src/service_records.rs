@@ -58,7 +58,7 @@ pub(super) fn service_setting<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<Ob
 }
 
 #[pyfunction]
-fn snapshot_media<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn snapshot_media<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.run("SELECT user_id, id, rel_path, has_thumb FROM media", ())
 }
 

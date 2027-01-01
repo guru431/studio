@@ -12,7 +12,7 @@ const SAME: &str = "id = ? AND user_id IS ? AND kind = ? AND base_url = ? AND to
                    AND cleaner = ? AND s06 = ? AND via_cleaner = ?";
 
 #[pyfunction]
-fn provider_admin(db: &Obj<'_>, uid: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn provider_admin(db: &Obj<'_>, uid: &Obj<'_>) -> PyResult<bool> {
     Ok(!db
         .one(
             "SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND disabled = 0",
@@ -61,7 +61,7 @@ fn passport<'py>(row: Obj<'py>) -> PyResult<Option<Obj<'py>>> {
 }
 
 #[pyfunction]
-fn provider_passport<'py>(
+pub(super) fn provider_passport<'py>(
     db: &Obj<'py>,
     cid: &Obj<'py>,
     owner: &Obj<'py>,
@@ -73,7 +73,10 @@ fn provider_passport<'py>(
 }
 
 #[pyfunction]
-fn provider_snapshot<'py>(db: &Obj<'py>, conn: &Obj<'py>) -> PyResult<Bound<'py, PyTuple>> {
+pub(super) fn provider_snapshot<'py>(
+    db: &Obj<'py>,
+    conn: &Obj<'py>,
+) -> PyResult<Bound<'py, PyTuple>> {
     let row = db.one(
         "SELECT token_enc FROM connections WHERE id = ? AND user_id IS ?",
         (conn.getattr("id")?, conn.getattr("owner_id")?),
@@ -82,7 +85,10 @@ fn provider_snapshot<'py>(db: &Obj<'py>, conn: &Obj<'py>) -> PyResult<Bound<'py,
 }
 
 #[pyfunction]
-fn provider_passport_at<'py>(db: &Obj<'py>, snap: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn provider_passport_at<'py>(
+    db: &Obj<'py>,
+    snap: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
     passport(db.one(
         &format!("SELECT passport FROM connections WHERE {SAME}"),
         snap,
@@ -90,7 +96,7 @@ fn provider_passport_at<'py>(db: &Obj<'py>, snap: &Obj<'py>) -> PyResult<Option<
 }
 
 #[pyfunction]
-fn provider_set_passport<'py>(
+pub(super) fn provider_set_passport<'py>(
     db: &Obj<'py>,
     snap: &Bound<'py, PyTuple>,
     value: &Obj<'py>,
@@ -107,7 +113,7 @@ fn provider_set_passport<'py>(
 
 type Card<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 #[pyfunction]
-fn provider_card<'py>(
+pub(super) fn provider_card<'py>(
     conn: &Obj<'py>,
     passport: bool,
     view: Card<'py>,

@@ -28,35 +28,24 @@ NAME_MAX = 160
 NOT_FOUND = "Руководство не найдено"
 
 
-def plain_links(text: str) -> str:
-    return core.guide_text(text, False)
-
-
-def studio_text(text: str) -> str:
-    """Руководство без вступления до первого заголовка `## `, локальные ссылки — простым текстом."""
-    return core.guide_text(text, True)
-
+plain_links = core.help_plain_links
+studio_text = core.help_studio_text
 
 headings = core.guide_headings
 
 
 @lru_cache(maxsize=1)
 def _guide(_stamp) -> str:
-    return studio_text(GUIDE.read_text(encoding="utf-8"))
+    return core.help_load_guide()
 
 
-def guide() -> str:
-    """Текст руководства Studio (кэш до смены файла); нет файла — 404."""
-    try:
-        return _guide(GUIDE.stat().st_mtime_ns)
-    except OSError:
-        raise mcp.refused(NOT_FOUND, "not_found", 404) from None
+guide = core.help_guide
 
 
 @lru_cache(maxsize=2)
 def _topics(_stamp, path) -> list[dict]:
     """Короткие статьи приложения. Идентификатор темы в заголовке задаёт постоянный адрес статьи."""
-    return core.guide_topics(path.read_text(encoding="utf-8"))
+    return core.help_load_topics(path)
 
 
 async def guides(session) -> list[dict]:

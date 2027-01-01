@@ -125,125 +125,104 @@ class CleanerCopyIn(BaseModel):
     message_id: str = Field(min_length=1, max_length=64)
 
 
-def _gone(what: str = "такого диалога нет") -> HTTPException:
-    return HTTPException(404, {"code": "gone", "message": what})
+_gone = core.chat_missing_dialog
 
 
-def _chat_row(user_id: int, chat_id: str, *, write=True):
-    """Свой диалог не из корзины (`deleted`), иначе 404."""
-    return core.chat_current(user_id, chat_id, write)
+# Свой диалог не из корзины (`deleted`), иначе 404.
+_chat_row = core.chat_current_row
 
 
-def unprotected(row):
-    """Диалог `_chat_row` без срабатывания защищённого источника (`chats.protected_used`), иначе 409 `protected`:
-    данные источника не уходят из Студии ни ссылкой «Поделиться», ни экспортом (chat_shares, chat_exports)."""
-    return core.chat_unprotected(row)
+# Диалог `_chat_row` без срабатывания защищённого источника (`chats.protected_used`), иначе 409 `protected`:
+# данные источника не уходят из Студии ни ссылкой «Поделиться», ни экспортом (chat_shares, chat_exports).
+unprotected = core.chat_unprotected
 
 
-def _attachments(chat_id: str, page=None) -> dict[str, list]:
-    """Вложения сообщений диалога: id сообщения → строки по порядку загрузки."""
-    return core.dialog_message_files(state.DB, chat_id, page)
+# Вложения сообщений диалога: id сообщения → строки по порядку загрузки.
+_attachments = core.chat_message_files
 
 
-def _messages(chat_id: str, variants: bool = False):
-    """Сообщения диалога по порядку; без `variants` — только выбранные варианты ответов (`messages.unchosen` = 0):
-    их видят модель, ссылка «Поделиться», экспорт и проверки хода."""
-    return core.dialog_messages_in_order(state.DB, chat_id, variants)
+# Сообщения диалога по порядку; без `variants` — только выбранные варианты ответов (`messages.unchosen` = 0):
+# их видят модель, ссылка «Поделиться», экспорт и проверки хода.
+_messages = core.chat_messages_ordered
 
 
-def _alive(row) -> bool:
-    """Ответ из браузера, который вкладка ещё читает (признак жизни свежее ALIVE_SEC)."""
-    return core.chat_browser_alive(row, clock.NOW, ALIVE_SEC)
+# Ответ из браузера, который вкладка ещё читает (признак жизни свежее ALIVE_SEC).
+_alive = core.chat_is_alive
 
 
-def _content(text: str, atts: list, excerpts: "dict | None" = None):
-    """Текст пользователя с документами перед ним; с картинками — части OpenAI: картинка — пока
-    только id media, данные ставит fill_photos. Код (`documents.LANG` по расширению имени) — блоком с языком.
-    Большое вложение (`excerpts`: id вложения → выдержки, knowledge.for_turn) — найденными кусками вместо текста."""
-    return core.user_content(text, atts, excerpts, _document)
+# Текст пользователя с документами перед ним; с картинками — части OpenAI: картинка — пока
+# только id media, данные ставит fill_photos. Код (`documents.LANG` по расширению имени) — блоком с языком.
+# Большое вложение (`excerpts`: id вложения → выдержки, knowledge.for_turn) — найденными кусками вместо текста.
+_content = core.chat_user_content
 
 
-def _document(a, cut: "str | None") -> str:
-    return core.chat_document_text(a, cut)
+_document = core.chat_format_document
 
 
 _merge = core.merge_content
 
 
-def _prefix(block: str, content):
-    """Найденное прежнего ответа — в начало сообщения пользователя: строке — префиксом, частям — в начало
-    первой текстовой части (её нет — новой первой частью)."""
-    return core.edit_content(content, block, True)
+# Найденное прежнего ответа — в начало сообщения пользователя: строке — префиксом, частям — в начало
+# первой текстовой части (её нет — новой первой частью).
+_prefix = core.chat_prefix_block
 
 
-def _cap_images(messages: list[dict], limit: int) -> None:
-    """Не больше `limit` картинок на весь запрос (предел подключения, `profiles.max_images`): остаются самые
-    свежие, прежние — пометкой DROPPED, чтобы модель знала о пропуске; в истории диалога фото целы."""
-    core.chat_limit_images(messages, limit)
+# Не больше `limit` картинок на весь запрос (предел подключения, `profiles.max_images`): остаются самые
+# свежие, прежние — пометкой DROPPED, чтобы модель знала о пропуске; в истории диалога фото целы.
+_cap_images = core.chat_limit_images
 
 
-def _max_images(conn: "Connection | None", model: str) -> int:
-    """Картинок на запрос хода: подключение через Cleaner — ни одной (NO_IMAGES: картинки истории — пометкой
-    CLEANER_DROPPED), иначе предел профиля модели (`profiles.max_images`)."""
-    return core.dialog_image_limit(conn, model, profiles, NO_IMAGES)
+# Картинок на запрос хода: подключение через Cleaner — ни одной (NO_IMAGES: картинки истории — пометкой
+# CLEANER_DROPPED), иначе предел профиля модели (`profiles.max_images`).
+_max_images = core.chat_max_images
 
 
-def _sees_images(conn: "Connection | None", model: str) -> bool:
-    """Модель хода принимает изображения из результатов инструментов: не через Cleaner (картинки он не очищает) и
-    `vision` задаёт профиль модели или паспорт подключения."""
-    return core.dialog_model_vision(conn, model, model_options.get, connections.passport_of)
+# Модель хода принимает изображения из результатов инструментов: не через Cleaner (картинки он не очищает) и
+# `vision` задаёт профиль модели или паспорт подключения.
+_sees_images = core.chat_sees_images
 
 
-def _refused_turns(rows, model: "str | None", *, oversized_text=None) -> set[str]:
-    """id сообщений пользователя, на которые модель `model` (None — любая) ответила ошибкой, не написав ни слова:
-    вероятно, она отказала самим вложениям (фото текстовой модели, документ больше её контекста). Ошибки, при которых
-    запрос до модели не дошёл (UNSENT: скан не распознан, хранилище, карта занята), — не отказ: вложения остаются."""
-    return core.refused_turns(rows, model, (*UNSENT, upstream.DEPLOYMENT_DOWN), CONTEXT_WORDS, oversized_text)
+# id сообщений пользователя, на которые модель `model` (None — любая) ответила ошибкой, не написав ни слова:
+# вероятно, она отказала самим вложениям (фото текстовой модели, документ больше её контекста). Ошибки, при которых
+# запрос до модели не дошёл (UNSENT: скан не распознан, хранилище, карта занята), — не отказ: вложения остаются.
+_refused_turns = core.chat_unsent_turns
 
 
-def history_excerpt(text: str) -> str:
-    """Выжимка для запросов следующих ходов (спека п. 29): длиннее HISTORY_RESULT_CHARS — первые
-    HISTORY_RESULT_CHARS знаков и HISTORY_CUT, иначе текст как есть."""
-    return core.chat_history_excerpt(text, HISTORY_RESULT_CHARS, HISTORY_CUT)
+# Выжимка для запросов следующих ходов (спека п. 29): длиннее HISTORY_RESULT_CHARS — первые
+# HISTORY_RESULT_CHARS знаков и HISTORY_CUT, иначе текст как есть.
+history_excerpt = core.chat_history_text
 
 
-def _tool_excerpt(text: str) -> str:
-    """Выдержка для текущего ответа: начало и ссылки из пропущенной части, в пределах двух выдержек истории."""
-    return core.tool_excerpt(text, HISTORY_RESULT_CHARS, TOOL_CONTEXT_CUT)
+# Выдержка для текущего ответа: начало и ссылки из пропущенной части, в пределах двух выдержек истории.
+_tool_excerpt = core.chat_tool_excerpt
 
 
-def _for_history(step: dict) -> str:
-    """Результат шага прошлого ответа в запросах следующих ходов: `history_excerpt(_for_model(step))`. В ходе
-    вызова, в паузе и в `messages.tools` — полный текст."""
-    return history_excerpt(_for_model(step))
+# Результат шага прошлого ответа в запросах следующих ходов: `history_excerpt(_for_model(step))`. В ходе
+# вызова, в паузе и в `messages.tools` — полный текст.
+_for_history = core.chat_step_history
 
 
-def _last_skill(chat_id: str, upto: str) -> "tuple[str, str] | None":
-    """Последнее до `upto` включительно выбранное сообщение с навыком (`messages.skill`): (id, текст навыка — начало
-    сообщения длиной `chars`); `upto` нет в диалоге — по всему диалогу."""
-    return core.dialog_last_skill(state.DB, chat_id, upto)
+# Последнее до `upto` включительно выбранное сообщение с навыком (`messages.skill`): (id, текст навыка — начало
+# сообщения длиной `chars`); `upto` нет в диалоге — по всему диалогу.
+_last_skill = core.chat_last_skill
 
 
-def _summary_head(summary: str, skill: "str | None") -> str:
-    """Начало запроса на месте пересказанной части: текст последнего навыка (решение 14 спеки) и SUMMARY_BLOCK."""
-    return core.chat_summary_head(summary, skill, SUMMARY_BLOCK)
+# Начало запроса на месте пересказанной части: текст последнего навыка (решение 14 спеки) и SUMMARY_BLOCK.
+_summary_head = core.chat_summary_header
 
 
-def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
-                 keep_skill: bool = False) -> tuple[list[dict], str, "str | None"]:
-    """Сообщения запроса до `upto` для пересказа: без шапки действующего пересказа и без текста последнего навыка
-    внутри новой границы (решение 14). `ids` — id строк на каждое сообщение `turns`. Итог — (сообщения, прежний
-    пересказ или "", текст навыка для новой шапки или None).
-    Навык прежней шапки остаётся в новой, пока он последний внутри границы; иначе его текст идёт в расшифровку
-    первым сообщением — его пересказывают, как другие ранние навыки. `keep_skill` — последний навык тоже
-    пересказывается («Новый диалог с итогом»: у наследника шапки нет, навык живёт только в итоге)."""
-    return core.dialog_summary_history(state.DB, chat_id, upto, turns, ids, keep_skill, SUMMARY_BLOCK)
+# Сообщения запроса до `upto` для пересказа: без шапки действующего пересказа и без текста последнего навыка
+# внутри новой границы (решение 14). `ids` — id строк на каждое сообщение `turns`. Итог — (сообщения, прежний
+# пересказ или "", текст навыка для новой шапки или None).
+# Навык прежней шапки остаётся в новой, пока он последний внутри границы; иначе его текст идёт в расшифровку
+# первым сообщением — его пересказывают, как другие ранние навыки. `keep_skill` — последний навык тоже
+# пересказывается («Новый диалог с итогом»: у наследника шапки нет, навык живёт только в итоге).
+_for_summary = core.chat_history_summary
 
 
-def _touch_summary(chat_id: str, created: float, rowid: int) -> None:
-    """Сообщение (`created`, `rowid`) меняется или удаляется: пересказ, чья строка `summary_upto` исчезла или стоит не
-    раньше него, сбрасывается (спека п. 30). Звать до удаления строк."""
-    core.dialog_invalidate_summary(state.DB, chat_id, created, rowid)
+# Сообщение (`created`, `rowid`) меняется или удаляется: пересказ, чья строка `summary_upto` исчезла или стоит не
+# раньше него, сбрасывается (спека п. 30). Звать до удаления строк.
+_touch_summary = core.chat_touch_summary
 
 
 def compose(chat_id: str, upto: str, model: "str | None" = None,
@@ -261,7 +240,7 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
     `_for_history`. Шапку действующего пересказа получаем через `_turn_history` → `dialog_turn_snapshot` →
     `dialog_summary_prefix`. Она заменяет строки по `summary_upto` включительно и открывает первое сообщение.
     `ids` получает на каждое сообщение итога список id строк, из которых оно собрано."""
-    return _turn_history(chat_id, upto, model, max_images).compose(replacement, excerpts, ids)
+    return core.chat_compose(chat_id, upto, model, max_images, excerpts, replacement, ids)
 
 
 def _turn_history(chat_id, upto, model, limit):
@@ -279,24 +258,21 @@ async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "d
     return await execute(core.chat_fill_photos(chat_id, user_id, messages, refs))
 
 
-def photo_refs(messages: list[dict], refs: dict) -> list[dict]:
-    """Обратное fill_photos для payload паузы: картинки, прочитанные этим ходом (`refs`: data: URL → id media), —
-    снова частями с id media; продолжение прочитает файлы заново."""
-    return core.photo_parts(messages, refs, None)
+# Обратное fill_photos для payload паузы: картинки, прочитанные этим ходом (`refs`: data: URL → id media), —
+# снова частями с id media; продолжение прочитает файлы заново.
+photo_refs = core.chat_photo_references
 
 
 today_line = chat_system.today_line
 
 
-def _role(user_id: int, role_id: "str | None") -> "dict | None":
-    """Роль диалога (`chats.role_id`); удалённая — None (триггер и так обнуляет столбец)."""
-    return roles.get(user_id, role_id) if role_id else None
+# Роль диалога (`chats.role_id`); удалённая — None (триггер и так обнуляет столбец).
+_role = core.chat_active_role
 
 
-def ratio(conn: "Connection | None", model: str) -> float:
-    """Знаков на токен пары «подключение, модель» по наблюдениям (`model_facts.ratio`, `note_usage`); нет
-    наблюдений или подключения — DEFAULT_RATIO."""
-    return core.dialog_ratio(state.DB, conn, model, DEFAULT_RATIO)
+# Знаков на токен пары «подключение, модель» по наблюдениям (`model_facts.ratio`, `note_usage`); нет
+# наблюдений или подключения — DEFAULT_RATIO.
+ratio = core.chat_ratio
 
 
 def estimate_tokens(messages: list[dict], ratio: float = DEFAULT_RATIO) -> int:
@@ -304,15 +280,10 @@ def estimate_tokens(messages: list[dict], ratio: float = DEFAULT_RATIO) -> int:
     return core.estimate_tokens(messages, ratio)
 
 
-def _for_model(step: dict) -> str:
-    """Результат шага для модели (`role: tool`): повтор — DUPLICATE, встроенный инструмент — chat_tools.for_model
-    (его ошибка — не про интернет), остальное — web.for_model."""
-    import chat_tools
-    return core.model_step_text(step, chat_tools.KINDS, DUPLICATE, chat_tools.PART_CUT, web.NOTHING)
-
-
-def _chat_streams(chat_id: str) -> list["StreamTask"]:
-    return core.dialog_streams(STREAMS, chat_id, None, None, False)
+# Результат шага для модели (`role: tool`): повтор — DUPLICATE, встроенный инструмент — chat_tools.for_model
+# (его ошибка — не про интернет), остальное — web.for_model.
+_for_model = core.chat_step_text
+_chat_streams = core.chat_active_streams
 
 
 class CalculationIn(BaseModel):
@@ -333,9 +304,8 @@ class ModelParametersIn(BaseModel):
 _busy = core.chat_require_idle
 
 
-def _last_user(chat_id: str):
-    """Последнее сообщение пользователя: ответы после него — варианты последнего ответа."""
-    return core.dialog_last_user(state.DB, chat_id)
+# Последнее сообщение пользователя: ответы после него — варианты последнего ответа.
+_last_user = core.chat_last_user
 
 
 class EstimateIn(BaseModel):

@@ -43,29 +43,15 @@ class _Output(io.BytesIO):
         return super().write(data)
 
 
-def _write(writer: PdfWriter) -> bytes:
-    with _Output() as out:
-        writer.write(out)
-        return out.getvalue()
+_write = core.pdf_save_writer
 
 
 def _merge_input(data):
     return core.pdf_merge_source(data, _Output, PdfToolError)
 
 
-def _tables(reader, picks):
-    import office_tools
-    from table_analysis import number
-
-    rows = core.pdf_table_rows(reader, picks, office_tools.MAX_CELLS, number, PdfToolError)
-    return office_tools.spreadsheet(rows)
-
-
-def _spread(source, reader, right_first, picks):
-    with _Output() as output:
-        data = ocr_pdf.build(source, core.PdfSpreads(reader.pages, picks, right_first, _write), output=output)
-    _Output.check_size(len(data))
-    return data
+_tables = core.pdf_export_tables
+_spread = core.pdf_spread_request
 
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
@@ -78,10 +64,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
 
 
 async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):
-    import document_worker
-    call = (document_worker.run, "pdf", files, operation) if document_worker.enabled() else (apply, operation, files)
-    # PDFium и pypdf продолжают работу в потоке после ухода клиента.
-    return await file_io(*call, *args)
+    return await execute(core.pdf_process_request(operation, files, args))
 
 
 @router.post("/{operation}")
@@ -89,18 +72,11 @@ async def run(operation: Operation, request: Request, pages: str = Query("", max
               angle: int = Query(90, ge=90, le=270, multiple_of=90), right_first: bool = False, preview: bool = False,
               dpi: int = Query(300, ge=36, le=600), details: bool = False, quality: Quality = "lossless",
               max_chars: int = Query(0, ge=0, le=2_000_000), single_png: bool = False):
-    try:
-        files = await documents.read_uploads(request, PAGES_MAX if operation == "merge" else 1)
-    except documents.DocumentError as err:
-        raise HTTPException(err.status, {"code": "upload", "message": str(err)}) from None
-    return await execute_pdf(operation, request, files, pages, angle, right_first, preview, dpi, details, quality,
+    return await execute_pdf(operation, request, None, pages, angle, right_first, preview, dpi, details, quality,
                              max_chars, single_png)
 
 
 async def execute_pdf(operation, request, files, pages, angle, right_first, preview, dpi, details, quality,
                       max_chars, single_png):
-    if WORK.locked():
-        raise HTTPException(409, {"code": "busy", "message": "Подождите, пока завершится обработка PDF"})
-    async with WORK:
-        args = pages, angle, right_first, preview, dpi, details, quality, max_chars, single_png
-        return await execute(core.pdf_execute_job(request, operation, files, args))
+    args = pages, angle, right_first, preview, dpi, details, quality, max_chars, single_png
+    return await execute(core.pdf_run_request(request, operation, files, args))

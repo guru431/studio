@@ -189,7 +189,7 @@ impl ArchiveRecords {
 }
 
 #[pyfunction]
-fn archive_pack<'py>(
+pub(super) fn archive_pack<'py>(
     value: &Obj<'py>,
     encode: &Obj<'py>,
 ) -> PyResult<(Obj<'py>, u32, Option<String>)> {

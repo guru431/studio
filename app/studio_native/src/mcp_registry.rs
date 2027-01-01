@@ -162,7 +162,7 @@ pub(crate) fn mcp_catalog_rule<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<R
 }
 
 #[pyfunction]
-fn mcp_load_selection<'py>(
+pub(super) fn mcp_load_selection<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     raw: &Obj<'py>,
@@ -177,7 +177,7 @@ fn mcp_load_selection<'py>(
 }
 
 #[pyfunction]
-fn mcp_dialog_set<'py>(
+pub(super) fn mcp_dialog_set<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,
@@ -300,7 +300,7 @@ pub(super) fn mcp_install_offers<'py>(
 }
 
 #[pyfunction]
-fn mcp_permitted_source<'py>(
+pub(super) fn mcp_permitted_source<'py>(
     uid: &Obj<'py>,
     conn: &Obj<'py>,
     item: &Obj<'py>,

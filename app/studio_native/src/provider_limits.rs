@@ -6,7 +6,10 @@ use pyo3::types::PyDict;
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn provider_requested_count<'py>(wanted: Obj<'py>, sections: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn provider_requested_count<'py>(
+    wanted: Obj<'py>,
+    sections: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     if !wanted.is_none() && wanted.len()? > sections.len()? {
         return Err(PyValueError::new_err("разделов больше, чем их есть"));
     }
@@ -14,7 +17,7 @@ fn provider_requested_count<'py>(wanted: Obj<'py>, sections: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn provider_destination_current<'py>(
+pub(super) fn provider_destination_current<'py>(
     conn: &Obj<'py>,
     get: &Obj<'py>,
     error: &Obj<'py>,
@@ -37,7 +40,7 @@ fn provider_destination_current<'py>(
 }
 
 #[pyfunction]
-fn provider_secret_for_request<'py>(
+pub(super) fn provider_secret_for_request<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     address: &Obj<'py>,
@@ -77,13 +80,17 @@ fn provider_secret_for_request<'py>(
 }
 
 #[pyfunction]
-fn provider_browser_allowed(base: &Obj<'_>, parse: &Obj<'_>, local: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn provider_browser_allowed(
+    base: &Obj<'_>,
+    parse: &Obj<'_>,
+    local: &Obj<'_>,
+) -> PyResult<bool> {
     let url = parse.call1((base,))?;
     Ok(url.getattr("scheme")?.eq("https")? || local.contains(url.getattr("host")?)?)
 }
 
 #[pyfunction]
-fn provider_address<'py>(
+pub(super) fn provider_address<'py>(
     base: &Obj<'py>,
     parse: &Obj<'py>,
     ports: &Obj<'py>,
@@ -98,7 +105,7 @@ fn provider_address<'py>(
 }
 
 #[pyfunction]
-fn provider_model_access(
+pub(super) fn provider_model_access(
     conn: &Obj<'_>,
     dropped: &Obj<'_>,
     refused: &Obj<'_>,

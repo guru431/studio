@@ -43,33 +43,30 @@ class CopyIn(ForkIn):
     attachment_ids: list[str] = Field(min_length=1, max_length=chat.ATTACH_MAX)
 
 
-def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = None) -> list:
-    """Копии для поля ввода в транзакции вызывающего. Срок уборки начинается с момента копирования."""
-    return core.chat_draft_copies(uid, message_id, expected)
+# Копии для поля ввода в транзакции вызывающего. Срок уборки начинается с момента копирования.
+_draft_attachments = core.chat_branch_uploads
 
 
 @router.post("/chats/{chat_id}/copy-attachments", status_code=201)
 async def copy_attachments(chat_id: str, body: CopyIn, request: Request):
     """Вставка скопированного запроса. Для каждой вставки нужны свои ещё не отправленные вложения."""
-    return core.dialog_branch(state.DB, request.state.user.id, chat_id, body.message_id, body.attachment_ids)
+    return core.chat_branch_request(request, chat_id, body.message_id, body.attachment_ids)
 
 
-def new_dialog(uid: int, row, *, title: "str | None" = None) -> str:
-    """Диалог-наследник `row` (строка `chats` учётки `uid`) без сообщений; итог — его id. Наследует подключение,
-    модель, роль, рассуждение, параметры ответа, MCP (набор, выключенные серверы и инструменты), отметку защищённого источника, базы
-    знаний и название (`title` — вместо него); «Интернет» — исходный, после защищённого источника — выключен.
-    Согласия (`web_consent`, `mcp_file_consent`), закрепление, хранимый пересказ, медиа и паузы — не наследует.
-    Синхронно: зовущий держит транзакцию и `operations.check`."""
-    return core.chat_fork_base(uid, row, title)
+# Диалог-наследник `row` (строка `chats` учётки `uid`) без сообщений; итог — его id. Наследует подключение,
+# модель, роль, рассуждение, параметры ответа, MCP (набор, выключенные серверы и инструменты), отметку защищённого источника, базы
+# знаний и название (`title` — вместо него); «Интернет» — исходный, после защищённого источника — выключен.
+# Согласия (`web_consent`, `mcp_file_consent`), закрепление, хранимый пересказ, медиа и паузы — не наследует.
+# Синхронно: зовущий держит транзакцию и `operations.check`.
+new_dialog = core.chat_branch_start
 
 
-def _through_cleaner(uid: int, conn_id: "int | None") -> bool:
-    """Подключение диалога — Cleaner: предпросмотр (`cleaner`) или шлюз (`routed`); и закрытое группами доступа."""
-    return core.dialog_fork_cleaner(uid, conn_id, connections.get, HTTPException)
+# Подключение диалога — Cleaner: предпросмотр (`cleaner`) или шлюз (`routed`); и закрытое группами доступа.
+_through_cleaner = core.chat_branch_cleaner
 
 
 @router.post("/chats/{chat_id}/fork", status_code=201)
 async def fork(chat_id: str, body: ForkIn, request: Request):
     """Ветка от своего сообщения `message_id`: 201 `{chat_id, text, attachments}`. Нет диалога или своего выбранного сообщения —
     404 `gone`; диалог через Cleaner — 409 `cleaner`; документ истории до точки ещё распознаётся — 409 `not_ready`."""
-    return core.dialog_branch(state.DB, request.state.user.id, chat_id, body.message_id, None)
+    return core.chat_branch_request(request, chat_id, body.message_id, None)

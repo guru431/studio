@@ -163,7 +163,7 @@ fn media_archive_selection<'py>(db: &Obj<'py>, uid: i64, ids: &Obj<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn studio_file_rows<'py>(
+pub(super) fn studio_file_rows<'py>(
     db: &Obj<'py>,
     template: &Obj<'py>,
     order: (String, String, String),

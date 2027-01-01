@@ -30,7 +30,7 @@ pub(super) fn project_ids(pid: &Obj<'_>, chat: &Obj<'_>, refuse: &Obj<'_>) -> Py
 }
 
 #[pyfunction]
-fn workspace_project<'py>(
+pub(super) fn workspace_project<'py>(
     request: &Obj<'py>,
     aid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -53,7 +53,7 @@ fn workspace_project<'py>(
 }
 
 #[pyfunction]
-fn workspace_response_ready<'py>(
+pub(super) fn workspace_response_ready<'py>(
     request: &Obj<'py>,
     aid: &Obj<'py>,
     checks: Triple<'py>,
@@ -169,7 +169,7 @@ pub(super) fn workspace_delivery<'py>(
 }
 
 #[pyfunction]
-fn workspace_stream_user<'py>(
+pub(super) fn workspace_stream_user<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     access: &Obj<'py>,

@@ -23,12 +23,7 @@ async def _receive(stream, url, torrent, feed):
         return await execute(core.web_receive_page(reply, url, torrent, feed))
 
 
-def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:
-    if kind == "application/pdf":
-        import documents
-    else:
-        documents = None
-    return core.web_page_document(raw, kind, encoding, IGNORED, documents)
+_extract = core.web_extract_page
 
 
 async def read(url: str) -> tuple[str, str]:

@@ -1,9 +1,6 @@
 """Stable translation units for Office, text PDFs and subtitles."""
-import textwrap
-import html
 
 import documents
-import office_tools
 from studio_native import core
 
 
@@ -11,58 +8,27 @@ millis = core.millis
 
 
 def cues(text, *, vtt=False):
-    try:
-        yield from core.subtitle_cues(text, vtt, html.unescape)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+    yield from core.document_cues(text, vtt)
 
 
 def srt(items):
     return core.render_srt(list(items))
 
 
-def from_vtt(text):
-    try:
-        return core.vtt_to_srt(text, html.unescape)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
-
-
-def readability(text):
-    try:
-        return core.readability(text, html.unescape)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
-
-
-def subtitles(text, width=42, *, vtt=False, reflow=False):
-    try:
-        return core.reflow_subtitles(text, width, vtt, reflow, html.unescape, textwrap.wrap)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+from_vtt = core.document_vtt
+readability = core.document_readability
+subtitles = core.document_subtitles
 
 
 def office(data, suffix, edit, *, rich=False):
     """Edit only text nodes. Preserve the rest of the package, including charts, styles and formulas."""
-    with office_tools.package(data) as archive:
-        return core.office_zip_edit(archive, suffix, rich, edit, documents.W)
+    return core.office_edit_layout(data, suffix, edit, rich=rich)
 
 
-def fill(data, fields, *, preview=False):
-    writer = core.TemplateWriter(fields, preview)
-    body = office(data, ".docx", writer)
-    try:
-        return writer.finish(body)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+fill = core.office_fill_template
 
 
-def pdf(data, translate, editor):
-    import pypdfium2 as pdfium
-    import ocr_render
-    fonts = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/arial.ttf"
-    with ocr_render.PDFIUM, pdfium.PdfDocument(data) as doc:
-        return core.pdf_layout_document(doc, editor, translate, fonts, documents.DocumentError)
+pdf = core.pdf_layout_input
 
 
 def layout(suffix, data, translations=None, *, bilingual=False, rich=True):

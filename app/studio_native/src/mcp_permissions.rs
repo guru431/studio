@@ -15,7 +15,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mcp_confirm_contract<'py>(
+pub(super) fn mcp_confirm_contract<'py>(
     db: &Obj<'py>,
     calls: &Dict<'py>,
     name: &Obj<'py>,
@@ -34,7 +34,7 @@ fn mcp_confirm_contract<'py>(
 }
 
 #[pyfunction]
-fn mcp_confirmation_hint<'py>(
+pub(super) fn mcp_confirmation_hint<'py>(
     task: &Obj<'py>,
     name: &Obj<'py>,
     sources: &Obj<'py>,
@@ -66,7 +66,7 @@ fn mcp_confirmation_hint<'py>(
 }
 
 #[pyfunction]
-fn mcp_reached_private<'py>(
+pub(super) fn mcp_reached_private<'py>(
     db: &Obj<'py>,
     reached: &Bound<'py, PySet>,
     protected: &Obj<'py>,
@@ -84,7 +84,7 @@ fn mcp_reached_private<'py>(
 }
 
 #[pyfunction]
-fn mcp_adopt_search<'py>(task: &Obj<'py>, kinds: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_adopt_search<'py>(task: &Obj<'py>, kinds: &Obj<'py>) -> PyResult<Obj<'py>> {
     let name = task.getattr("web_search_name")?;
     if name.is_none() {
         return Ok(kinds.clone());
@@ -157,7 +157,7 @@ pub(super) fn mcp_pin_source<'py>(
 }
 
 #[pyfunction]
-fn mcp_repeat_target<'py>(
+pub(super) fn mcp_repeat_target<'py>(
     uid: i64,
     table: &Obj<'py>,
     id: &Obj<'py>,
@@ -198,7 +198,7 @@ fn mcp_repeat_target<'py>(
 }
 
 #[pyfunction]
-fn mcp_create_ticket<'py>(
+pub(super) fn mcp_create_ticket<'py>(
     session: &Obj<'py>,
     section: &Obj<'py>,
     kind: &Obj<'py>,
@@ -252,7 +252,7 @@ fn mcp_read_ticket<'py>(
 }
 
 #[pyfunction]
-fn mcp_redeem_ticket<'py>(
+pub(super) fn mcp_redeem_ticket<'py>(
     request: &Obj<'py>,
     section: &Obj<'py>,
     encoded: &Obj<'py>,

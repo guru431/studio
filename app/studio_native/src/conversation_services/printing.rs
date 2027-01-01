@@ -25,7 +25,7 @@ fn chat_printable(document: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn chat_clean_exports(directory: &Obj<'_>, remove: &Obj<'_>) -> PyResult<()> {
+pub(crate) fn chat_clean_exports(directory: &Obj<'_>, remove: &Obj<'_>) -> PyResult<()> {
     let options = obj!(directory.py(),"ignore_errors"=>true);
     for path in directory
         .call_method1("glob", ("chat-export-*",))?
@@ -42,7 +42,7 @@ fn chat_clean_exports(directory: &Obj<'_>, remove: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn chat_pdf_finished<'py>(
+pub(crate) fn chat_pdf_finished<'py>(
     process: &Obj<'py>,
     argv: &Obj<'py>,
     timeout: &Obj<'py>,
@@ -91,7 +91,11 @@ fn chat_pdf_slot(user: i64) -> Task {
 }
 
 #[pyfunction]
-fn chat_export_check(request: Value, chat: Value, agent: Option<(Value, Value)>) -> Task {
+pub(crate) fn chat_export_check(
+    request: Value,
+    chat: Value,
+    agent: Option<(Value, Value)>,
+) -> Task {
     Task::new(move |io| async move {
         if let Some((aid, pid)) = agent {
             let reply = io

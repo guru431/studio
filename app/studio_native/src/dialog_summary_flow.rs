@@ -21,7 +21,7 @@ fn skill_pair((id, text): (Obj<'_>, Obj<'_>)) -> PyResult<(String, String)> {
 }
 
 #[pyfunction]
-fn dialog_summary_history<'py>(
+pub(super) fn dialog_summary_history<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     upto: &Obj<'py>,
@@ -215,7 +215,7 @@ fn dialog_summary_material<'py>(
 }
 
 #[pyfunction]
-fn dialog_fork_cleaner(
+pub(super) fn dialog_fork_cleaner(
     uid: &Obj<'_>,
     conn_id: &Obj<'_>,
     get: &Obj<'_>,

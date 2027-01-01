@@ -96,52 +96,34 @@ class CopyFolder(BaseModel):
 
 
 async def _body(request, model, limit=4096):
-    raw = await auth.small_body(request, limit)
-    if raw is None:
-        raise code._refuse(413, "too_large", "настройки зеркала превышают предел")
-    try:
-        return model.model_validate_json(raw)
-    except ValidationError:
-        raise code._refuse(422, "invalid", "неверные настройки зеркала") from None
+    return await execute(core.mirror_settings_body(request, model, limit))
 
 
-def _owner(request, aid, pid, background=False):
-    _checks.guard(request, aid, pid, background, project_access.owner, code)
+_owner = core.mirror_require_owner
 
+#: Копия с именем её компьютера.
+_copy = core.mirror_agent_copy
 
-def _copy(cid):
-    """Копия с именем её компьютера."""
-    return core.mirror_get_copy(state.DB, cid, True)
-
-
-def _at(agent, root, name, project=None):
-    """Копия папки `root`/`name` (или проекта `project`) компьютера `agent`."""
-    return core.mirror_find_copy(state.DB, agent, project, (root, mirror_groups.name_key(name)))
+#: Копия папки `root`/`name` (или проекта `project`) компьютера `agent`.
+_at = core.mirror_at_location
 
 
 def _check_address(row):
     _checks.verify(state.DB, row)
 
 
-def _named(row):
-    """`{"name": имя папки копии}` для отказа — какому проекту она назначена (только имя, без пути машины; в журнал
-    не идёт). Адрес неизвестен или не расшифровать — пусто."""
-    return core.mirror_display_name(row, mirror_groups.location, InvalidToken)
+#: `{"name": имя папки копии}` для отказа — какому проекту она назначена (только имя, без пути машины; в журнал
+#: не идёт). Адрес неизвестен или не расшифровать — пусто.
+_named = core.mirror_named_copy
 
+#: Другая копия группы с точки зрения текущей `mine`. Адрес не расшифровать (сменился `STUDIO_DATA_KEY`) — без
+#: имени и папки, с `reenter`: список грузится, и копию можно отвязать; адрес ещё неизвестен (копия-источник
+#: прежнего зеркала) — `unknown`.
+_item = core.mirror_item_view
 
-def _item(mine, row):
-    """Другая копия группы с точки зрения текущей `mine`. Адрес не расшифровать (сменился `STUDIO_DATA_KEY`) — без
-    имени и папки, с `reenter`: список грузится, и копию можно отвязать; адрес ещё неизвестен (копия-источник
-    прежнего зеркала) — `unknown`."""
-    return core.mirror_peer(row, row["agent"] in bridge.LINKS, _place_of(row),
-                            mirror_groups.synced(mine["id"], row["id"]), RESULTS.get((mine["id"], row["id"])))
-
-
-def _listing(aid, pid):
-    """Список без обращений к мостам (его берёт и цифра на кнопке). `pending` — у компьютера есть копии без `pid`
-    или адреса, а текущая не найдена или без адреса: `locate` может их дописать."""
-    return core.mirror_project_list(state.DB, aid, pid, bridge.LINKS, RESULTS,
-                                    (_place_of, mirror_groups.exclusion_policy, InvalidToken))
+#: Список без обращений к мостам (его берёт и цифра на кнопке). `pending` — у компьютера есть копии без `pid`
+#: или адреса, а текущая не найдена или без адреса: `locate` может их дописать.
+_listing = core.mirror_current_listing
 
 
 def _gone():
@@ -154,10 +136,8 @@ _checks = core.WorkspaceMirrors(code._refuse, _gone, InvalidToken, HTTPException
                                 (CHANGED, BUSY, BAD_PROJECT, BAD_DESTINATION, REENTER))
 
 
-def _pair(request, aid, pid, cid):
-    """(текущая копия, другая копия `cid` той же группы); иначе 404."""
-    _owner(request, aid, pid)
-    return _checks.pair(state.DB, request, aid, pid, cid, project_access.owner)
+#: (текущая копия, другая копия `cid` той же группы); иначе 404.
+_pair = core.mirror_current_pair
 
 
 def _where(row):
@@ -171,34 +151,24 @@ def _exclude(grp, agents):
                                         (code._refuse, _gone, InvalidToken, REENTER))
 
 
-def _groups(aid):
-    return core.workspace_mirror_support(bridge.LINKS.get(aid), GROUPS_CAP, False)
+_groups = core.mirror_groups_available
 
-
-def _reasons(aid):
-    """Причины пропуска просим только у мостов с `hello.mirror_groups`: прежний мост поля не знает."""
-    return {"reasons": True} if _groups(aid) else {}
+#: Причины пропуска просим только у мостов с `hello.mirror_groups`: прежний мост поля не знает.
+_reasons = core.mirror_reason_options
 
 
 _pid = _checks.project
 
 
 async def _ask(request, aid, op, *, timeout=180, background=False, **args):
-    # В обоих направлениях доступ должен оставаться доступом владельца, включая каждый блок данных.
-    # `background` — передача (`_sync`): её разрешение проверено при запуске незапертой сессией, блокировка экрана
-    # по таймеру её не обрывает; выход, гашение сессии, отключение учётки и отзыв компьютера — обрывают.
-    _checks.guard(request, aid, None, background, project_access.owner, code)
-    return await code.ask(request, aid, op, quiet=True, reply_timeout=timeout, while_locked=background, **args)
+    return await execute(core.mirror_guarded_call(request, aid, op, timeout, background, args))
 
 
 async def _listed(request, aid, op, **args):
     """Список файлов копии (`mirror_scan`, `mirror_destination`). Мост без `hello.mirror_groups` при открытой базе
     SQLite отказывает во всём списке (`OLD_SQLITE`) — окно просит обновить мост этого компьютера: новый мост такую
     базу пропускает."""
-    try:
-        return await _ask(request, aid, op, **args)
-    except HTTPException as error:
-        raise _checks.listing_failure(state.DB, aid, error, OLD_SQLITE, _groups) from None
+    return await execute(core.mirror_read_list(request, aid, op, args))
 
 
 def _entries(data, *, missing=False, reasons=None, revisions=None):
@@ -231,13 +201,8 @@ def _next_baseline(source, current, previous, updates, remove):
     return core.next_baseline(source, current or {}, previous or {}, updates, remove)
 
 
-def _private_destination(aid, project):
-    if not core.mirror_private(state.DB, aid, project):
-        raise code._refuse(409, "conflict", "папка назначения открыта другим пользователям Студии")
-
-
-def _can_discover(aid):
-    return core.workspace_mirror_support(bridge.LINKS.get(aid), DISCOVERY_CAP, True)
+_private_destination = core.mirror_require_private
+_can_discover = core.mirror_discovery_available
 
 
 async def _address(request, other, background=False):
@@ -265,24 +230,12 @@ async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None
 
 async def _sync(request, mine, other, selected, progress, comparison=None):
     """Передача по плану `selected`; `comparison` — уже готовая сверка (синхронизация после хода)."""
-    def failed(error):
-        if not isinstance(error, (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error)):
-            raise error
-        _checks.failed(progress, (mine, other), error, False, log)
-
-    try:
-        await execute(core.mirror_transfer_run(request, (mine, other), selected, progress,
-                                               secrets.token_hex(16), comparison, failed))
-    except (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error) as error:
-        failed(error)
-    finally:
-        _release(other["agent"])
+    await execute(core.mirror_sync_copies(request, mine, other, selected, progress, comparison))
 
 
 @router.get("")
 async def list_mirrors(aid: int, pid: str, request: Request):
-    _owner(request, aid, pid)
-    return _listing(aid, pid)
+    return core.mirror_owner_listing(request, aid, pid)
 
 
 @router.post("/locate")
@@ -311,8 +264,7 @@ async def set_exclude(aid: int, pid: str, request: Request, preview: bool = Fals
 
 @router.get("/{cid}")
 async def get(aid: int, pid: str, cid: int, request: Request):
-    mine, other = _pair(request, aid, pid, cid)
-    return _item(mine, _copy(other["id"]))
+    return core.mirror_owner_item(request, aid, pid, cid)
 
 
 @router.post("/{cid}/compare")
@@ -333,8 +285,7 @@ async def sync(aid: int, pid: str, cid: int, request: Request):
 @router.delete("/{cid}", status_code=204)
 async def unlink(aid: int, pid: str, cid: int, request: Request):
     """Только настройка: папка копии остаётся. Осталась одна копия — группа удаляется с ней и с исключениями."""
-    _, other = _pair(request, aid, pid, cid)
-    _checks.remove_copy(state.DB, other, False)
+    core.mirror_unlink_request(request, cid, (aid, pid))
     return Response(status_code=204)
 
 
@@ -358,9 +309,7 @@ def after_turn(request: Request, aid: int, pid: str, place: str, *, expired=Fals
                          (Request, asyncio.get_running_loop, _auto))
 
 
-def _release(destination):
-    if TRANSFERS.get(destination) is asyncio.current_task():
-        del TRANSFERS[destination]
+_release = core.mirror_release_slot
 
 
 async def _auto(request, mine, other, progress, place):
@@ -374,9 +323,8 @@ def _own_copy(request, cid):
     return _checks.owned(state.DB, request, cid, project_access.owner)
 
 
-def _place_of(row):
-    """`{name, folder}` копии для списка; нечитаемо — `reenter`, ещё неизвестно — `unknown`."""
-    return core.mirror_display_address(row, mirror_groups.location, InvalidToken)
+#: `{name, folder}` копии для списка; нечитаемо — `reenter`, ещё неизвестно — `unknown`.
+_place_of = core.mirror_copy_address
 
 
 def _agent(aid):
@@ -384,39 +332,25 @@ def _agent(aid):
 
 
 async def _catalog(request, agent):
-    aid = agent["id"]
-    data = await code.open_without_pin(request, agent, lambda: code.ask(
-        request, aid, "projects", refresh=True, quiet=True, passive=True, reply_timeout=10))
-    return _checks.catalog(data)
+    return await execute(core.mirror_query_catalog(request, agent))
 
 
 async def _inventories(request, agents):
     return await execute(core.mirror_inventory(request, agents))
 
 
-def _path_api(aid):
-    link = bridge.LINKS.get(aid)
-    return ntpath if link is not None and link.hello.get("platform") == "win32" else posixpath
+_path_api = core.mirror_path_api
 
-
-def _choices(row, place, items):
-    """Свободные проекты того же компьютера. Совпадение имени — подсказка, адрес выбирает владелец."""
-    return core.mirror_available_folders(state.DB, row, place.get("name"), _path_api(row["agent"]), items)
-
-
-def _status(row, place, inventories):
-    return core.mirror_status(row, place, inventories, _path_api(row["agent"]), _choices)
+#: Свободные проекты того же компьютера. Совпадение имени — подсказка, адрес выбирает владелец.
+_choices = core.mirror_current_folders
+_status = core.mirror_current_status
 
 
 @all_router.get("")
 async def all_mirrors(request: Request):
     """Все копии компьютеров учётки (компьютер → проект → остальные копии группы): адрес, флажок `auto`,
     «проекта больше нет» (`missing`) по ответу моста, у остальных копий — время синхронизации с этой и ход передачи."""
-    uid = request.state.user.id
-    inventories = await _inventories(request, core.mirror_catalog_agents(state.DB, uid))
-    if not code._session_open(request.state.digest):
-        raise code._refuse(409, "closed", "Сеанс Студии закрыт")
-    return core.mirror_account_map(state.DB, uid, inventories, _place_of, _status, bridge.LINKS, RESULTS)
+    return await execute(core.mirror_account_request(request))
 
 
 @all_router.get("/{cid}/folder")
@@ -432,21 +366,16 @@ async def set_copy_folder(cid: int, request: Request):
 @all_router.put("/{cid}/auto")
 async def set_auto(cid: int, request: Request):
     """«Синхронизировать после хода» копии: после успешного хода в её проекте — в остальные копии группы."""
-    body = await _body(request, Auto)
-    row = _own_copy(request, cid)
-    return _checks.configure(state.DB, RESULTS, row, body)
+    return await execute(core.mirror_auto_request(request, cid))
 
 
 @all_router.delete("/{cid}", status_code=204)
 async def unlink_copy(cid: int, request: Request):
     """Отвязать копию из общего списка — и копию проекта, которого больше нет (переименован или удалён): только
     настройка, папка остаётся. Идёт передача с её участием — 409 `busy`."""
-    row = _own_copy(request, cid)
-    _checks.remove_copy(state.DB, row, True)
+    core.mirror_unlink_request(request, cid, None)
     return Response(status_code=204)
 
 
 async def stop():
-    await execute(core.service_cancel(TRANSFERS.values()))
-    TRANSFERS.clear()
-    RESULTS.clear()
+    await execute(core.mirror_stop_all())

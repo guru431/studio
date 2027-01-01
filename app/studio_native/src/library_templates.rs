@@ -14,7 +14,11 @@ fn execute<'py>(db: &Obj<'py>, query: Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn library_default_list<'py>(db: &Obj<'py>, lang: Obj<'py>, skills: bool) -> PyResult<List<'py>> {
+pub(super) fn library_default_list<'py>(
+    db: &Obj<'py>,
+    lang: Obj<'py>,
+    skills: bool,
+) -> PyResult<List<'py>> {
     let (sql, args) = library_defaults_query(lang, skills);
     let rows = db.run(&sql, args)?;
     if skills {
@@ -109,7 +113,7 @@ pub(super) fn library_edit_skill<'py>(
 }
 
 #[pyfunction]
-fn library_memory_items<'py>(
+pub(super) fn library_memory_items<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     project: &Obj<'py>,
@@ -122,7 +126,7 @@ fn library_memory_items<'py>(
 }
 
 #[pyfunction]
-fn library_memory_ids<'py>(
+pub(super) fn library_memory_ids<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     project: &Obj<'py>,
@@ -136,7 +140,7 @@ fn library_memory_ids<'py>(
 }
 
 #[pyfunction]
-fn library_memory_enabled<'py>(
+pub(super) fn library_memory_enabled<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     project: &Obj<'py>,

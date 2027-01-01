@@ -64,7 +64,7 @@ async fn discover(io: &Io, task: &Value, tools: &Value) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn chat_read_answer(task: Value) -> Task {
+pub(crate) fn chat_read_answer(task: Value) -> Task {
     Task::new(move |io| async move {
         let (tools, blocked, cleaner) = Python::attach(|py| -> PyResult<_> {
             let task = task.bind(py);
@@ -310,7 +310,7 @@ impl End {
 }
 
 #[pyfunction]
-fn chat_run_stream(task: Value) -> Task {
+pub(crate) fn chat_run_stream(task: Value) -> Task {
     Task::new(move |io| async move {
         let pings = Python::attach(|py| {
             py.import("asyncio")?

@@ -38,7 +38,7 @@ fn table_rows<'py>(
     db.call_method1("execute", query.cast::<PyTuple>()?)
 }
 #[pyfunction]
-fn dialog_table_sources<'py>(
+pub(super) fn dialog_table_sources<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     maximum: &Obj<'py>,
@@ -57,7 +57,7 @@ fn dialog_table_sources<'py>(
     visible_tables(&visible, &table_rows(db, task, maximum, false)?)
 }
 #[pyfunction]
-fn dialog_tables_offered<'py>(
+pub(super) fn dialog_tables_offered<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     maximum: &Obj<'py>,
@@ -109,7 +109,7 @@ pub(super) fn dialog_table_audit<'py>(
     )
 }
 #[pyfunction]
-fn dialog_tool_specs<'py>(
+pub(super) fn dialog_tool_specs<'py>(
     task: &Obj<'py>,
     initial: &Bound<'py, PyTuple>,
     modules: Triple<'py>,

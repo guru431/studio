@@ -4,7 +4,7 @@ use crate::{
     gallery_requests::workbench_recording,
     media_requests::{workbench_change, workbench_library_access},
     media_runner::media_job_page,
-    media_staging::owner_jobs,
+    media_staging::{media_result_headers, owner_jobs},
     sqlite::Obj,
     workbench_jobs::queue_space,
     worker_control::expire_staged,
@@ -12,7 +12,7 @@ use crate::{
 };
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PySet, PyString};
 
 #[pyfunction]
 fn workbench_queue(path: &Obj<'_>, uid: &Obj<'_>, inputs: u64) -> PyResult<()> {
@@ -201,6 +201,132 @@ fn workbench_download_result(request: Value, id: Value, file: Value, changed: bo
 }
 
 #[pyfunction]
+fn workbench_archive_chunks<'py>(request: &Obj<'py>, entries: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = request.py();
+    let app = py.import("media_workbench")?;
+    let uid = request.getattr("state")?.getattr("user")?.getattr("id")?;
+    let media = app.getattr("media")?;
+    let options =
+        obj!(py, "strict"=>true, "opener"=>app.getattr("spool")?.getattr("open_regular")?);
+    let chunks = media.call_method(
+        "_zip",
+        (entries, media.call_method1("user_zone", (&uid,))?),
+        Some(&options),
+    )?;
+    let operation = app.getattr("core")?.call_method1(
+        "media_archive_chunks",
+        (
+            chunks,
+            app.getattr("iterate_in_threadpool")?,
+            request,
+            uid,
+            py.None(),
+        ),
+    )?;
+    app.call_method1("stream", (operation,))
+}
+
+fn archive<'py>(request: &Obj<'py>, entries: &Obj<'py>, library: bool) -> PyResult<Obj<'py>> {
+    let py = request.py();
+    let app = py.import("media_workbench")?;
+    let chunks = workbench_archive_chunks(request, entries)?;
+    let headers = if library {
+        let name = app
+            .getattr("media")?
+            .call_method1("disposition", ("media.zip",))?;
+        obj!(py, "Cache-Control"=>"private, no-store", "Content-Disposition"=>name)
+    } else {
+        media_result_headers(py, "media.zip", true)?
+    };
+    app.call_method(
+        "StreamingResponse",
+        (chunks,),
+        Some(&obj!(py, "media_type"=>"application/zip", "headers"=>headers)),
+    )
+}
+
+#[pyfunction]
+fn workbench_library_response(request: Value, items: Value, preview: Option<bool>) -> Task {
+    Task::new(move |io| async move {
+        let result = io
+            .wait(|py| {
+                let app = py.import("media_workbench")?;
+                let root = app.call_method0("library_root")?;
+                let uid = request
+                    .bind(py)
+                    .getattr("state")?
+                    .getattr("user")?
+                    .getattr("id")?;
+                let core = app.getattr("core")?;
+                let aio = app.getattr("asyncio")?;
+                if let Some(preview) = preview {
+                    aio.call_method1(
+                        "to_thread",
+                        (
+                            core.getattr("library_asset_request")?,
+                            root,
+                            uid,
+                            items,
+                            preview,
+                        ),
+                    )
+                } else {
+                    aio.call_method1(
+                        "to_thread",
+                        (core.getattr("library_zip_request")?, root, uid, items),
+                    )
+                }
+            })
+            .await?;
+        Python::attach(|py| {
+            if preview.is_none() {
+                return archive(request.bind(py), result.bind(py), true).map(Bound::unbind);
+            }
+            let (target, fields): (Obj, Bound<PyDict>) = result.extract(py)?;
+            py.import("media_workbench")?
+                .call_method("FileResponse", (target,), Some(&fields))
+                .map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
+fn workbench_result_response(request: Value, ident: Value, file: Value, changed: bool) -> Task {
+    Task::new(move |io| async move {
+        let lookup = Python::attach(|py| {
+            workbench_download_result(request.clone_ref(py), ident, file, changed)
+        });
+        let result = super::workers::nested(&io, lookup).await?;
+        Python::attach(|py| {
+            let (job, zipped, contents): (Obj, bool, Obj) = result.extract(py)?;
+            if zipped {
+                return archive(request.bind(py), &contents, false).map(Bound::unbind);
+            }
+            let (target, size, headers): (Obj, u64, Obj) = contents.extract()?;
+            let check = Bound::new(
+                py,
+                super::files::StreamAccess {
+                    request: request.clone_ref(py),
+                    viewer: job.get_item("owner")?.unbind(),
+                    sections: PySet::new(py, ["media"])?.into_any().unbind(),
+                },
+            )?;
+            let opener = py.import("media_spool")?.getattr("open_regular")?;
+            super::files::media_range_response(
+                &target,
+                size,
+                PyString::new(py, "application/octet-stream").as_any(),
+                request.bind(py),
+                &headers,
+                check.as_any(),
+                Some(opener),
+            )
+            .map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
 fn workbench_transcribe_result(request: Value, id: Value, file: Value) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
@@ -234,6 +360,9 @@ fn workbench_transcribe_result(request: Value, id: Value, file: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(workbench_archive_chunks, m)?)?;
+    m.add_function(wrap_pyfunction!(workbench_library_response, m)?)?;
+    m.add_function(wrap_pyfunction!(workbench_result_response, m)?)?;
     m.add_function(wrap_pyfunction!(workbench_queue, m)?)?;
     m.add_function(wrap_pyfunction!(workbench_list_jobs, m)?)?;
     m.add_function(wrap_pyfunction!(workbench_load_library, m)?)?;

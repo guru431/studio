@@ -131,7 +131,7 @@ pub(crate) fn work_publish<'py>(
 }
 
 #[pyfunction]
-fn work_reminders<'py>(
+pub(super) fn work_reminders<'py>(
     db: &Obj<'py>,
     local_now: &Obj<'py>,
     decode: &Obj<'py>,
@@ -210,7 +210,7 @@ pub(crate) fn work_retry(db: &Obj<'_>, id: &str, revision: i64, now: &Obj<'_>) -
 }
 
 #[pyfunction]
-fn work_next_time<'py>(now: &Obj<'py>, hour: u8, tomorrow: bool) -> PyResult<Obj<'py>> {
+pub(super) fn work_next_time<'py>(now: &Obj<'py>, hour: u8, tomorrow: bool) -> PyResult<Obj<'py>> {
     let py = now.py();
     let mut at = now.call_method(
         "replace",

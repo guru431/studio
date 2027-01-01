@@ -180,7 +180,7 @@ fn audio_receive_worker(work: Value, disconnected: Value, folder: Value) -> Task
 }
 
 #[pyfunction]
-fn office_send_worker(socket: Value, header: Value, data: Value) -> Task {
+pub(crate) fn office_send_worker(socket: Value, header: Value, data: Value) -> Task {
     Task::new(move |io| async move {
         let pair = io
             .wait(|py| {
@@ -323,7 +323,7 @@ pub(crate) async fn run_office_steps(
 }
 
 #[pyfunction]
-fn worker_broker_request(path: Value, services: Option<(String, Value)>) -> Task {
+pub(crate) fn worker_broker_request(path: Value, services: Option<(String, Value)>) -> Task {
     Task::new(move |io| async move {
         let pair = io
             .wait(|py| {

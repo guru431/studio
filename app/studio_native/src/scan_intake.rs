@@ -232,7 +232,7 @@ pub(super) fn scan_finish_lease(
 }
 
 #[pyfunction]
-fn scan_layer_status<'py>(
+pub(super) fn scan_layer_status<'py>(
     uid: i64,
     sid: &V<'py>,
     row: &V<'py>,

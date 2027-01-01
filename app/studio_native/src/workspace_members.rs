@@ -51,7 +51,7 @@ fn workspace_snapshot<'py>(db: &Obj<'py>, uid: i64, now: &Obj<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn workspace_member_event<'py>(
+pub(super) fn workspace_member_event<'py>(
     request: &Obj<'py>,
     row: &Obj<'py>,
     kind: &str,

@@ -19,7 +19,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn project_entry_name<'py>(
+pub(super) fn project_entry_name<'py>(
     raw: &Obj<'py>,
     maximum: usize,
     source: bool,
@@ -67,7 +67,7 @@ pub(super) fn project_preview_access<'py>(
 }
 
 #[pyfunction]
-fn project_insert_entry<'py>(
+pub(super) fn project_insert_entry<'py>(
     db: &Obj<'py>,
     location: Triple<'py>,
     name: &Obj<'py>,
@@ -109,7 +109,7 @@ fn project_insert_entry<'py>(
 }
 
 #[pyfunction]
-fn project_readable(
+pub(super) fn project_readable(
     uid: &Obj<'_>,
     author: &Obj<'_>,
     mid: &Obj<'_>,
@@ -123,7 +123,7 @@ fn project_readable(
 }
 
 #[pyfunction]
-fn project_entry<'py>(
+pub(super) fn project_entry<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     id: &Obj<'py>,
@@ -142,7 +142,7 @@ fn project_entry<'py>(
 }
 
 #[pyfunction]
-fn project_selection_items<'py>(
+pub(super) fn project_selection_items<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     ids: &Obj<'py>,
@@ -165,7 +165,7 @@ fn project_selection_items<'py>(
 }
 
 #[pyfunction]
-fn project_require_folder<'py>(
+pub(super) fn project_require_folder<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     parent: Obj<'py>,
@@ -189,7 +189,7 @@ fn project_require_folder<'py>(
 }
 
 #[pyfunction]
-fn project_import_preview<'py>(
+pub(super) fn project_import_preview<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -223,7 +223,7 @@ fn project_import_preview<'py>(
 }
 
 #[pyfunction]
-fn project_restore_group<'py>(
+pub(super) fn project_restore_group<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -254,7 +254,7 @@ fn project_restore_group<'py>(
 }
 
 #[pyfunction]
-fn project_recycle<'py>(
+pub(super) fn project_recycle<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -268,7 +268,7 @@ fn project_recycle<'py>(
 }
 
 #[pyfunction]
-fn project_purge_expired<'py>(
+pub(super) fn project_purge_expired<'py>(
     db: &Obj<'py>,
     edge: &Obj<'py>,
     expire: &Obj<'py>,
@@ -282,7 +282,7 @@ fn project_purge_expired<'py>(
 }
 
 #[pyfunction]
-fn project_apply_index<'py>(
+pub(super) fn project_apply_index<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,

@@ -13,21 +13,17 @@ async def stop_user(user_id: int) -> None:
     """Всё идущее у пользователя останавливается: задания картинок (картинку, пришедшую после,
     задание выбросит само и освободит карту), ответы чата, ролики у шлюза. Стирание истории,
     удаление и отключение учётки."""
-    with operations.barrier(user_id):
-        await _stop_user(user_id)
+    await execute(core.history_barrier(user_id, False, None))
 
 
 async def _stop_user(user_id: int) -> None:
-    import chat_project_files
-    chat_project_files.stop_uploads(user_id)
-    await lifecycle.run(lifecycle.STOP_USER, user_id)
+    await execute(core.history_stop_jobs(user_id))
 
 
 async def delete_all(user_id: int, *, authorize=None) -> int:
     """Закрыть поколение создания: начатые запросы и фоновые задачи не смогут
     вернуть историю после очистки, новые не смогут писать до её окончания."""
-    with operations.barrier(user_id):
-        return await _delete_all(user_id, authorize=authorize)
+    return await execute(core.history_barrier(user_id, True, authorize))
 
 
 async def _delete_all(user_id: int, *, authorize=None) -> int:

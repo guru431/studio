@@ -114,8 +114,7 @@ def _edit_target(chat_id: str, body: TurnIn):
     return core.chat_edit_target(chat_id, body)
 
 
-def _edit_files(edit: EditTurnIn, history: dict) -> list:
-    return core.chat_edit_files(edit, history)
+_edit_files = core.chat_edit_files
 
 
 @router.delete("/chats/{chat_id}/turns/{user_message_id}", status_code=204)
@@ -123,8 +122,7 @@ async def delete_turn(chat_id: str, user_message_id: str, request: Request):
     return core.chat_delete_turn(request, chat_id, user_message_id)
 
 
-def _cleaner_messages(uid, chat_id, body, atts, model, conn):
-    return core.chat_cleaner_messages(state.DB, uid, chat_id, body, atts, model, conn)
+_cleaner_messages = core.chat_prepare_cleaner
 
 
 @router.post("/chats/{chat_id}/cleaner-preview")
@@ -143,8 +141,7 @@ async def estimate(chat_id: str, body: EstimateIn, request: Request):
     и неотправленные вложения поля ввода — `estimate_tokens`, плюс описания инструментов хода через сервер
     (`_turn_specs`, `spec_tokens`) — по отношению пары (`ratio`); `limit` — окно модели (`model_window`) или None.
     Знания оцениваются без поиска и индексации, как до отправки хода."""
-    uid = request.state.user.id
-    return await _estimated(uid, _chat_row(uid, chat_id), body)
+    return await execute(core.chat_estimate_request(request, chat_id, body))
 
 router.post("/chats/{chat_id}/compact")(compact_chat)
 
@@ -177,7 +174,7 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
     200, как в первый раз: ответ на первый PUT мог не дойти, и страница повторяет его после обрыва связи.
     `error` — слова ошибки страницы («Сервис ответил ошибкой (401)…»): хранятся у ответа со статусом `error`;
     `usage`, `gen_ms`, `total_ms` — токены и время, что страница прочитала сама (повтор итога их не переписывает)."""
-    return await execute(core.chat_put_answer(chat_id, message_id, body, request, lambda: auth.recheck(request)))
+    return await execute(core.chat_direct_answer(chat_id, message_id, body, request))
 
 
 @router.post("/chats/{chat_id}/messages/{message_id}/choose", status_code=204)

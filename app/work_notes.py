@@ -75,46 +75,18 @@ class Event(BaseModel):
     revision: int = Field(0, ge=0)
 
 
-def encode(data):
-    return security.encrypt(core.json_encode(data, ensure_ascii=False, separators=(",", ":")))
-
-
-def decode(blob):
-    try:
-        return core.json_decode(security.decrypt(blob))
-    except (InvalidToken, ValueError):
-        raise HTTPException(409, {"code": "unreadable", "message": "не удалось прочитать запись"}) from None
-
-
-def local_now(uid):
-    return datetime.fromtimestamp(clock.NOW(), media.user_zone(uid))
-
-
-def notify(uid, ident=None):
-    target = "chat?new=1&work=1" + (f"&item={ident}" if ident else "")
-    push.notify_later(uid, {"ru": "Проверьте рабочие записи", "en": "Check your work notes"},
-                      target, f"work-{ident or 'notes'}", title=push.STUDIO)
-
-
-def store(uid):
-    return core.WorkRecords(state.DB, uid, clock.NOW, decode, HTTPException)
+encode = core.work_encode
+decode = core.work_decode
+local_now = core.work_local_now
+notify = core.work_notify
+store = core.work_store
+schedule = core.work_schedule
+save = core.work_save
 
 
 @router.get("")
 async def catalogue(request: Request):
-    uid = request.state.user.id
-    return {"items": store(uid).catalogue(), "today": local_now(uid).date().isoformat()}
-
-
-def schedule(uid, hour):
-    import work_news
-    work_news.allowed()
-    return work_news.next_time(uid, hour)
-
-
-def save(uid, body, ident=None, event=None):
-    return store(uid).save(body, chat_projects, records.document, schedule, encode,
-                           operations.check, notify, id=ident, event=event)
+    return core.work_catalogue(request.state.user.id)
 
 
 @router.post("/items", status_code=201)
@@ -159,9 +131,7 @@ async def evidence(uid, body, query, request):
     return await execute(core.work_find_evidence(uid, body, query, request))
 
 
-def _lookup(reader, uid, bases, queries, today):
-    with reader() as conn:
-        return core.work_lookup(conn, uid, bases, queries, today)
+_lookup = core.work_read_records
 
 
 @router.post("/items/{ident}/brief")

@@ -26,7 +26,7 @@ pub(super) fn catalogue_origin(py: Python<'_>, value: &str) -> PyResult<String> 
 }
 
 #[pyfunction]
-fn catalogue_account(raw: &Value<'_>, uid: &Value<'_>) -> PyResult<String> {
+pub(super) fn catalogue_account(raw: &Value<'_>, uid: &Value<'_>) -> PyResult<String> {
     let py = raw.py();
     let account = (|| -> PyResult<(String, String)> {
         let record = crate::agent_json::json_decode(raw)?.get_item(uid.str()?)?;
@@ -58,7 +58,7 @@ fn catalogue_account(raw: &Value<'_>, uid: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn catalogue_file_route(
+pub(super) fn catalogue_file_route(
     py: Python<'_>,
     base: &str,
     link: &str,
@@ -118,7 +118,7 @@ pub(crate) fn catalogue_headers<'py>(
 }
 
 #[pyfunction(signature=(searches,uid,code,now,torrent=None))]
-fn catalogue_recall<'py>(
+pub(super) fn catalogue_recall<'py>(
     searches: &Dict<'py>,
     uid: &Value<'py>,
     code: &Value<'py>,

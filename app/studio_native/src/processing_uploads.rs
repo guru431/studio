@@ -6,7 +6,7 @@ use crate::{
     audio_lifecycle::{recording_recheck, recording_reserve},
     scan_intake::scan_accept_upload,
     scan_pipeline::scan_uploads,
-    scan_requests::{scan_upload_pages, scan_upload_source},
+    scan_requests::{scan_upload_error, scan_upload_pages, scan_upload_source},
     translation_inputs::translation_file_options,
 };
 use pyo3::IntoPyObjectExt;
@@ -54,7 +54,7 @@ pub(super) async fn discard(io: &Io, uid: i64, mid: &Value) -> PyResult<()> {
 
 #[pyfunction]
 fn scan_submit_files(uid: i64, request: Value) -> Task {
-    Task::new(move |io| async move {
+    let run = move |io: Io| async move {
         let engine =
             Python::attach(|py| scan_upload_source(uid, request.bind(py))?.into_py_any(py))?;
         let files = io
@@ -135,6 +135,14 @@ fn scan_submit_files(uid: i64, request: Value) -> Task {
             app.call_method1("_out", (app.call_method1("_row", (uid, id))?,))
                 .map(Bound::unbind)
         })
+    };
+    crate::processing_api::request(run, |py, e| {
+        if e.is_instance(py, &py.import("documents")?.getattr("DocumentError")?)
+            || e.is_instance(py, &py.import("ocr_render")?.getattr("ScanError")?)
+        {
+            return Err(PyErr::from_value(scan_upload_error(e.value(py).as_any())?));
+        }
+        Err(e)
     })
 }
 

@@ -3,11 +3,5 @@ from markdown_it import MarkdownIt
 from studio_native import core
 
 
-def _join_fragments(state):
-    core.join_fragments(state.tokens)
-
-
-def parser(**options):
-    instance = MarkdownIt("commonmark", options)
-    instance.inline.ruler2.at("fragments_join", _join_fragments)
-    return instance
+_join_fragments = core.markdown_join
+parser = core.markdown_parser

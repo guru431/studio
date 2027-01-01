@@ -88,7 +88,7 @@ fn docx(py: Python<'_>, (document, numbering): (String, String)) -> PyResult<Byt
 }
 
 #[pyfunction]
-fn transcript_docx<'py>(
+pub(super) fn transcript_docx<'py>(
     segments: &Value<'py>,
     title: &str,
     lang: &str,
@@ -102,7 +102,7 @@ fn transcript_docx<'py>(
 }
 
 #[pyfunction]
-fn scan_docx<'py>(
+pub(super) fn scan_docx<'py>(
     pages: &Value<'py>,
     title: &str,
     lang: &str,
@@ -114,7 +114,7 @@ fn scan_docx<'py>(
 }
 
 #[pyfunction]
-fn text_docx<'py>(
+pub(super) fn text_docx<'py>(
     py: Python<'py>,
     text: &str,
     title: &str,
@@ -125,7 +125,7 @@ fn text_docx<'py>(
 }
 
 #[pyfunction]
-fn pairs_docx<'py>(
+pub(super) fn pairs_docx<'py>(
     py: Python<'py>,
     pairs: Vec<[String; 2]>,
     title: &str,
@@ -168,7 +168,7 @@ pub(super) fn translation_render<'py>(
 }
 
 #[pyfunction]
-fn scan_pages_text<'py>(
+pub(super) fn scan_pages_text<'py>(
     pages: &Value<'py>,
     lang: &str,
     english: &Dict<'py>,
@@ -183,7 +183,7 @@ fn scan_pages_text<'py>(
 }
 
 #[pyfunction]
-fn scan_workbook<'py>(
+pub(super) fn scan_workbook<'py>(
     grids: &List<'py>,
     title: &str,
     index: &Value<'py>,
@@ -195,7 +195,7 @@ fn scan_workbook<'py>(
 }
 
 #[pyfunction]
-fn scan_csv<'py>(
+pub(super) fn scan_csv<'py>(
     grids: &List<'py>,
     stem: &str,
     index: &Value<'py>,

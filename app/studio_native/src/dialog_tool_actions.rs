@@ -20,7 +20,7 @@ type Checks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Labels<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn dialog_skill_preview<'py>(
+pub(super) fn dialog_skill_preview<'py>(
     uid: &Obj<'py>,
     text: &Obj<'py>,
     skill_id: &Obj<'py>,
@@ -47,7 +47,7 @@ fn dialog_skill_preview<'py>(
 }
 
 #[pyfunction]
-fn dialog_todo_action<'py>(
+pub(super) fn dialog_todo_action<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     items: &Obj<'py>,

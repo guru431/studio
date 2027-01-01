@@ -25,12 +25,9 @@ log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
 
 
-def _reworded(exc: HTTPException) -> HTTPException:
-    """Отказ `summarize_dialog` или `_busy` словами «Нового диалога с итогом» (`no_compact`, `no_limit`, `nothing`,
-    `busy` пересказа); прочие — как есть."""
-    words = {"no_compact": NO_SUMMARY, "no_limit": NO_LIMIT, "nothing": NOTHING}
-    detail = core.summary_error(exc.detail, words, chat.COMPACTING_BUSY, BUSY)
-    return exc if detail is None else HTTPException(exc.status_code, detail)
+# Отказ `summarize_dialog` или `_busy` словами «Нового диалога с итогом» (`no_compact`, `no_limit`, `nothing`,
+# `busy` пересказа); прочие — как есть.
+_reworded = core.chat_continue_error
 
 
 @router.post("/chats/{chat_id}/continue", status_code=201)

@@ -11,10 +11,206 @@ use crate::{
 };
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 type Pair<'py> = (V<'py>, V<'py>);
 type Quad<'py> = (V<'py>, V<'py>, V<'py>, V<'py>);
 type Settings<'a> = (i32, bool, bool, &'a str, usize, i64, bool);
+
+// Синхронные контексты библиотек не подавляют исключений. Не держим
+// блокировку PDFium во время уменьшения или кодирования готового растра.
+fn managed<'py, T>(context: &V<'py>, run: impl FnOnce(&V<'py>) -> PyResult<T>) -> PyResult<T> {
+    let py = context.py();
+    let value = context.call_method0("__enter__")?;
+    let result = run(&value);
+    match &result {
+        Err(e) => {
+            context.call_method1("__exit__", (e.get_type(py), e.value(py), e.traceback(py)))?
+        }
+        Ok(_) => context.call_method1("__exit__", (py.None(), py.None(), py.None()))?,
+    };
+    result
+}
+
+#[pyfunction]
+fn pdf_scan_count(data: &V<'_>) -> PyResult<usize> {
+    let app = data.py().import("ocr_render")?;
+    managed(&app.getattr("PDFIUM")?, |_| {
+        pdf_count_scan(data, &app.getattr("_open")?)
+    })
+}
+
+#[pyfunction]
+fn pdf_render_scan<'py>(data: &V<'py>, index: &V<'py>, dpi: f64) -> PyResult<V<'py>> {
+    let app = data.py().import("ocr_render")?;
+    let side = app.getattr("MAX_SIDE")?.extract::<usize>()?;
+    let image = managed(&app.getattr("PDFIUM")?, |_| {
+        pdf_read_bitmap(
+            data,
+            index,
+            dpi,
+            side as f64,
+            &app.getattr("_open")?,
+            (
+                app.getattr("pypdfium2")?.getattr("PdfiumError")?,
+                app.getattr("ScanError")?,
+            ),
+            &app.getattr("BROKEN")?,
+        )
+    })?;
+    crate::scan_images::scan_thumbnail(&image, side)
+}
+
+#[pyfunction]
+fn pdf_scan_candidate(page: &V<'_>, text: &str) -> PyResult<bool> {
+    let py = page.py();
+    let minimum = py
+        .import("ocr_render")?
+        .getattr("LAYER_MIN_CHARS")?
+        .extract()?;
+    if crate::pages::has_layer(py, text, minimum) {
+        return Ok(false);
+    }
+    crate::page_images::pdf_has_image(
+        &page.call_method1("get", ("/Resources",))?,
+        0,
+        py.None().bind(py),
+    )
+}
+
+#[pyfunction]
+fn pdf_layout_input<'py>(data: &V<'py>, translate: bool, editor: &V<'py>) -> PyResult<V<'py>> {
+    let py = data.py();
+    let pdfium = py.import("pypdfium2")?;
+    let app = py.import("ocr_render")?;
+    let fonts = vec![
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".to_owned(),
+        "C:/Windows/Fonts/arial.ttf".to_owned(),
+    ];
+    managed(&app.getattr("PDFIUM")?, |_| {
+        managed(&pdfium.call_method1("PdfDocument", (data,))?, |doc| {
+            pdf_layout_document(
+                doc,
+                editor,
+                translate,
+                fonts,
+                &py.import("documents")?.getattr("DocumentError")?,
+            )
+        })
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature=(data, suffix, edit, *, rich=false))]
+fn office_edit_layout<'py>(
+    data: &V<'py>,
+    suffix: &str,
+    edit: &V<'py>,
+    rich: bool,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = data.py();
+    let package = py
+        .import("office_tools")?
+        .call_method1("package", (data,))?;
+    managed(&package, |archive| {
+        crate::file_packages::office_zip_edit(
+            archive,
+            suffix,
+            rich,
+            edit,
+            py.import("documents")?.getattr("W")?.extract()?,
+        )
+    })
+}
+
+#[pyfunction]
+fn pdf_save_writer<'py>(writer: &V<'py>) -> PyResult<V<'py>> {
+    let app = writer.py().import("pdf_tools")?;
+    managed(&app.call_method0("_Output")?, |out| {
+        writer.call_method1("write", (out,))?;
+        out.call_method0("getvalue")
+    })
+}
+
+#[pyfunction]
+fn pdf_export_tables<'py>(reader: &V<'py>, picks: Vec<usize>) -> PyResult<V<'py>> {
+    let py = reader.py();
+    let office = py.import("office_tools")?;
+    let rows = crate::pdf_batches::pdf_table_rows(
+        reader,
+        picks,
+        office.getattr("MAX_CELLS")?.extract()?,
+        &py.import("table_analysis")?.getattr("number")?,
+        &py.import("pdf_tools")?.getattr("PdfToolError")?,
+    )?;
+    office.call_method1("spreadsheet", (rows,))
+}
+
+#[pyfunction]
+fn pdf_spread_request<'py>(
+    source: &V<'py>,
+    reader: &V<'py>,
+    right_first: bool,
+    picks: &V<'py>,
+) -> PyResult<V<'py>> {
+    let py = reader.py();
+    let app = py.import("pdf_tools")?;
+    let output = app.getattr("_Output")?;
+    let data = managed(&output.call0()?, |out| {
+        let pages = app.getattr("core")?.call_method1(
+            "PdfSpreads",
+            (
+                reader.getattr("pages")?,
+                picks,
+                right_first,
+                app.getattr("_write")?,
+            ),
+        )?;
+        app.getattr("ocr_pdf")?.call_method(
+            "build",
+            (source, pages),
+            Some(&obj!(py, "output"=>out)),
+        )
+    })?;
+    output.call_method1("check_size", (data.len()?,))?;
+    Ok(data)
+}
+
+fn image_warnings<'py, T>(app: &V<'py>, run: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    let warnings = app.getattr("warnings")?;
+    managed(&warnings.call_method0("catch_warnings")?, |_| {
+        let warning = app.getattr("Image")?.getattr("DecompressionBombWarning")?;
+        warnings.call_method1("simplefilter", ("error", warning))?;
+        run()
+    })
+}
+
+#[pyfunction]
+fn image_upload_normalize<'py>(raw: &V<'py>, max_pixels: u64, fit: bool) -> PyResult<V<'py>> {
+    let app = raw.py().import("image_upload")?;
+    image_warnings(&app, || {
+        image_normalized(
+            raw,
+            max_pixels,
+            fit,
+            app.getattr("MAX_PIXELS")?.extract()?,
+            &app.getattr("ImageOps")?.getattr("exif_transpose")?,
+            &app.getattr("UploadError")?,
+        )
+    })
+}
+
+#[pyfunction]
+fn image_upload_mask<'py>(raw: &V<'py>, source: &V<'py>) -> PyResult<V<'py>> {
+    let app = raw.py().import("image_upload")?;
+    image_warnings(&app, || {
+        image_mask_input(
+            raw,
+            source,
+            &app.getattr("image_size")?,
+            &app.getattr("UploadError")?,
+        )
+    })
+}
 
 #[pyfunction]
 pub(super) fn document_child_request<'py>(
@@ -183,7 +379,7 @@ fn office_csv_rows<'a>(text: &'a str, delimiter: &V<'_>, error: &V<'_>) -> PyRes
 }
 
 #[pyfunction]
-fn office_sheet_books<'py>(
+pub(super) fn office_sheet_books<'py>(
     data: &V<'py>,
     check_formulas: bool,
     load: &V<'py>,
@@ -290,6 +486,16 @@ fn image_mask_input<'py>(
     }
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(pdf_scan_count, m)?)?;
+    m.add_function(wrap_pyfunction!(pdf_render_scan, m)?)?;
+    m.add_function(wrap_pyfunction!(pdf_scan_candidate, m)?)?;
+    m.add_function(wrap_pyfunction!(pdf_layout_input, m)?)?;
+    m.add_function(wrap_pyfunction!(office_edit_layout, m)?)?;
+    m.add_function(wrap_pyfunction!(pdf_save_writer, m)?)?;
+    m.add_function(wrap_pyfunction!(pdf_export_tables, m)?)?;
+    m.add_function(wrap_pyfunction!(pdf_spread_request, m)?)?;
+    m.add_function(wrap_pyfunction!(image_upload_normalize, m)?)?;
+    m.add_function(wrap_pyfunction!(image_upload_mask, m)?)?;
     m.add_function(wrap_pyfunction!(document_child_request, m)?)?;
     m.add_function(wrap_pyfunction!(pdf_open_scan, m)?)?;
     m.add_function(wrap_pyfunction!(pdf_count_scan, m)?)?;

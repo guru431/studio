@@ -65,20 +65,12 @@ async def reference(user_id: int, voice_id: str) -> tuple[bytes, str]:
 
 
 async def _form(request: Request):
-    fields, data, mime, _name = await execute(core.speech_receive_form(request, AUDIO_MAX, 64 * 1024))
-    return fields, data, mime
+    return await execute(core.voice_form_upload(request))
 
 
 async def _sample(uid: int, fields: dict, data: bytes, mime: str) -> tuple[bytes, float]:
     """Один и тот же WAV и предел длительности для ASR и сохранения образца."""
-    try:
-        return await execute(core.voice_prepare_wave(fields, data, mime))
-    except audio.AudioError as e:
-        raise _bad("audio", str(e)) from None
-    except TimeoutError:
-        log.info("пользователь %d: образец голоса — дольше %d с", uid, BUDGET_SEC)
-        raise HTTPException(504, {"code": "timeout", "message": "образец обрабатывается слишком долго — "
-                                  "попробуйте ещё раз"}) from None
+    return await execute(core.voice_prepare_request(uid, fields, data, mime))
 
 
 @router.post("/transcribe")
@@ -86,11 +78,7 @@ async def transcribe(request: Request):
     """Текст будущего образца до сохранения и `upload` — его подготовленный WAV, как у prepare-sample: редактор
     сохраняет образец по нему, не загружая файл второй раз. Без текста — ни истории, ни media; хранилище
     недоступно — текст без `upload` (сохранение подготовит образец само)."""
-    try:
-        return await execute(core.voice_transcribe_draft(request.state.user.id, request))
-    except TimeoutError:
-        raise HTTPException(504, {"code": "timeout", "message": "не успел распознать образец — попробуйте ещё раз "
-                                  "или введите текст вручную"}) from None
+    return await execute(core.voice_transcribe_draft(request.state.user.id, request))
 
 
 @router.post("", status_code=201)
@@ -106,10 +94,7 @@ async def list_voices(request: Request):
 
 @router.get("/{voice_id}")
 async def get_voice(voice_id: str, request: Request):
-    uid = request.state.user.id
-    row = _row(uid, voice_id)
-    samples = _samples(uid, voice_id)
-    return core.voice_details(row, samples, _revision(row, samples))
+    return core.voice_read_details(request.state.user.id, voice_id)
 
 
 def _samples(uid, voice_id):
@@ -120,11 +105,7 @@ def _samples(uid, voice_id):
 _revision = core.voice_revision
 
 
-def _title(value: str) -> str:
-    try:
-        return core.voice_title(value, NAME_MAX)
-    except ValueError as exc:
-        raise _bad(*exc.args) from None
+_title = core.voice_sample_title_input
 
 
 class VoiceIn(BaseModel):
@@ -168,8 +149,7 @@ async def prepare_sample(request: Request):
 
 async def _draft_of(uid: int, wav: bytes, duration: float) -> str:
     """WAV образца — в media без ссылки; токен на DRAFT_SEC для batch. media.StorageError — как есть."""
-    mid = await media.save_async(uid, wav, "audio/wav", "voice-sample.wav")
-    return security.encrypt(core.voice_draft_payload(uid, mid, duration, clock.NOW(), DRAFT_SEC)).decode("ascii")
+    return await execute(core.voice_save_draft(uid, wav, duration))
 
 
 def _draft(uid: int, token: str):
@@ -178,26 +158,18 @@ def _draft(uid: int, token: str):
 
 @router.post("/discard-samples", status_code=204)
 async def discard_samples(body: DraftsIn, request: Request):
-    uid = request.state.user.id
-    core.voice_discard_drafts(state.DB, uid, body.uploads, lambda token: _draft(uid, token))
+    core.voice_discard_request(request.state.user.id, body.uploads)
     return Response(status_code=204)
 
 
 @router.put("/{voice_id}/batch")
 async def save_batch(body: BatchIn, request: Request, voice_id: str = Path(pattern=r"^[0-9a-f]{32}$")):
-    uid = request.state.user.id
-    core.voice_commit_batch(state.DB, uid, voice_id, body, lambda token: _draft(uid, token), lambda: uuid.uuid4().hex)
-    log.info("пользователь %d: голос %s сохранён", uid, voice_id[:8])
-    return _out(_row(uid, voice_id))
+    return core.voice_save_request(request.state.user.id, voice_id, body, True)
 
 
 @router.patch("/{voice_id}")
 async def rename_voice(voice_id: str, body: VoiceIn, request: Request):
-    uid = request.state.user.id
-    _row(uid, voice_id)
-    name = _title(body.name)
-    core.voice_update_name(state.DB, name, voice_id, uid)
-    return _out(_row(uid, voice_id))
+    return core.voice_save_request(request.state.user.id, voice_id, body, False)
 
 
 @router.post("/{voice_id}/samples", status_code=201)
@@ -223,9 +195,7 @@ async def edit_sample(voice_id: str, sample_id: str, body: SampleIn, request: Re
 async def delete_sample(voice_id: str, sample_id: str, request: Request):
     """Образец — в корзину (`voice_sample_trash`, trash.py); строка и файл — до `purge_sample`. Последний живой — 422;
     выбранный для озвучки — выбор переходит к первому живому."""
-    uid = request.state.user.id
-    core.voice_change_sample(state.DB, uid, voice_id, sample_id, None)
-    log.info("пользователь %d: образец голоса %s в корзине", uid, voice_id[:8])
+    core.voice_trash_request(request.state.user.id, voice_id, sample_id)
     return Response(status_code=204)
 
 
@@ -237,9 +207,7 @@ def sample_title(row) -> str:
 
 def restoring(user_id: int, ids: "list[str]") -> None:
     """Перед «Вернуть» образца (trash.py): у голоса стало бы больше SAMPLES_MAX живых — 409 `samples`."""
-    if not core.voice_can_restore(state.DB, user_id, ids, _row, SAMPLES_MAX):
-        raise HTTPException(409, {"code": "samples", "message": (
-            f"у голоса уже {SAMPLES_MAX} образцов — удалите лишний, чтобы вернуть этот")})
+    core.voice_restore_check(user_id, ids)
 
 
 async def purge_sample(user_id: int, item_id: str) -> None:
@@ -274,10 +242,7 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
 @router.delete("/{voice_id}", status_code=204)
 async def delete_voice(voice_id: str, request: Request):
     """Голос — в корзину (`deleted`, trash.py); образцы и их файлы — до `purge`."""
-    uid = request.state.user.id
-    _row(uid, voice_id)
-    core.voice_move_to_trash(state.DB, clock.NOW(), voice_id)
-    log.info("пользователь %d: голос %s в корзине", uid, voice_id[:8])
+    core.voice_trash_request(request.state.user.id, voice_id, None)
     return Response(status_code=204)
 
 

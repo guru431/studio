@@ -190,7 +190,13 @@ impl WorkRecords {
 #[pymethods]
 impl WorkRecords {
     #[new]
-    fn new(db: Py<PyAny>, uid: i64, now: Py<PyAny>, decode: Py<PyAny>, error: Py<PyAny>) -> Self {
+    pub(super) fn new(
+        db: Py<PyAny>,
+        uid: i64,
+        now: Py<PyAny>,
+        decode: Py<PyAny>,
+        error: Py<PyAny>,
+    ) -> Self {
         Self {
             db,
             uid,
@@ -288,7 +294,7 @@ impl WorkRecords {
 
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(body, projects, document, schedule, encode, check, notify, *, id=None, event=None))]
-    fn save<'py>(
+    pub(super) fn save<'py>(
         &self,
         body: &Obj<'py>,
         projects: &Obj<'py>,

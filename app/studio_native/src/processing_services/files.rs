@@ -2,8 +2,9 @@
 use crate::{
     async_task::{Task, Value},
     media_persistence::{media_archive_access, media_file_response},
-    media_requests::{media_viewer_access, workbench_finish_input},
+    media_requests::{media_transfer_plan, media_viewer_access, workbench_finish_input},
     processing_flows::media_delivery::copy_input,
+    sqlite::Obj,
     workbench_jobs::media_upload_plan,
     workbench_upload::media_close_upload,
 };
@@ -124,6 +125,114 @@ fn media_prepare_file(
             (file, size, mime, headers, viewer).into_py_any(py)
         })
     })
+}
+
+#[pyclass(module = "studio_native._core")]
+pub(super) struct StreamAccess {
+    pub request: Value,
+    pub viewer: Value,
+    pub sections: Value,
+}
+
+#[pymethods]
+impl StreamAccess {
+    fn __call__<'py>(&self, py: Python<'py>) -> PyResult<Obj<'py>> {
+        let digest = self.request.bind(py).getattr("state")?.getattr("digest")?;
+        py.import("lock_policy")?
+            .call_method1("stream_live", (digest, &self.viewer, &self.sections))
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature=(file, size, mime, request, headers, live, *, opener=None))]
+pub(super) fn media_range_response<'py>(
+    file: &Obj<'py>,
+    size: u64,
+    mime: &Obj<'py>,
+    request: &Obj<'py>,
+    headers: &Obj<'py>,
+    live: &Obj<'py>,
+    opener: Option<Obj<'py>>,
+) -> PyResult<Obj<'py>> {
+    let py = request.py();
+    let app = py.import("media")?;
+    let (status, start, length, fields) = media_transfer_plan(request, size, headers)?;
+    let options = obj!(py, "status_code"=>status, "headers"=>fields);
+    if status == 416 {
+        return app.call_method("Response", (), Some(&options));
+    }
+    let reader = app.call_method1("_read", (file, start, length, opener))?;
+    let chunks = app.call_method1("checked_chunks", (reader, live))?;
+    options.set_item("media_type", mime)?;
+    app.call_method("StreamingResponse", (chunks,), Some(&options))
+}
+
+#[pyfunction]
+fn media_serve_response(
+    uid: i64,
+    id: Value,
+    request: Value,
+    thumb: bool,
+    options: (Option<String>, bool, bool, String),
+    live: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let lookup = Python::attach(|py| {
+            media_prepare_file(
+                uid,
+                id,
+                request.clone_ref(py),
+                thumb,
+                options,
+                live.is_none(py),
+            )
+        });
+        let result = super::workers::nested(&io, lookup).await?;
+        Python::attach(|py| {
+            let result = result.bind(py);
+            let audience = result.get_item(4)?;
+            let check = if audience.is_none() {
+                live
+            } else {
+                Py::new(
+                    py,
+                    StreamAccess {
+                        request: request.clone_ref(py),
+                        viewer: audience.get_item(0)?.unbind(),
+                        sections: audience.get_item(1)?.unbind(),
+                    },
+                )?
+                .into_any()
+            };
+            media_range_response(
+                &result.get_item(0)?,
+                result.get_item(1)?.extract()?,
+                &result.get_item(2)?,
+                request.bind(py),
+                &result.get_item(3)?,
+                check.bind(py),
+                None,
+            )
+            .map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
+fn input_name<'py>(request: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let app = request.py().import("media_workbench")?;
+    let name = request
+        .getattr("headers")?
+        .call_method1("get", ("x-studio-filename", ""))?;
+    app.call_method1("relative", (app.call_method1("unquote", (name,))?,))
+}
+
+#[pyfunction]
+fn workbench_receive_file(py: Python<'_>, request: Value, ident: Value) -> PyResult<Task> {
+    let filename = py
+        .import("functools")?
+        .call_method1("partial", (wrap_pyfunction!(input_name, py)?, &request))?;
+    Ok(workbench_upload_input(request, ident, filename.unbind()))
 }
 
 #[pyfunction]
@@ -250,6 +359,9 @@ fn workbench_result_bytes(path: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(workbench_receive_file, m)?)?;
+    m.add_function(wrap_pyfunction!(media_range_response, m)?)?;
+    m.add_function(wrap_pyfunction!(media_serve_response, m)?)?;
     m.add_function(wrap_pyfunction!(media_prepare_archive, m)?)?;
     m.add_function(wrap_pyfunction!(media_prepare_file, m)?)?;
     m.add_function(wrap_pyfunction!(workbench_upload_input, m)?)?;

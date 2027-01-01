@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn account_label<'py>(
+pub(super) fn account_label<'py>(
     db: &Obj<'py>,
     label: &Obj<'py>,
     digest: &Obj<'py>,
@@ -44,7 +44,7 @@ pub(super) fn account_delete(db: &Obj<'_>, uid: i64, sequence: &str) -> PyResult
 }
 
 #[pyfunction]
-fn account_last_admin<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn account_last_admin<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT 1 FROM users WHERE id = ? AND is_admin=1 AND disabled=0 AND ldap_guid IS NULL AND NOT \
         EXISTS (SELECT 1 FROM users WHERE is_admin=1 AND disabled=0 AND ldap_guid IS NULL AND id != \
         ?)", (uid, uid))
@@ -86,7 +86,7 @@ pub(super) fn account_remove_share<'py>(
 }
 
 #[pyfunction]
-fn account_link_count<'py>(
+pub(super) fn account_link_count<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     file_time: &Obj<'py>,
@@ -188,7 +188,7 @@ pub(super) fn admin_present_users<'py>(db: &Obj<'py>, now: f64, since: f64) -> P
 }
 
 #[pyfunction]
-fn directory_enabled_accounts<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn directory_enabled_accounts<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.all(
         "SELECT id, ldap_guid FROM users WHERE ldap_guid IS NOT NULL AND disabled=0",
         (),

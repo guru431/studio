@@ -274,7 +274,7 @@ pub(super) fn socks_reply(data: &[u8]) -> PyResult<Option<usize>> {
 }
 
 #[pyfunction]
-fn broker_ips<'py>(
+pub(super) fn broker_ips<'py>(
     result: &Value<'py>,
     public: bool,
     public_ip: &Value<'py>,

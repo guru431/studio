@@ -427,6 +427,17 @@ pub(super) fn translation_heads(py: Python<'_>, lang: &str) -> PyResult<[String;
     Ok([labels.word("Исходник")?, labels.word("Перевод")?])
 }
 
+pub(super) fn table_heading(py: Python<'_>, lang: &str) -> PyResult<String> {
+    let exports = py.import("exports")?;
+    let english = exports.getattr("ENGLISH")?;
+    let labels = Labels {
+        lang,
+        english: english.cast()?,
+        server_word: &exports.getattr("server_word")?,
+    };
+    labels.word("Таблица {}")
+}
+
 #[pyfunction]
 pub fn scan_sections<'py>(
     pages: &Value<'py>,
@@ -492,19 +503,21 @@ pub fn export_parts<'py>(
 
 #[pyfunction]
 pub fn chat_markdown(py: Python<'_>, parts: Vec<(String, String)>) -> String {
-    py.detach(|| {
-        let mut out = String::new();
-        for (i, (kind, text)) in parts.into_iter().enumerate() {
-            if i > 0 {
-                out.push_str("\n\n");
-            }
-            if kind == "md" {
-                out.push_str(&text);
-            } else {
-                out.push_str(&literal(&text));
-            }
+    py.detach(|| render_markdown(parts))
+}
+
+pub(super) fn render_markdown(parts: Vec<(impl AsRef<str>, String)>) -> String {
+    let mut out = String::new();
+    for (i, (kind, text)) in parts.into_iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n\n");
         }
-        out.push('\n');
-        out
-    })
+        if kind.as_ref() == "md" {
+            out.push_str(&text);
+        } else {
+            out.push_str(&literal(&text));
+        }
+    }
+    out.push('\n');
+    out
 }

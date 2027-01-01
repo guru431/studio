@@ -13,13 +13,13 @@ use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn bridge_session_device(db: &Obj<'_>, digest: &str) -> PyResult<String> {
+pub(super) fn bridge_session_device(db: &Obj<'_>, digest: &str) -> PyResult<String> {
     let row = db.one("SELECT mobile FROM sessions WHERE digest = ?", (digest,))?;
     agent_device_name(&row, digest)
 }
 
 #[pyfunction]
-fn bridge_record_event<'py>(
+pub(super) fn bridge_record_event<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     aid: &Obj<'py>,
@@ -137,7 +137,7 @@ pub(super) fn bridge_replacement_losses<'py>(
 }
 
 #[pyfunction]
-fn bridge_install_command<'py>(
+pub(super) fn bridge_install_command<'py>(
     digest: &Obj<'py>,
     issued: &Obj<'py>,
     origin: &str,
@@ -184,7 +184,7 @@ pub(super) fn bridge_validate_install<'py>(
 }
 
 #[pyfunction]
-fn cli_vision_setting<'py>(db: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn cli_vision_setting<'py>(db: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
     let row = db.one("SELECT vision_model FROM studio_android WHERE id=1", ())?;
     if row.is_truthy()? {
         Ok(Some(row.get_item(0)?))
@@ -194,7 +194,7 @@ fn cli_vision_setting<'py>(db: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
 }
 
 #[pyfunction]
-fn cli_authorize_request<'py>(
+pub(super) fn cli_authorize_request<'py>(
     db: &Obj<'py>,
     link: &Obj<'py>,
     turn: &Obj<'py>,

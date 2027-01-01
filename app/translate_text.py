@@ -214,7 +214,4 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
     не готовый перевод. `remote` — контекст Cleaner записи: кусок идёт в шлюз Cleaner (подключение через Cleaner).
     `glossary` — все пары учётки: в указание — только встретившиеся в куске (`terms`); `tone` — ключ TONES."""
     system = chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, system_override)
-    try:
-        return await execute(core.translation_stream_chunk(conn, model, text, system, remote, on_delta, context))
-    except (upstream.UpstreamRefused, httpx.HTTPError, HTTPException) as e:
-        raise core.document_transport_error(e, conn, False, remote is not None) from None
+    return await execute(core.translation_stream_chunk(conn, model, text, system, remote, on_delta, context))

@@ -58,16 +58,8 @@ async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 <<
     return await execute(core.reference_fetch(url, auth, (params, body, headers), raw, limit, missing))
 
 
-def period(q):
-    if not core.reference_period(q.start, q.end):
-        error("Укажите период до года")
-
-
-def relative_period(action, q, uid):
-    try:
-        core.reference_timespan(action, q, lambda: datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).date())
-    except ValueError as exc:
-        error(str(exc))
+period = core.reference_require_period
+relative_period = core.reference_set_period
 
 
 async def xml_days(q, urls):

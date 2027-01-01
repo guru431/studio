@@ -61,7 +61,7 @@ pub(super) fn push_headers<'py>(
 }
 
 #[pyfunction]
-fn notice_visible(
+pub(super) fn notice_visible(
     screens: &Dict<'_>,
     now: &Value<'_>,
     lifetime: f64,
@@ -133,7 +133,7 @@ pub(super) fn smtp_apply<'py>(config: &Dict<'py>, previous: &Dict<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn mail_invite_links(
+pub(super) fn mail_invite_links(
     token: &str,
     configured: Option<&str>,
     origin: &str,

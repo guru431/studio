@@ -3,14 +3,17 @@
 use super::proxy::{header, write};
 use crate::{
     async_task::{Io, Task, Value},
+    broker_policy::broker_tunnel_tasks,
     broker_session::{broker_client, broker_finish, broker_forward, broker_open, broker_outbound},
-    broker_wire::service_packet,
+    broker_wire::{broker_ips, service_packet},
+    sqlite::Obj,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyEOFError, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytesMethods;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PySet};
 use sha2::{Digest, Sha256};
 
 #[pyfunction]
@@ -255,6 +258,61 @@ fn broker_admit_client(broker: Value, reader: Value, writer: Value) -> Task {
 }
 
 #[pyfunction]
+fn broker_lookup_host(host: Value, port: Value, public: bool) -> Task {
+    Task::new(move |io| async move {
+        let rows = io
+            .wait(|py| {
+                let app = py.import("media_broker")?;
+                let event_loop = app.getattr("asyncio")?.call_method0("get_running_loop")?;
+                let options = obj!(py, "type"=>app.getattr("socket")?.getattr("SOCK_STREAM")?);
+                event_loop.call_method("getaddrinfo", (host, port), Some(&options))
+            })
+            .await?;
+        Python::attach(|py| {
+            let check = py.import("media_broker")?.getattr("public_ip")?;
+            broker_ips(rows.bind(py), public, &check)?.into_py_any(py)
+        })
+    })
+}
+
+#[pyfunction]
+fn broker_start_server(broker: Value) -> Task {
+    Task::new(move |io| async move {
+        let server = io
+            .wait(|py| {
+                let app = py.import("media_broker")?;
+                let aio = app.getattr("asyncio")?;
+                let instance = broker.bind(py);
+                instance.setattr("loop", aio.call_method0("get_running_loop")?)?;
+                let options =
+                    obj!(py, "path"=>instance.getattr("socket")?, "limit"=>app.getattr("HEADERS")?);
+                aio.call_method(
+                    "start_unix_server",
+                    (instance.getattr("accept")?,),
+                    Some(&options),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            broker.bind(py).setattr("server", server)?;
+            broker
+                .bind(py)
+                .getattr("socket")?
+                .call_method1("chmod", (0o600,))?;
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn broker_cancel_tunnels(tunnels: &Bound<'_, PyDict>, token: &Obj<'_>) -> PyResult<()> {
+    for task in broker_tunnel_tasks(tunnels, token)? {
+        task.call_method0("cancel")?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
 fn broker_shutdown(broker: Value) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
@@ -351,6 +409,45 @@ async fn forward(
 }
 
 #[pyfunction]
+fn accept_tunnel(
+    py: Python<'_>,
+    clients: Value,
+    path: Value,
+    key: Value,
+    reader: Value,
+    writer: Value,
+) -> PyResult<Obj<'_>> {
+    let task = worker_forward_client(clients, path, key, reader, writer);
+    py.import("studio_native")?
+        .call_method1("execute", (Py::new(py, task)?,))
+}
+
+#[pyfunction]
+fn worker_proxy_socket(path: Value) -> Task {
+    Task::new(move |io| async move {
+        let (clients, key) = Python::attach(|py| -> PyResult<_> {
+            let key = py.import("secrets")?.call_method1("token_urlsafe", (32,))?;
+            Ok((PySet::empty(py)?.unbind(), key.unbind()))
+        })?;
+        let server = io
+            .wait(|py| {
+                let accept = py.import("functools")?.call_method1(
+                    "partial",
+                    (wrap_pyfunction!(accept_tunnel, py)?, &clients, path, &key),
+                )?;
+                py.import("asyncio")?
+                    .call_method1("start_server", (accept, "127.0.0.1", 0))
+            })
+            .await?;
+        Python::attach(|py| {
+            server.bind(py).setattr("tunnels", clients)?;
+            server.bind(py).setattr("service_key", key)?;
+            Ok(server)
+        })
+    })
+}
+
+#[pyfunction]
 fn worker_forward_client(
     clients: Value,
     path: Value,
@@ -390,6 +487,10 @@ fn worker_forward_client(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(broker_lookup_host, m)?)?;
+    m.add_function(wrap_pyfunction!(broker_start_server, m)?)?;
+    m.add_function(wrap_pyfunction!(broker_cancel_tunnels, m)?)?;
+    m.add_function(wrap_pyfunction!(worker_proxy_socket, m)?)?;
     m.add_function(wrap_pyfunction!(broker_admit_client, m)?)?;
     m.add_function(wrap_pyfunction!(broker_shutdown, m)?)?;
     m.add_function(wrap_pyfunction!(broker_service_request, m)?)?;

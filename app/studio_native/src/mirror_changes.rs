@@ -189,7 +189,7 @@ pub(super) fn mirror_peers<'py>(rows: &Value<'py>, source: i64) -> PyResult<List
 }
 
 #[pyfunction]
-fn mirror_status(
+pub(super) fn mirror_status(
     row: &Value<'_>,
     place: &Value<'_>,
     inventories: &Dict<'_>,

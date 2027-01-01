@@ -249,7 +249,7 @@ pub(super) fn scan_edit_page<'py>(
 }
 
 #[pyfunction]
-fn scan_recover(
+pub(super) fn scan_recover(
     db: &Obj<'_>,
     lease_key: &str,
     lease_lost: &Obj<'_>,

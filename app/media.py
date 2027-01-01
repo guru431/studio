@@ -23,7 +23,6 @@
   размер записи — в её локальном заголовке (первым проходом по файлу), без дескриптора данных.
 """
 import asyncio
-import contextlib
 import logging
 import os
 import re
@@ -39,7 +38,6 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool
 
-import async_file
 import clock
 import lock_policy
 import operations
@@ -185,11 +183,7 @@ async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, dow
 
 async def save_temporary(user_id: int, path: Path, mime: str, download_name: str, max_bytes: int) -> str:
     """Готовый MP3 или MP4. До удаления временного файла дождаться уже начатого чтения."""
-    reader = core.RecordingPlayback(path)
-    try:
-        return await save_stream(user_id, stream(core.media_recording_chunks(reader)), mime, download_name, max_bytes)
-    finally:
-        await async_file.file_io(reader.close)
+    return await execute(core.media_save_temporary(user_id, path, mime, download_name, max_bytes))
 
 
 # ---- чтение и удаление -----------------------------------------------------
@@ -324,8 +318,7 @@ WRITERS: set[asyncio.Task] = set()
 
 
 async def settle():
-    if pending := REMOVING | WRITERS:
-        await asyncio.wait(pending, timeout=5)
+    await execute(core.media_close_pending())
 
 
 async def delete_async(user_id: int, media_id: str, *, video_attempt: str | None = None) -> None:
@@ -388,22 +381,13 @@ ZipWriter = core.MediaZipWriter
 
 
 def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False, opener=None):
-    for _, block in _zip_chunks(entries, zone, strict=strict, opener=opener):
-        yield block
+    yield from core.media_zip_stream(entries, zone, strict, opener, False)
 
 
 def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False, opener=None):
     """ZIP_STORED на лету; Starlette крутит обычный генератор в пуле потоков. Файла уже нет —
     пропускается; шара оборвала чтение — исключение без пути: ответ рвётся, браузер покажет сбой."""
-    def read(file):
-        return open_summed(file, opener=opener) if opener else open_summed(file)
-
-    try:
-        with contextlib.closing(core.MediaArchive(entries, ZipWriter(zone), read, strict, CHUNK, StorageError)) as blocks:
-            yield from blocks
-    except OSError:
-        log.warning("archive: хранилище оборвало чтение")
-        raise StorageError("хранилище оборвало чтение") from None
+    yield from core.media_zip_stream(entries, zone, strict, opener, True)
 
 
 @router.post("/media/archives")
@@ -415,10 +399,7 @@ async def create_archive(body: ArchiveIn, request: Request):
 
 @router.get("/media/archives/{token}")
 async def get_archive(token: str, request: Request):
-    uid = request.state.user.id
-    blocks, headers, selection = await execute(core.media_open_selection(uid, token))
-    chunks = core.media_archive_chunks(blocks, iterate_in_threadpool, request, uid, selection)
-    return StreamingResponse(stream(chunks), media_type="application/zip", headers=headers)
+    return await execute(core.media_archive_response(request.state.user.id, token, request))
 
 
 @router.get("/media/{media_id}")
@@ -428,18 +409,8 @@ async def get_media(media_id: str, request: Request, thumb: str = "", download: 
 
 async def serve(uid: int, media_id: str, request: Request, *, thumb: str = "", download: str = "",
                 filename: str | None = None, cache: str = "private, max-age=86400", live=None, attachment=False):
-    file, size, mime, headers, audience = await execute(core.media_prepare_file(
-        uid, media_id, request, thumb == "1", (filename, attachment, download == "1", cache), live is None))
-    if audience is not None:
-        viewer, sections = audience
-        def live():
-            return lock_policy.stream_live(request.state.digest, viewer, sections)
-    return ranged_file(file, size, mime, request, headers, live)
+    return await execute(core.media_serve_response(
+        uid, media_id, request, thumb == "1", (filename, attachment, download == "1", cache), live))
 
 
-def ranged_file(file, size, mime, request, headers, live, *, opener=None):
-    status, start, length, fields = core.media_transfer_plan(request, size, headers)
-    if status == 416:
-        return Response(status_code=status, headers=fields)
-    return StreamingResponse(checked_chunks(_read(file, start, length, opener), live), status_code=status,
-                             media_type=mime, headers=fields)
+ranged_file = core.media_range_response

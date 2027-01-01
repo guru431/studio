@@ -49,7 +49,7 @@ pub(super) fn version_files(root: &Path, name: &str) -> Vec<String> {
 }
 
 #[pyfunction]
-fn prompt_version_files<'py>(
+pub(super) fn prompt_version_files<'py>(
     name: &str,
     rules: &Dict<'py>,
     directory: &Value<'py>,

@@ -43,7 +43,7 @@ pub(super) fn photo_cancel_series<'py>(
 }
 
 #[pyfunction]
-fn photo_delete_record<'py>(
+pub(super) fn photo_delete_record<'py>(
     db: &V<'py>,
     uid: i64,
     ident: &V<'py>,

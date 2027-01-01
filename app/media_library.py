@@ -22,17 +22,13 @@ class Conflict(Exception):
     pass
 
 
-def directory(root, uid):
-    return root / "library" / str(int(uid))
+directory = core.spool_owner_folder
+read = core.spool_owner_entries
 
 
 def file_path(root, uid, ident):
     # Files published before a data mount was configured remain readable in place.
     return core.library_file_path(root, uid, ident, directory, spool.storage)
-
-
-def read(root, uid):
-    return spool.read(directory(root, uid) / "index.json", {})
 
 
 def usage(entries):
@@ -65,10 +61,7 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
 
 def selected(entries, ids):
     """Only siblings can be selected together. Include descendants once for ZIP and delete."""
-    try:
-        return core.library_selected(entries, ids)
-    except ValueError:
-        raise Conflict() from None
+    return core.library_checked_selection(entries, ids)
 
 
 def change(root, uid, action, ids=(), parent="", name=""):

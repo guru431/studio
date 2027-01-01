@@ -267,7 +267,7 @@ pub(super) fn speech_export_check(
 }
 
 #[pyfunction]
-fn speech_trash_chat(
+pub(super) fn speech_trash_chat(
     db: &V<'_>,
     uid: &V<'_>,
     cid: &V<'_>,

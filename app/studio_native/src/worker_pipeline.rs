@@ -15,6 +15,45 @@ type Value<'py> = Bound<'py, PyAny>;
 type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
+enum MergeProgress {
+    Callbacks { reset: Py<PyAny>, tail: Py<PyAny> },
+    File(Py<PyAny>),
+}
+
+impl MergeProgress {
+    fn reset(&self, py: Python<'_>) -> PyResult<()> {
+        match self {
+            Self::Callbacks { reset, .. } => reset.bind(py).call0()?,
+            Self::File(path) => {
+                path.bind(py)
+                    .call_method("unlink", (), Some(&obj!(py, "missing_ok"=>true)))?
+            }
+        };
+        Ok(())
+    }
+
+    fn tail<'py>(&self, py: Python<'py>) -> PyResult<Value<'py>> {
+        let path = match self {
+            Self::Callbacks { tail, .. } => return tail.bind(py).call0(),
+            Self::File(path) => path,
+        };
+        let stream = py
+            .import("media_spool")?
+            .call_method1("open_regular", (path,))?;
+        let result = (|| {
+            let size: u64 = py
+                .import("os")?
+                .call_method1("fstat", (stream.call_method0("fileno")?,))?
+                .getattr("st_size")?
+                .extract()?;
+            stream.call_method1("seek", (size.saturating_sub(2048),))?;
+            stream.call_method1("read", (2048,))
+        })();
+        stream.call_method0("close")?;
+        result
+    }
+}
+
 #[pyclass]
 struct WorkerTracker {
     progress: TransferProgress,
@@ -22,21 +61,31 @@ struct WorkerTracker {
     finished: Py<PyDict>,
     #[pyo3(get, set)]
     track: Option<Py<PyDict>>,
-    reset: Py<PyAny>,
-    tail: Py<PyAny>,
+    merge: MergeProgress,
+}
+
+impl WorkerTracker {
+    fn with_progress(status: &Dict<'_>, merge: MergeProgress) -> PyResult<Self> {
+        Ok(Self {
+            progress: TransferProgress::new(status)?,
+            finished: PyDict::new(status.py()).unbind(),
+            track: None,
+            merge,
+        })
+    }
+}
+
+#[pyfunction]
+fn worker_progress_tracker(path: &Value<'_>, status: &Dict<'_>) -> PyResult<WorkerTracker> {
+    let file = path.call_method1("joinpath", (".merge-progress",))?;
+    WorkerTracker::with_progress(status, MergeProgress::File(file.unbind()))
 }
 
 #[pymethods]
 impl WorkerTracker {
     #[new]
     fn new(status: &Dict<'_>, reset: Py<PyAny>, tail: Py<PyAny>) -> PyResult<Self> {
-        Ok(Self {
-            progress: TransferProgress::new(status)?,
-            finished: PyDict::new(status.py()).unbind(),
-            track: None,
-            reset,
-            tail,
-        })
+        Self::with_progress(status, MergeProgress::Callbacks { reset, tail })
     }
 
     #[getter]
@@ -64,7 +113,7 @@ impl WorkerTracker {
         let track = self.track.as_ref().map(|v| v.bind(py));
         let (handled, reset, completed) = self.progress.accept(py, line, index, total, track)?;
         if reset {
-            self.reset.bind(py).call0()?;
+            self.merge.reset(py)?;
         }
         // after_move повторяется при --no-overwrites. Первая привязка остаётся владельцем результата.
         if let Some((filename, archive)) = completed {
@@ -84,7 +133,7 @@ impl WorkerTracker {
         if self.progress.duration == 0. || !row.bind(py).contains("merge")? {
             return Ok(());
         }
-        match self.tail.bind(py).call0() {
+        match self.merge.tail(py) {
             Ok(raw) => self.progress.merging(py, raw.extract()?, index, total),
             Err(error) if error.is_instance_of::<PyOSError>(py) => Ok(()),
             Err(error) => Err(error),
@@ -176,6 +225,26 @@ fn worker_history<'py>(
     purged: &Value<'py>,
     partial: &Value<'py>,
 ) -> PyResult<List<'py>> {
+    collect_history(
+        path,
+        job,
+        folders,
+        read,
+        status,
+        |folder| purged.call1((folder,))?.is_truthy(),
+        |folder| partial.call1((folder,)).map(drop),
+    )
+}
+
+fn collect_history<'py>(
+    path: &Value<'py>,
+    job: &Value<'py>,
+    folders: &Value<'py>,
+    read: &Value<'py>,
+    status: &Value<'py>,
+    purged: impl Fn(&Value<'py>) -> PyResult<bool>,
+    partial: impl Fn(&Value<'py>) -> PyResult<()>,
+) -> PyResult<List<'py>> {
     let py = job.py();
     let completed = PyList::empty(py);
     if let Some(rows) = job.cast::<PyDict>()?.get_item("completed")? {
@@ -187,7 +256,7 @@ fn worker_history<'py>(
     if reuse || previous.is_truthy()? {
         for folder in folders.try_iter()? {
             let folder = folder?;
-            if folder.eq(path)? || purged.call1((&folder,))?.is_truthy()? {
+            if folder.eq(path)? || purged(&folder)? {
                 continue;
             }
             let resume = folder.getattr("name")?.eq(&previous)?;
@@ -209,11 +278,56 @@ fn worker_history<'py>(
                 }
             }
             if resume {
-                partial.call1((folder,))?;
+                partial(&folder)?;
             }
         }
     }
     Ok(completed)
+}
+
+#[pyfunction]
+fn worker_download_archives<'py>(
+    path: &Value<'py>,
+    job: &Value<'py>,
+    entries: &Value<'py>,
+    spool: &Value<'py>,
+    library: &Value<'py>,
+) -> PyResult<Dict<'py>> {
+    let root = path.getattr("parent")?;
+    let records = collect_history(
+        path,
+        job,
+        &spool.call_method1("jobs", (&root,))?,
+        &spool.getattr("read")?,
+        &spool.getattr("status")?,
+        |folder| {
+            folder
+                .call_method1("joinpath", ("purge",))?
+                .call_method0("exists")?
+                .is_truthy()
+        },
+        |folder| {
+            let source = spool
+                .call_method1("work", (folder,))?
+                .call_method1("joinpath", ("partial",))?;
+            let output = spool
+                .call_method1("work", (path,))?
+                .call_method1("joinpath", ("output",))?;
+            crate::spool_files::worker_partial_files(
+                &source,
+                &output,
+                path,
+                spool.getattr("OUTPUT_MAX")?.extract()?,
+            )
+        },
+    )?;
+    let contents = crate::worker_schedule::downloaded_assets(&records, entries, |asset| {
+        library
+            .call_method1("file_path", (&root, job.get_item("owner")?, asset))?
+            .call_method0("is_file")?
+            .is_truthy()
+    })?;
+    crate::worker_recovery::worker_archive_files(path, &contents)
 }
 
 #[pyfunction]
@@ -329,6 +443,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(worker_version, m)?)?;
     m.add_function(wrap_pyfunction!(worker_archive_limits, m)?)?;
     m.add_function(wrap_pyfunction!(worker_history, m)?)?;
+    m.add_function(wrap_pyfunction!(worker_download_archives, m)?)?;
+    m.add_function(wrap_pyfunction!(worker_progress_tracker, m)?)?;
     m.add_function(wrap_pyfunction!(worker_partial_target, m)?)?;
     m.add_function(wrap_pyfunction!(worker_source_paths, m)?)?;
     m.add_function(wrap_pyfunction!(worker_copy_stream, m)?)?;

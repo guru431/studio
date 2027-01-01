@@ -170,7 +170,7 @@ fn work_feed<'py>(root: &Obj<'py>, url: &str, topic: &str) -> PyResult<Vec<Dict<
 }
 
 #[pyfunction]
-fn work_topic<'py>(result: &Obj<'py>, topic: &str) -> PyResult<Option<Vec<Dict<'py>>>> {
+pub(super) fn work_topic<'py>(result: &Obj<'py>, topic: &str) -> PyResult<Option<Vec<Dict<'py>>>> {
     let py = result.py();
     let results = result.call_method1("get", ("results",))?;
     if !results.is_truthy()? {

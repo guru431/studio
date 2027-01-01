@@ -19,7 +19,7 @@ use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 type Readers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Recording<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
-fn checked<T>(app: &Obj<'_>, value: PyResult<T>) -> PyResult<T> {
+pub(super) fn checked<T>(app: &Obj<'_>, value: PyResult<T>) -> PyResult<T> {
     let py = app.py();
     match value {
         Err(e) if e.is_instance_of::<PyValueError>(py) => {
@@ -93,7 +93,7 @@ pub(super) fn voice_sample_input<'py>(
 }
 
 #[pyfunction]
-fn voice_discard_drafts<'py>(
+pub(super) fn voice_discard_drafts<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     uploads: &Obj<'py>,
@@ -120,7 +120,7 @@ fn archive(db: &Obj<'_>, sample: &Obj<'_>, now: &Obj<'_>, new_id: &Obj<'_>) -> P
 }
 
 #[pyfunction]
-fn voice_commit_batch<'py>(
+pub(super) fn voice_commit_batch<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     voice: &Obj<'py>,
@@ -290,7 +290,7 @@ pub(super) fn voice_receive_sample<'py>(
 }
 
 #[pyfunction]
-fn voice_change_sample<'py>(
+pub(super) fn voice_change_sample<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     voice: &Obj<'py>,
@@ -401,7 +401,7 @@ fn voice_trash_title(db: &Obj<'_>, row: &Obj<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn voice_can_restore(
+pub(super) fn voice_can_restore(
     db: &Obj<'_>,
     uid: &Obj<'_>,
     ids: &Obj<'_>,

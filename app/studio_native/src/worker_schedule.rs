@@ -103,6 +103,16 @@ fn worker_download_records<'py>(
     entries: &Value<'py>,
     exists: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
+    downloaded_assets(completed, entries, |asset| {
+        exists.call1((asset,))?.is_truthy()
+    })
+}
+
+pub(super) fn downloaded_assets<'py>(
+    completed: &Value<'py>,
+    entries: &Value<'py>,
+    exists: impl Fn(&Value<'py>) -> PyResult<bool>,
+) -> PyResult<Dict<'py>> {
     let rows = PyList::empty(entries.py());
     for row in completed.try_iter()? {
         let row = row?;
@@ -110,7 +120,7 @@ fn worker_download_records<'py>(
             return Err(pyo3::exceptions::PyValueError::new_err("download record"));
         }
         let asset = row.get_item(2)?;
-        if entries.contains(&asset)? && exists.call1((asset,))?.is_truthy()? {
+        if entries.contains(&asset)? && exists(&asset)? {
             rows.append((row.get_item(0)?, row.get_item(1)?))?;
         }
     }

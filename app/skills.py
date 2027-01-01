@@ -61,13 +61,11 @@ Builtin = namedtuple("Builtin", "key name description text scope quick parts")
 BUILTIN, QUICK_KEYS, _BUTTON_BATCHES = core.library_builtin_skills(Builtin)
 
 
-def _clean(text: str) -> str:
-    return core.library_text(text, False)
+_clean = core.chat_library_clean
 
 
-def _text(text: str) -> str:
-    """Текст — как введён (быстрое действие уходит в чат слово в слово), но не пустой."""
-    return core.library_text(text, True)
+# Текст — как введён (быстрое действие уходит в чат слово в слово), но не пустой.
+_text = core.chat_skill_text
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX, pattern=r"^[^\r\n]*$"),
@@ -109,8 +107,7 @@ def seed_defaults() -> None:
     core.chat_library_seed(True)
 
 
-def defaults(lang: "str | None" = None) -> list[dict]:
-    return core.library_default_list(state.DB, lang, True)
+defaults = core.chat_skill_defaults
 
 
 def create_default(body: DefaultIn) -> dict:
@@ -132,10 +129,8 @@ def _ensure_seeded(uid: int, lang: str, *, refill=False) -> None:
     core.chat_install_skills(uid, lang, refill)
 
 
-def list_for(uid: int, lang: str, scope: "str | None" = None) -> list[dict]:
-    """Библиотека учётки без текстов; первое чтение засевает её умолчаниями языка `lang` — один раз."""
-    _ensure_seeded(uid, lang)
-    return core.library_account_skills(state.DB, uid, scope, SCOPES)
+# Библиотека учётки без текстов; первое чтение засевает её умолчаниями языка `lang` — один раз.
+list_for = core.chat_skill_list
 
 
 def get(uid: int, skill_id: str) -> dict:
@@ -159,11 +154,9 @@ def delete(uid: int, skill_id: str) -> None:
     core.chat_library_delete(uid, skill_id, True)
 
 
-def add_defaults(uid: int, lang: str) -> list[dict]:
-    """Недостающие умолчания языка (и быстрые) — по `origin`: удалённые возвращаются, правленые не дублируются.
-    Незасеянная библиотека засевается, как при первом чтении."""
-    _ensure_seeded(uid, lang, refill=True)
-    return core.library_account_skills(state.DB, uid, None, SCOPES)
+# Недостающие умолчания языка (и быстрые) — по `origin`: удалённые возвращаются, правленые не дублируются.
+# Незасеянная библиотека засевается, как при первом чтении.
+add_defaults = core.chat_skills_add_defaults
 
 
 # ---- API учётки ------------------------------------------------------------------
@@ -171,23 +164,22 @@ def add_defaults(uid: int, lang: str) -> list[dict]:
 @router.get("")
 async def list_skills(request: Request, scope: "Literal['chat', 'agents'] | None" = Query(None),
                       lang: Lang = Query("ru")):
-    return {"items": list_for(request.state.user.id, lang, scope)}
+    return core.chat_library_list(request, lang, scope, True, False)
 
 
 @router.post("", status_code=201)
 async def create_skill(request: Request, lang: Lang = Query("ru")):
-    return create(request.state.user.id, await read(request, SkillIn), lang)
+    return await execute(core.chat_skill_request(request, None, lang, False))
 
 
 @router.put("/order")
 async def order_skills(request: Request, lang: Lang = Query("ru")):
-    body = await read(request, OrderIn)
-    return {"items": reorder(request.state.user.id, body.ids, lang)}
+    return await execute(core.chat_skill_request(request, None, lang, True))
 
 
 @router.post("/defaults")
 async def add_default_skills(request: Request, lang: Lang = Query("ru")):
-    return {"items": add_defaults(request.state.user.id, lang)}
+    return core.chat_library_list(request, lang, None, True, True)
 
 
 @router.get("/{skill_id}")
@@ -197,11 +189,9 @@ async def get_skill(skill_id: str, request: Request):
 
 @router.put("/{skill_id}")
 async def put_skill(skill_id: str, request: Request):
-    body = await read(request, SkillIn)
-    return replace(request.state.user.id, skill_id, body)
+    return await execute(core.chat_skill_request(request, skill_id, None, False))
 
 
 @router.delete("/{skill_id}", status_code=204)
 async def delete_skill(skill_id: str, request: Request):
-    delete(request.state.user.id, skill_id)
-    return Response(status_code=204)
+    return core.chat_library_remove(request, skill_id, True)

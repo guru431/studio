@@ -39,7 +39,7 @@ pub(super) fn document_start_job<'py>(
 }
 
 #[pyfunction]
-fn scan_has_running(db: &Obj<'_>, running: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn scan_has_running(db: &Obj<'_>, running: &Obj<'_>) -> PyResult<bool> {
     let (sql, args) = scan_occupancy_query(None, running)?;
     Ok(!db.one(&sql, args)?.is_none())
 }

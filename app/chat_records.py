@@ -1,7 +1,6 @@
 """Чтение диалога, проверка получателей и сохранение ответов."""
 import capabilities
 import card
-import chat_projects
 import cleaner_route
 import clock
 import connections
@@ -14,46 +13,34 @@ import sections
 import state
 from studio_native import core, execute
 import web
-from chat_core import TurnIn, _alive, _chat_row, _role
+from chat_core import _alive, _chat_row, _role
 from chat_limits import INTERRUPTED, SCAN_FAILED, STREAMS, log
-from connections import Connection
 from fastapi import HTTPException
 
 
-def _chat_out(row) -> dict:
-    # protected — сработал защищённый источник MCP: «Интернет» не включить, «Поделиться» и экспорт — 409
-    return core.dialog_card(row, row["project_id"] or chat_projects.inbox(row["user_id"]))
+# protected — сработал защищённый источник MCP: «Интернет» не включить, «Поделиться» и экспорт — 409
+_chat_out = core.chat_dialog_card
 
 
-def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed: bool = False) -> tuple[bool, str | None]:
-    """Нужно ли согласие и чей отпечаток сохранить, если отправка последней расшифровки подтверждена."""
-    return core.dialog_transcript_consent(state.DB, chat_id, endpoint, model, confirmed)
+# Нужно ли согласие и чей отпечаток сохранить, если отправка последней расшифровки подтверждена.
+_transcript_consent = core.chat_transcript_consent
+_mcp_chat_endpoint = core.chat_model_endpoint
 
 
-def _mcp_chat_endpoint(item) -> tuple:
-    return "mcp", item["id"], item["url"], mcp_sources.stamp(item["secret_enc"])
+# compose() forwards user uploads. Assistant documents are download links to generated results.
+_check_mcp_history = core.chat_check_history
 
 
-def _check_mcp_history(tool, history):
-    # compose() forwards user uploads. Assistant documents are download links to generated results.
-    core.chat_check_history(tool, history)
+# В истории диалога есть вложение из расшифровки новее подтверждения «расшифровка и Exa»
+# (`chats.web_consent`; NULL — не было): запросы модели к Exa составлены из всей истории. Согласие модели
+# хранится отдельно (`_transcript_consent`). Новая расшифровка требует нового подтверждения для Exa.
+_needs_web_consent = core.chat_needs_web_consent
+_web_consent = core.chat_web_consent
 
 
-def _needs_web_consent(chat_id: str, consent: "float | None") -> bool:
-    """В истории диалога есть вложение из расшифровки новее подтверждения «расшифровка и Exa»
-    (`chats.web_consent`; NULL — не было): запросы модели к Exa составлены из всей истории. Согласие модели
-    хранится отдельно (`_transcript_consent`). Новая расшифровка требует нового подтверждения для Exa."""
-    return core.dialog_new_transcript(state.DB, chat_id, consent) is not None
-
-
-def _web_consent(chat_id, row, confirmed, now, kinds, mcp_ids):
-    core.chat_check_web(chat_id, row, confirmed, now, kinds, mcp_ids)
-
-
-def _chat_connection(user_id: int, conn_id: "int | None") -> "Connection | None":
-    """Подключение диалога, видимое учётке; None — не выбрано, удалено или общее закрыто группами доступа
-    (access.py). Закрытое выглядит как удалённое, но строка диалога его хранит: доступ вернули — диалог снова на нём."""
-    return core.dialog_visible_connection(user_id, conn_id, connections.get, HTTPException)
+# Подключение диалога, видимое учётке; None — не выбрано, удалено или общее закрыто группами доступа
+# (access.py). Закрытое выглядит как удалённое, но строка диалога его хранит: доступ вернули — диалог снова на нём.
+_chat_connection = core.chat_visible_connection
 
 
 async def _chat_view(user_id: int, row) -> dict:
@@ -72,97 +59,65 @@ async def _chat_view(user_id: int, row) -> dict:
     return await execute(core.chat_model_view(user_id, row))
 
 
-def _thinking_mode(conn, model):
-    return core.dialog_reasoning_mode(conn, model, profiles.thinking_mode, model_options.api_id, sections.is_local)
-
-
+_thinking_mode = core.chat_thinking_mode
 reasoning_options = core.chat_reasoning_options
 
 
-def _chat_pair(user_id: int, conn_id: "int | None", model: "str | None") -> tuple[Connection, str]:
-    """Подключение и модель диалога из раздела «Чат» (sections.resolve): чужое — 404 gone, не
-    отмеченная модель — 422, нет умолчания — 409 no_model."""
-    return sections.resolve(user_id, "chat", conn_id, (model or "").strip() or None)
+# Подключение и модель диалога из раздела «Чат» (sections.resolve): чужое — 404 gone, не
+# отмеченная модель — 422, нет умолчания — 409 no_model.
+_chat_pair = core.chat_model_pair
 
 
-def _admit(user_id: int, conn: Connection, model: str, mcp_ids: "str | None" = None) -> None:
-    """Допуски подключения до вызова модели — общие для хода и «Сжать сейчас» (история уходит модели в обоих):
-    адрес убран из списка — 409 `server`; облачная роль srvllm при принудительном Cleaner — 409 `cleaner_forced`
-    (`cleaner_route.refuse_forced`); общее подключение — модель отмечена для учётки (`_chat_pair`, иначе 422)."""
-    core.chat_admit_target(user_id, conn, model, mcp_ids)
+# Допуски подключения до вызова модели — общие для хода и «Сжать сейчас» (история уходит модели в обоих):
+# адрес убран из списка — 409 `server`; облачная роль srvllm при принудительном Cleaner — 409 `cleaner_forced`
+# (`cleaner_route.refuse_forced`); общее подключение — модель отмечена для учётки (`_chat_pair`, иначе 422).
+_admit = core.chat_admit
 
 
-def _consent_free(conn: Connection, model: str) -> bool:
-    """Расшифровку можно передать внутреннему API модели или через Cleaner без отдельного подтверждения."""
-    return core.dialog_consent_exempt(conn, model, sections.transcript_local_models)
+# Расшифровку можно передать внутреннему API модели или через Cleaner без отдельного подтверждения.
+_consent_free = core.chat_consent_free
 
 
-def _mark_routed(conn: Connection, chat_id: str) -> None:
-    """История диалога уходит через шлюз Cleaner (`conn.routed`: ход и «Сжать сейчас»): вложения его сообщений
-    отмечаются `attachments.cleaner_used` — прежний код при откате не отдаст их внешнему источнику (шаг 79)."""
-    if conn.routed:
-        core.dialog_route_attachments(state.DB, chat_id)
+# История диалога уходит через шлюз Cleaner (`conn.routed`: ход и «Сжать сейчас»): вложения его сообщений
+# отмечаются `attachments.cleaner_used` — прежний код при откате не отдаст их внешнему источнику (шаг 79).
+_mark_routed = core.chat_mark_routed
 
 
-def _external(conn: Connection) -> HTTPException:
-    """409 `external`: история с расшифровкой уйдёт внешней модели без подтверждения."""
-    return HTTPException(409, {"code": "external", "message": f"Расшифровка уйдёт во внешний сервис «{conn.name}» — подтвердите"})
+# 409 `external`: история с расшифровкой уйдёт внешней модели без подтверждения.
+_external = core.chat_external_error
 
 
-def _message_out(row, atts: list, views: dict | None = None, pending: dict | None = None, *, file_step=None) -> dict:
-    """Сообщение для страницы; `tools` — шаги «Интернета» без текста для модели (web.public), `reasoning` и
-    `reasoning_sec` — рассуждение ответа (у идущего — прочитанное; не было или скрыто — null), `ocr` — ход
-    распознавания, которого ждёт идущий ответ (`{page, pages}`; не ждёт — null), `wait` — секунды ожидания карты
-    идущим ответом (не ждёт — null), `error` — слова ответа-ошибки (`messages.error`; у строк до шага 35 — только
-    «скан не распознан: …» из content). Слова, записанные и в content (скан, хранилище: прежний код читает их
-    оттуда), — не текст ответа: тогда content — пустой, модели ответ не уходил. `todo` — план ответа `[{text,
-    status}]` (`messages.todo`; не было — null). `pending` — открытые паузы диалога
-    (`chat_pending.open_views`): у сообщения с паузой — ключ `pending`, карточка подтверждения или вопроса."""
-    task = STREAMS.get(row["id"])
-    attachments, steps, live = core.message_parts(row, atts, views, task, file_step, _attachment_out, card.info)
-    return core.message_view(row, attachments, steps, pending, _alive(row), live, SCAN_FAILED)
+# Сообщение для страницы; `tools` — шаги «Интернета» без текста для модели (web.public), `reasoning` и
+# `reasoning_sec` — рассуждение ответа (у идущего — прочитанное; не было или скрыто — null), `ocr` — ход
+# распознавания, которого ждёт идущий ответ (`{page, pages}`; не ждёт — null), `wait` — секунды ожидания карты
+# идущим ответом (не ждёт — null), `error` — слова ответа-ошибки (`messages.error`; у строк до шага 35 — только
+# «скан не распознан: …» из content). Слова, записанные и в content (скан, хранилище: прежний код читает их
+# оттуда), — не текст ответа: тогда content — пустой, модели ответ не уходил. `todo` — план ответа `[{text,
+# status}]` (`messages.todo`; не было — null). `pending` — открытые паузы диалога
+# (`chat_pending.open_views`): у сообщения с паузой — ключ `pending`, карточка подтверждения или вопроса.
+_message_out = core.chat_message_card
 
 
-def _attachment_out(a, scans: dict | None = None, sources: set | None = None, rescan: set | None = None,
-                    excerpts: set | None = None) -> dict:
-    """Вложение сообщения; из расшифровки — ещё `source` (есть ли ещё своя расшифровка: ссылка «к записи»);
-    документ, чей скан ещё распознаётся, — `ocr {id}` (знаков у него пока нет; страница опрашивает документ).
-    Текст есть — скан кончился: запроса нет. `rescan: true` — скан вложения кончился с нераспознанными
-    страницами («Распознать заново», `POST /api/attachments/{id}/ocr`); `excerpts: true` — последний ход отдал
-    документ модели выдержками (`knowledge.big_attachments`, «модель видит выдержки»); оба считаются только в GET
-    диалога."""
-    import ocr
-    return core.dialog_attachment_card(state.DB, a, scans, sources, rescan, excerpts, ocr.pending)
-
-
+# Вложение сообщения; из расшифровки — ещё `source` (есть ли ещё своя расшифровка: ссылка «к записи»);
+# документ, чей скан ещё распознаётся, — `ocr {id}` (знаков у него пока нет; страница опрашивает документ).
+# Текст есть — скан кончился: запроса нет. `rescan: true` — скан вложения кончился с нераспознанными
+# страницами («Распознать заново», `POST /api/attachments/{id}/ocr`); `excerpts: true` — последний ход отдал
+# документ модели выдержками (`knowledge.big_attachments`, «модель видит выдержки»); оба считаются только в GET
+# диалога.
+_attachment_out = core.chat_attachment_card
 _sane = core.sane_text
-
-
 _sane_strings = core.sane_strings
 
 
-def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning: "str | None" = None,
-            reasoning_sec: "float | None" = None, error: "str | None" = None, *, usage: "dict | None" = None,
-            gen_ms: "int | None" = None, total_ms: "int | None" = None, applied_parameters=None) -> bool:
-    """Итог идущего ответа (`error` — причина отказа словами; `usage`, `gen_ms`, `total_ms` — токены и время ответа,
-    `StreamTask.metrics`); False — он уже сохранён (или удалён)."""
-    return core.dialog_finalize(state.DB, chat_id, message_id, (content, status, error), (reasoning, reasoning_sec),
-                                (usage, gen_ms, total_ms, applied_parameters), clock.NOW)
+# Итог идущего ответа (`error` — причина отказа словами; `usage`, `gen_ms`, `total_ms` — токены и время ответа,
+# `StreamTask.metrics`); False — он уже сохранён (или удалён).
+_finish = core.chat_finalize_answer
 
 
 async def _finish_answer(uid, message_id, chat_id, content, status, *thought, guard=None, **fields):
-    def finish():
-        if guard is not None:
-            guard()
-        return _finish(message_id, chat_id, content, status, *thought, **fields)
-
-    return await execute(core.chat_finish_answer((uid, chat_id, message_id), (status, content), finish))
+    return await execute(core.chat_complete_answer((uid, chat_id, message_id), (status, content), thought, guard, fields))
 
 
-def recover() -> None:
-    """После перезапуска потоков сервера нет: их ответы — ошибка с пометкой (ответы браузера идут дальше)."""
-    core.chat_recover_answers()
-
-
-def _turn_receipt(chat_id: str, request_id: str | None, body: TurnIn | None = None) -> dict | None:
-    return core.chat_turn_receipt(chat_id, request_id, body)
+# После перезапуска потоков сервера нет: их ответы — ошибка с пометкой (ответы браузера идут дальше).
+recover = core.chat_recover_answers
+_turn_receipt = core.chat_receipt

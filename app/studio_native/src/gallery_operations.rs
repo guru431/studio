@@ -47,6 +47,18 @@ impl GallerySources {
         self.of_image.bind(py).call1((self.uid, row)).map(Some)
     }
 
+    fn image_row<'py>(&self, mid: &V<'py>) -> PyResult<V<'py>> {
+        mid.py()
+            .import("chains")?
+            .call_method1("_image_row", (self.uid, mid))
+    }
+
+    fn source<'py>(&self, mid: &V<'py>) -> PyResult<V<'py>> {
+        mid.py()
+            .import("chains")?
+            .call_method1("of_source", (self.uid, mid))
+    }
+
     fn remote<'py>(&self, mid: &V<'py>) -> PyResult<Option<V<'py>>> {
         let py = mid.py();
         let images = py.import("images")?;
@@ -69,6 +81,61 @@ impl GallerySources {
         }
         gallery_chain_live(self.db.bind(py), kind, ident, self.uid)
     }
+}
+
+fn sources(py: Python<'_>, uid: i64) -> PyResult<Bound<'_, GallerySources>> {
+    let app = py.import("chains")?;
+    let db = app.getattr("state")?.getattr("DB")?;
+    Bound::new(
+        py,
+        GallerySources::new(db.unbind(), uid, app.getattr("of_image")?.unbind()),
+    )
+}
+
+#[pyfunction]
+fn gallery_source_chain<'py>(user_id: i64, media_id: &V<'py>) -> PyResult<Bound<'py, PyList>> {
+    let py = media_id.py();
+    let reader = sources(py, user_id)?;
+    crate::photo::source_chain(
+        media_id,
+        &reader.getattr("local")?,
+        &reader.getattr("remote")?,
+        py.import("chains")?.getattr("MAX_DEPTH")?.extract()?,
+    )
+}
+
+#[pyfunction]
+fn gallery_image_chain<'py>(user_id: i64, row: &V<'py>) -> PyResult<Bound<'py, PyList>> {
+    let py = row.py();
+    crate::chains::image_chain(
+        row,
+        &sources(py, user_id)?.getattr("image_row")?,
+        py.import("chains")?.getattr("MAX_DEPTH")?.extract()?,
+    )
+}
+
+#[pyfunction]
+fn gallery_video_chain<'py>(user_id: i64, row: &V<'py>) -> PyResult<Bound<'py, PyList>> {
+    crate::chains::video_chain(row, &sources(row.py(), user_id)?.getattr("source")?)
+}
+
+#[pyfunction]
+fn gallery_video_counts<'py>(user_id: i64, rows: &V<'py>) -> PyResult<D<'py>> {
+    let py = rows.py();
+    let app = py.import("chains")?;
+    let lookup = sources(py, user_id)?.getattr("source")?;
+    crate::gallery_history::video_history_counts(
+        &app.getattr("state")?.getattr("DB")?,
+        user_id,
+        rows,
+        app.getattr("MAX_DEPTH")?.extract()?,
+        &lookup,
+    )
+}
+
+#[pyfunction]
+fn gallery_visible_chain<'py>(user_id: i64, chain: &V<'py>) -> PyResult<Vec<D<'py>>> {
+    crate::photo::visible_chain(chain, &sources(chain.py(), user_id)?.getattr("live")?)
 }
 
 #[pyfunction]
@@ -506,7 +573,7 @@ pub(super) fn watch_task(watching: &V<'_>, key: &V<'_>, task: &V<'_>) -> PyResul
 }
 
 #[pyfunction]
-fn video_start_tasks<'py>(
+pub(super) fn video_start_tasks<'py>(
     groups: &V<'py>,
     watching: &V<'py>,
     schedule: &V<'py>,
@@ -525,6 +592,11 @@ fn video_start_tasks<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GallerySources>()?;
+    m.add_function(wrap_pyfunction!(gallery_source_chain, m)?)?;
+    m.add_function(wrap_pyfunction!(gallery_image_chain, m)?)?;
+    m.add_function(wrap_pyfunction!(gallery_video_chain, m)?)?;
+    m.add_function(wrap_pyfunction!(gallery_video_counts, m)?)?;
+    m.add_function(wrap_pyfunction!(gallery_visible_chain, m)?)?;
     m.add_function(wrap_pyfunction!(photo_guard, m)?)?;
     m.add_function(wrap_pyfunction!(photo_series_request, m)?)?;
     m.add_function(wrap_pyfunction!(photo_series_input, m)?)?;

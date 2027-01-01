@@ -42,7 +42,7 @@ type YoutubeMetadata<'py> = (
 );
 
 #[pyfunction]
-fn web_available<'py>(
+pub(super) fn web_available<'py>(
     connection: &Obj<'py>,
     mcp: bool,
     allowed: &Obj<'py>,
@@ -58,13 +58,13 @@ fn web_available<'py>(
 }
 
 #[pyfunction]
-fn web_exa_configured<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn web_exa_configured<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<bool> {
     let row = db.one("SELECT exa_key IS NOT NULL FROM users WHERE id = ?", (uid,))?;
     Ok(row.is_truthy()? && row.get_item(0)?.is_truthy()?)
 }
 
 #[pyfunction]
-fn web_exa_credential<'py>(
+pub(super) fn web_exa_credential<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     decrypt: &Obj<'py>,

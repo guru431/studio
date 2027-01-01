@@ -11,7 +11,7 @@ type List<'py> = Bound<'py, PyList>;
 type Readers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn board_queues<'py>(
+pub(super) fn board_queues<'py>(
     db: &Obj<'py>,
     uid: i64,
     hidden: &Obj<'py>,

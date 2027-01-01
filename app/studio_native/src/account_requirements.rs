@@ -31,7 +31,7 @@ fn session_client_ip(request: &Obj<'_>) -> PyResult<Py<PyAny>> {
 }
 
 #[pyfunction]
-fn session_foreign_origin(request: &Obj<'_>, origin_for: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn session_foreign_origin(request: &Obj<'_>, origin_for: &Obj<'_>) -> PyResult<bool> {
     let origin = request
         .getattr("headers")?
         .call_method1("get", ("origin",))?;
@@ -39,7 +39,7 @@ fn session_foreign_origin(request: &Obj<'_>, origin_for: &Obj<'_>) -> PyResult<b
 }
 
 #[pyfunction]
-fn session_login_paused(keys: &Obj<'_>, check: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn session_login_paused(keys: &Obj<'_>, check: &Obj<'_>) -> PyResult<bool> {
     for key in keys.try_iter()? {
         if check.call1((key?,))?.is_truthy()? {
             return Ok(true);
@@ -49,7 +49,7 @@ fn session_login_paused(keys: &Obj<'_>, check: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn session_login_page<'py>(
+pub(super) fn session_login_page<'py>(
     request: &Obj<'py>,
     cookie: &Obj<'py>,
     oidc: &Obj<'py>,
@@ -116,7 +116,7 @@ fn owner_agent_defaults<'py>(
 }
 
 #[pyfunction]
-fn owner_share_label<'py>(
+pub(super) fn owner_share_label<'py>(
     blob: &Obj<'py>,
     decrypt: &Obj<'py>,
     invalid: &Obj<'py>,
@@ -137,12 +137,17 @@ fn session_lock_timeout(value: Option<i64>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn session_lock_policy(row: &Obj<'_>, section: &Obj<'_>, now: f64, grace: f64) -> PyResult<bool> {
+pub(super) fn session_lock_policy(
+    row: &Obj<'_>,
+    section: &Obj<'_>,
+    now: f64,
+    grace: f64,
+) -> PyResult<bool> {
     Ok(lock_expired(row, now, grace)? && section_protected(row, section)?)
 }
 
 #[pyfunction]
-fn session_hidden_sections(
+pub(super) fn session_hidden_sections(
     row: &Obj<'_>,
     now: f64,
     grace: f64,
@@ -156,7 +161,7 @@ fn session_hidden_sections(
 }
 
 #[pyfunction]
-fn session_media_locked(
+pub(super) fn session_media_locked(
     uid: &Obj<'_>,
     media_id: &Obj<'_>,
     selected: &Obj<'_>,
@@ -173,7 +178,7 @@ fn session_media_locked(
 }
 
 #[pyfunction]
-fn session_passkey_origin<'py>(
+pub(super) fn session_passkey_origin<'py>(
     request: &Obj<'py>,
     origin_for: &Obj<'py>,
     parse: &Obj<'py>,
@@ -189,7 +194,7 @@ fn session_passkey_origin<'py>(
 }
 
 #[pyfunction]
-fn authenticator_available(status: &str, error: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn authenticator_available(status: &str, error: &Obj<'_>) -> PyResult<bool> {
     if status == "reenter" {
         let detail = obj!(error.py(),"code"=>"totp_unavailable","message"=>"Настройки аутентификатора недоступны. Обратитесь к администратору.");
         return Err(PyErr::from_value(error.call1((503, detail))?));
@@ -198,7 +203,7 @@ fn authenticator_available(status: &str, error: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn authenticator_passkey_login<'py>(
+pub(super) fn authenticator_passkey_login<'py>(
     request: &Obj<'py>,
     accounts: &Obj<'py>,
     enabled: &Obj<'py>,
@@ -214,7 +219,7 @@ fn authenticator_passkey_login<'py>(
 }
 
 #[pyfunction]
-fn directory_settings_active<'py>(
+pub(super) fn directory_settings_active<'py>(
     configuration: (Obj<'py>, bool),
     connection: &Obj<'py>,
     unavailable: &Obj<'py>,
@@ -232,7 +237,7 @@ fn directory_settings_active<'py>(
 }
 
 #[pyfunction]
-fn directory_identity_lookup<'py>(
+pub(super) fn directory_identity_lookup<'py>(
     conn: &Obj<'py>,
     cfg: &Obj<'py>,
     login: &str,

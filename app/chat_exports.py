@@ -6,7 +6,6 @@ The chat archive (`POST /api/chats/{chat_id}/archive` → token, `GET /api/chats
 protected MCP source was used (`chats.protected_used`) is never exported: Markdown, PDF, selection and archive — 409
 `protected` (`chat.unprotected`). The log gets ids and numbers only, never file names or paths."""
 import contextlib
-import html
 from html.parser import HTMLParser
 import logging
 import os
@@ -27,9 +26,8 @@ from pydantic import BaseModel, Field, model_validator
 import clock
 from chat_export_selection import CSS, TAGS, selection_html
 import exports
-from exports import server_word, word
+from exports import word
 from studio_native import core, execute, stream
-import lock_policy
 import state
 import takeout
 
@@ -52,39 +50,27 @@ class ExportIn(BaseModel):
         return core.dialog_export_selection(self)
 
 
-def _parts(snapshot: dict, lang: str) -> list[tuple[str, str]]:
-    """The whole conversation as ("md", Markdown) and ("plain", text shown as is) parts: without tokens, project
-    metadata or private attachment URLs. Studio's own words in `lang` (exports.word), the conversation as is."""
-    return core.export_parts(snapshot, lang, exports.ENGLISH, server_word)
+# The whole conversation as ("md", Markdown) and ("plain", text shown as is) parts: without tokens, project
+# metadata or private attachment URLs. Studio's own words in `lang` (exports.word), the conversation as is.
+_parts = core.chat_export_parts
 
 
-def markdown(snapshot: dict, lang: exports.Lang = "ru") -> str:
-    """The whole conversation as the .md file."""
-    return core.chat_markdown(_parts(snapshot, lang))
+# The whole conversation as the .md file.
+markdown = core.chat_export_markdown
 
 
-def _render(markdown_text: str) -> str:
-    parser = markdown_parser.parser(html=False).enable("table").enable("strikethrough")
-    # Images in model Markdown must never read local files or contact an external host.
-    parser.renderer.rules["image"] = lambda tokens, idx, options, env: html.escape(tokens[idx].content)
-    return core.chat_print_html(parser.render(markdown_text))
+# Images in model Markdown must never read local files or contact an external host.
+_render = core.chat_render_html
+_safe_html = core.chat_safe_html
 
 
-def _safe_html(markdown_text: str) -> str:
-    return _html_block(_render(markdown_text))
+# Print an editor buffer without chat headings. Only Markdown files interpret markup.
+file_pdf_html = core.chat_print_buffer
 
 
-def file_pdf_html(text: str, *, markdown: bool) -> str:
-    """Print an editor buffer without chat headings. Only Markdown files interpret markup."""
-    return core.print_file(text, CSS, markdown, _render)
-
-
-def pdf_html(snapshot: dict, lang: exports.Lang = "ru") -> str:
-    """The whole conversation for md2pdf: model text as Markdown, a user's message line by line and never as
-    Markdown — the same pre-wrap block as in a selected fragment (`chat-export-plain`)."""
-    return core.print_chat(_parts(snapshot, lang), CSS, _render)
-
-
+# The whole conversation for md2pdf: model text as Markdown, a user's message line by line and never as
+# Markdown — the same pre-wrap block as in a selected fragment (`chat-export-plain`).
+pdf_html = core.chat_pdf_document
 _html_block = core.html_block
 
 
@@ -106,22 +92,13 @@ class _Printed(HTMLParser):
             raise ValueError("pdf")
 
 
-def _printable(document: str) -> None:
-    """Refuse chat.md unless md2pdf's second pass (raw HTML on) keeps it as the one block Studio wrote."""
-    core.chat_printable(document)
+# Refuse chat.md unless md2pdf's second pass (raw HTML on) keeps it as the one block Studio wrote.
+_printable = core.chat_printable
+converter = core.chat_pdf_tool
 
 
-def converter() -> Path:
-    configured = os.environ.get("STUDIO_MD2PDF")
-    if configured:
-        return Path(configured)
-    deployed = Path(__file__).resolve().parent.parent / "deploy" / "md2pdf.py"
-    return deployed if deployed.is_file() else Path.home() / ".claude" / "bin" / "md2pdf.py"
-
-
-def clean_tmp() -> None:
-    """Only export work directories, before audio.clean_tmp handles the remaining flat files."""
-    core.chat_clean_exports(state.CFG.tmp_dir, shutil.rmtree)
+# Only export work directories, before audio.clean_tmp handles the remaining flat files.
+clean_tmp = core.chat_clean_print_dirs
 
 
 # A browser process can outlive md2pdf for a moment and hold its profile lockfile (Windows: WinError 32);
@@ -131,27 +108,18 @@ CLEANUP_PAUSES = (0.1, 0.2, 0.4, 0.8, 1.5)
 PAUSE = time.sleep
 
 
-def _remove(root: Path) -> None:
-    core.dialog_pdf_cleanup(root, CLEANUP_PAUSES, shutil.rmtree, PAUSE)
+_remove = core.chat_remove_print_dir
 
 
 _CANCEL_PDF = ContextVar("cancel_pdf", default=None)
 
 
-def _run_converter(argv, *, timeout, **options):
-    cancel = _CANCEL_PDF.get()
-    with subprocess.Popen(argv, start_new_session=os.name == "posix", **options) as process:
-        return core.chat_pdf_finished(process, argv, timeout, cancel)
+_run_converter = core.chat_convert_document
 
 
-def render_pdf(text: str, *, selection: bool = False) -> bytes:
-    """`text` — the owner's selected HTML fragment (`selection`) or the whole chat already built by `pdf_html`."""
-    browser = OFFLINE_BROWSER if sys.platform.startswith("linux") else None
-    return core.dialog_render_pdf(text, selection, converter(), state.CFG.tmp_dir, browser, (PDF_SECONDS, PDF_MAX_BYTES))
-
-
-def _stem(title: str, lang: str) -> str:
-    return core.export_stem(title) or word("Чат", lang)
+# `text` — the owner's selected HTML fragment (`selection`) or the whole chat already built by `pdf_html`.
+render_pdf = core.chat_pdf_render
+_stem = core.chat_export_stem
 
 
 @contextlib.asynccontextmanager
@@ -180,18 +148,12 @@ def _export_size():
 
 @router.post("/api/chats/{chat_id}/export")
 async def export_chat(chat_id: str, body: ExportIn, request: Request):
-    async def check():                  # и после сборки PDF: защищённый источник мог сработать за это время
-        await execute(core.chat_export_check(request, chat_id, None))
-
-    return await execute(core.chat_export_prepare(chat_id, None, body, request, check))
+    return await execute(core.chat_export_request(chat_id, None, body, request))
 
 
 @router.post("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/export")
 async def export_agent_chat(aid: int, pid: str, session_id: str, body: ExportIn, request: Request):
-    async def check():
-        await execute(core.chat_export_check(request, session_id, (aid, pid)))
-
-    return await execute(core.chat_export_prepare(session_id, (aid, pid), body, request, check))
+    return await execute(core.chat_export_request(session_id, (aid, pid), body, request))
 
 
 # ---- chat archive: one ZIP with chat.md and the files ---------------------------------------------------------
@@ -223,10 +185,7 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
 
 
 def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
-    def live() -> bool:        # the session closed or a protected source was used meanwhile — stop (the ZIP stays cut)
-        return lock_policy.stream_live(digest, uid, {"chat"}, chat_id=chat_id)
-
-    return stream(core.chat_archive_stream(uid, chat_id, text, local, results, mark, live))
+    return stream(core.chat_archive_request(uid, chat_id, text, local, results, mark, digest))
 
 
 @router.post("/api/chats/{chat_id}/archive")

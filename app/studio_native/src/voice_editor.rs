@@ -97,7 +97,7 @@ pub(super) fn voice_insert<'py>(
 }
 
 #[pyfunction]
-fn voice_draft_payload<'py>(
+pub(super) fn voice_draft_payload<'py>(
     uid: i64,
     mid: &Value<'py>,
     duration: &Value<'py>,

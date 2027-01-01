@@ -53,7 +53,7 @@ fn search_interval<'py>(
 }
 
 #[pyfunction]
-fn search_request<'py>(
+pub(super) fn search_request<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     body: &Obj<'py>,

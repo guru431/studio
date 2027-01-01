@@ -23,7 +23,7 @@ type Six<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn session_complete<'py>(
+pub(super) fn session_complete<'py>(
     uid: &Obj<'py>,
     request: &Obj<'py>,
     destination: (Obj<'py>, bool),
@@ -97,7 +97,7 @@ fn truncate(mac: &[u8], digits: u32) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn authenticator_code(
+pub(super) fn authenticator_code(
     secret: &Obj<'_>,
     counter: u64,
     digits: u32,
@@ -180,7 +180,7 @@ pub(super) fn authenticator_enroll<'py>(
 }
 
 #[pyfunction]
-fn session_heartbeat<'py>(
+pub(super) fn session_heartbeat<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     body: &Obj<'py>,

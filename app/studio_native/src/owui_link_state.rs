@@ -216,7 +216,7 @@ fn owui_set_chat(link: &Obj<'_>, message: &Obj<'_>, chat: &Obj<'_>) -> PyResult<
 }
 
 #[pyfunction]
-fn owui_detach_link<'py>(
+pub(super) fn owui_detach_link<'py>(
     links: &Dict<'py>,
     waiting: &Dict<'py>,
     aid: &Obj<'py>,
@@ -226,7 +226,7 @@ fn owui_detach_link<'py>(
 }
 
 #[pyfunction]
-fn owui_replace_link<'py>(
+pub(super) fn owui_replace_link<'py>(
     links: &Dict<'py>,
     acc: &Obj<'py>,
     create: &Obj<'py>,

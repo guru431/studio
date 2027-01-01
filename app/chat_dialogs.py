@@ -33,9 +33,7 @@ router = APIRouter()
 
 @router.get("/chats", response_model=dict[str, Any])
 async def list_chats(request: Request):
-    import chat_pending
-    uid = request.state.user.id
-    return core.dialog_visible_list(state.DB, uid, chat_projects, clock.NOW(), chat_pending.PENDING_TTL_SEC, _alive)
+    return core.chat_dialog_list(request)
 
 
 @router.post("/chats/check-table")
@@ -79,10 +77,8 @@ SOURCE_FIELDS = {"search": ("query",), "page": ("url", "title"), "youtube": ("ur
                  "knowledge": ("sources",), "mcp": ("server", "tool")}
 
 
-def _prior(chat_id, start):
-    """Сводка ранних ходов для счётчиков, источников, ожидания сканов и согласия на передачу файлов."""
-    import ocr
-    return core.dialog_prior_summary(state.DB, chat_id, start, SOURCE_FIELDS, ocr.RUNNING)
+# Сводка ранних ходов для счётчиков, источников, ожидания сканов и согласия на передачу файлов.
+_prior = core.chat_prior_summary
 
 
 @router.get("/chats/{chat_id}", response_model=dict[str, Any])
@@ -91,10 +87,8 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
     return await execute(core.chat_read_page(request.state.user.id, chat_id, request, (limit, before, since)))
 
 
-def _with_variants(rows, atts, views, pending, file_step) -> list[dict]:
-    """Шаги, файлы и актуальный текст ответа с вариантами в порядке диалога."""
-    return core.dialog_message_batch(rows, atts, views, pending, file_step, STREAMS,
-                                     (clock.NOW, ALIVE_SEC, SCAN_FAILED, card.info))
+# Шаги, файлы и актуальный текст ответа с вариантами в порядке диалога.
+_with_variants = core.chat_message_variants
 
 
 @router.patch("/chats/{chat_id}")

@@ -62,7 +62,7 @@ fn gone<T>(factory: &Obj<'_>) -> PyResult<T> {
 }
 
 #[pyfunction]
-fn project_access_read<'py>(
+pub(super) fn project_access_read<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -87,7 +87,7 @@ fn project_access_read<'py>(
 }
 
 #[pyfunction]
-fn project_access_list<'py>(
+pub(super) fn project_access_list<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     now: &Obj<'py>,
@@ -102,7 +102,7 @@ fn project_access_list<'py>(
 }
 
 #[pyfunction]
-fn project_pin_save<'py>(
+pub(super) fn project_pin_save<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -175,7 +175,7 @@ pub(super) fn project_save_card<'py>(
 }
 
 #[pyfunction]
-fn project_members_guard<'py>(
+pub(super) fn project_members_guard<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -249,7 +249,7 @@ pub(super) fn project_tree_insert<'py>(
 }
 
 #[pyfunction]
-fn project_chat_results<'py>(
+pub(super) fn project_chat_results<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -289,7 +289,7 @@ fn project_chat_results<'py>(
 }
 
 #[pyfunction]
-fn project_ready_count<'py>(
+pub(super) fn project_ready_count<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -340,7 +340,7 @@ fn project_publish_files<'py>(
 }
 
 #[pyfunction]
-fn project_dialog_files<'py>(
+pub(super) fn project_dialog_files<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -355,7 +355,7 @@ fn project_dialog_files<'py>(
 }
 
 #[pyfunction]
-fn project_member_documents<'py>(
+pub(super) fn project_member_documents<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -374,7 +374,7 @@ fn project_member_documents<'py>(
 }
 
 #[pyfunction]
-fn project_index_pending<'py>(
+pub(super) fn project_index_pending<'py>(
     db: &Obj<'py>,
     limit: &Obj<'py>,
     pid: &Obj<'py>,
@@ -406,7 +406,7 @@ fn project_index_complete<'py>(
 }
 
 #[pyfunction]
-fn project_schedule_index<'py>(
+pub(super) fn project_schedule_index<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     task: &Obj<'py>,
@@ -448,7 +448,7 @@ pub(super) fn project_index_change<'py>(
 }
 
 #[pyfunction]
-fn project_document_search<'py>(
+pub(super) fn project_document_search<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -510,7 +510,7 @@ fn project_document_search<'py>(
 }
 
 #[pyfunction]
-fn project_folder_page<'py>(
+pub(super) fn project_folder_page<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -570,7 +570,7 @@ fn project_save_ttl<'py>(
 }
 
 #[pyfunction]
-fn project_deleted_groups<'py>(
+pub(super) fn project_deleted_groups<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,

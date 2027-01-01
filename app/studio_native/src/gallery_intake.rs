@@ -10,6 +10,8 @@ use crate::{
         photo_request_body, photo_series_plan, photo_start_upscale,
     },
     photo_execution::photo_upscale_request,
+    processing_api::request,
+    translation_intake::fail,
     video_flow::video_parse_request,
 };
 use pyo3::IntoPyObjectExt;
@@ -32,6 +34,44 @@ struct Input {
 }
 
 impl Form {
+    fn submit<F>(self, run: impl FnOnce(Io) -> F) -> Task
+    where
+        F: std::future::Future<Output = PyResult<Value>> + Send + Sync + 'static,
+    {
+        request(run, move |py, e| {
+            let app = py.import(self.module())?;
+            let error = app.getattr("HTTPException")?;
+            if e.is_instance(py, &app.getattr("UploadError")?) {
+                let value = e.value(py);
+                let detail = obj!(py, "code"=>"image", "message"=>value.str()?);
+                return Err(PyErr::from_value(
+                    error.call1((value.getattr("status")?, detail))?,
+                ));
+            }
+            if self == Self::Description {
+                return Err(e);
+            }
+            if e.is_instance(py, &app.getattr("ValidationError")?)
+                || (self == Self::Series
+                    && e.is_instance(py, &py.import("json")?.getattr("JSONDecodeError")?))
+            {
+                let message = match self {
+                    Self::Series => "проверьте промпт, модель, размер, seed и силу изменения",
+                    Self::Video => {
+                        "проверьте промпт (до 4000 знаков), длительность (целые 1–30 с), качество, дорисовку и seed"
+                    }
+                    Self::Upscale => "Выберите режим и масштаб от 1 до 4",
+                    Self::Description => return Err(e),
+                };
+                return fail(&error, 422, "input", message);
+            }
+            if self == Self::Upscale && e.is_instance(py, &app.getattr("JobError")?) {
+                return fail(&error, 400, "image", "Нужен PNG, JPEG или WebP до 16 Мп");
+            }
+            Err(e)
+        })
+    }
+
     fn module(self) -> &'static str {
         if self == Self::Video {
             "videos"
@@ -149,7 +189,7 @@ async fn discard(io: &Io, uid: i64, saved: &Py<PyList>) -> PyResult<()> {
 
 #[pyfunction]
 fn photo_submit_series(uid: i64, request: Value) -> Task {
-    Task::new(move |io| async move {
+    Form::Series.submit(move |io| async move {
         Python::attach(|py| -> PyResult<()> {
             py.import("sections")?
                 .call_method1("resolve", (uid, "photo", py.None(), py.None()))?;
@@ -246,7 +286,7 @@ fn photo_submit_series(uid: i64, request: Value) -> Task {
 
 #[pyfunction]
 fn photo_submit_upscale(uid: i64, request: Value) -> Task {
-    Task::new(move |io| async move {
+    Form::Upscale.submit(move |io| async move {
         Python::attach(|py| {
             py.import("images")?
                 .call_method1("ensure_idle", (uid,))
@@ -332,7 +372,7 @@ fn photo_submit_upscale(uid: i64, request: Value) -> Task {
 
 #[pyfunction]
 fn photo_submit_description(uid: i64, request: Value) -> Task {
-    Task::new(move |io| async move {
+    Form::Description.submit(move |io| async move {
         let (conn, model): (Value, Value) = Python::attach(|py| {
             let app = py.import("images")?;
             let pair = app.call_method1("_photo_operation", (uid, "description", "describe"))?;
@@ -370,7 +410,7 @@ fn photo_submit_description(uid: i64, request: Value) -> Task {
 
 #[pyfunction]
 fn video_submit_frame(uid: i64, request: Value) -> Task {
-    Task::new(move |io| async move {
+    Form::Video.submit(move |io| async move {
         Python::attach(|py| {
             py.import("videos")?
                 .call_method1("_video_connection", (uid,))

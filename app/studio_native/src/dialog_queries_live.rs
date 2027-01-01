@@ -78,7 +78,7 @@ pub(super) fn dialog_pending_scans<'py>(
 }
 
 #[pyfunction]
-fn dialog_visible_list<'py>(
+pub(super) fn dialog_visible_list<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     projects: &Obj<'py>,
@@ -112,7 +112,7 @@ pub(super) fn dialog_apply_patch<'py>(
 }
 
 #[pyfunction]
-fn dialog_personal_project<'py>(db: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_personal_project<'py>(db: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
     let (sql, args) = personal_project_query(task.getattr("user_id")?, task.getattr("chat_id")?);
     let row = db.one(sql, args)?;
     if row.is_none() {

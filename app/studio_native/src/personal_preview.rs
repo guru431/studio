@@ -152,7 +152,7 @@ pub(super) fn personal_verify_entry(
 }
 
 #[pyfunction]
-fn personal_close_snapshots(cache: &D<'_>) -> PyResult<()> {
+pub(super) fn personal_close_snapshots(cache: &D<'_>) -> PyResult<()> {
     for key in cache.keys() {
         personal_take_snapshot(cache, &key, true)?;
     }

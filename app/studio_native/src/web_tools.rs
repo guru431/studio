@@ -170,7 +170,7 @@ impl WebTool {
 }
 
 #[pyfunction]
-fn web_run(
+pub(crate) fn web_run(
     plan: Request<'_>,
     kinds: Value,
     limits: (usize, usize, usize),

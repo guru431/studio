@@ -66,6 +66,38 @@ fn voice_prepare_wave(fields: Value, data: Value, mime: Value) -> Task {
 }
 
 #[pyfunction]
+fn voice_prepare_request(uid: i64, fields: Value, data: Value, mime: Value) -> Task {
+    crate::processing_api::request(
+        move |io| async move { prepare(&io, &fields, data, &mime).await },
+        move |py, e| {
+            let app = py.import("voices")?;
+            if e.is_instance(py, &app.getattr("audio")?.getattr("AudioError")?) {
+                return Err(PyErr::from_value(
+                    app.call_method1("_bad", ("audio", e.value(py).str()?))?,
+                ));
+            }
+            if e.is_instance_of::<pyo3::exceptions::PyTimeoutError>(py) {
+                app.getattr("log")?.call_method1(
+                    "info",
+                    (
+                        "пользователь %d: образец голоса — дольше %d с",
+                        uid,
+                        app.getattr("BUDGET_SEC")?,
+                    ),
+                )?;
+                return crate::translation_intake::fail(
+                    &app.getattr("HTTPException")?,
+                    504,
+                    "timeout",
+                    "образец обрабатывается слишком долго — попробуйте ещё раз",
+                );
+            }
+            Err(e)
+        },
+    )
+}
+
+#[pyfunction]
 fn voice_save_upload(uid: i64, request: Value, voice: Option<Value>, sample: Value) -> Task {
     Task::new(move |io| async move {
         let previous = Python::attach(|py| {
@@ -168,5 +200,6 @@ fn voice_save_upload(uid: i64, request: Value, voice: Option<Value>, sample: Val
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(voice_prepare_wave, m)?)?;
+    m.add_function(wrap_pyfunction!(voice_prepare_request, m)?)?;
     m.add_function(wrap_pyfunction!(voice_save_upload, m)?)
 }

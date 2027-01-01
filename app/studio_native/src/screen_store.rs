@@ -10,7 +10,7 @@ use pyo3::types::{PyDict, PyList, PySet};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn screen_snapshot<'py>(
+pub(super) fn screen_snapshot<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,
@@ -134,7 +134,7 @@ pub(super) fn screen_pin_attempt<'py>(
 }
 
 #[pyfunction]
-fn screen_descriptors<'py>(
+pub(super) fn screen_descriptors<'py>(
     db: &Obj<'py>,
     uid: i64,
     rp: &Obj<'py>,
@@ -197,7 +197,7 @@ pub(super) fn screen_remove_key<'py>(
 }
 
 #[pyfunction]
-fn screen_media_sections<'py>(
+pub(super) fn screen_media_sections<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     media_id: &Obj<'py>,
@@ -218,7 +218,7 @@ fn screen_media_sections<'py>(
 }
 
 #[pyfunction]
-fn screen_stream<'py>(
+pub(super) fn screen_stream<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     uid: &Obj<'py>,
@@ -234,7 +234,12 @@ fn screen_stream<'py>(
         (chat_id,uid))?.is_none())
 }
 #[pyfunction]
-fn screen_unlock<'py>(db: &Obj<'py>, uid: i64, digest: &Obj<'py>, now: f64) -> PyResult<()> {
+pub(super) fn screen_unlock<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    digest: &Obj<'py>,
+    now: f64,
+) -> PyResult<()> {
     db.run(
         "UPDATE sessions SET seen = ?1, active = ?1, present = ?1 WHERE digest = ?2",
         (now, digest),

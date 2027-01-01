@@ -51,17 +51,56 @@ async fn recording_form(io: &Io, request: &Value, maximum: u64, slack: u64) -> P
 
 #[pyfunction]
 fn speech_receive_form(request: Value, maximum: u64, slack: u64) -> Task {
+    Task::new(move |io| async move { receive(&io, &request, maximum, slack).await })
+}
+
+async fn receive(io: &Io, request: &Value, maximum: u64, slack: u64) -> PyResult<Value> {
+    let form = recording_form(io, request, maximum, slack).await;
+    Python::attach(|py| match form {
+        Err(e) if e.is_instance(py, &py.import("image_upload")?.getattr("UploadError")?) => {
+            Err(PyErr::from_value(py.import("fastapi")?.call_method1(
+                "HTTPException",
+                audio_input_error(e.value(py))?,
+            )?))
+        }
+        result => result,
+    })
+}
+
+#[pyfunction]
+fn voice_form_upload(request: Value) -> Task {
     Task::new(move |io| async move {
-        let form = recording_form(&io, &request, maximum, slack).await;
-        Python::attach(|py| match form {
-            Err(e) if e.is_instance(py, &py.import("image_upload")?.getattr("UploadError")?) => {
-                Err(PyErr::from_value(py.import("fastapi")?.call_method1(
-                    "HTTPException",
-                    audio_input_error(e.value(py))?,
-                )?))
-            }
-            result => result,
+        let maximum = Python::attach(|py| py.import("voices")?.getattr("AUDIO_MAX")?.extract())?;
+        let form = receive(&io, &request, maximum, 64 << 10).await?;
+        Python::attach(|py| {
+            let form = form.bind(py);
+            (form.get_item(0)?, form.get_item(1)?, form.get_item(2)?).into_py_any(py)
         })
+    })
+}
+
+#[pyfunction]
+fn speech_dictation_form(request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (limit, slack) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("dictation")?;
+            Ok((
+                app.getattr("MAX_AUDIO")?.extract()?,
+                app.getattr("FORM_SLACK")?.extract()?,
+            ))
+        })?;
+        let form = receive(&io, &request, limit, slack).await?;
+        io.wait(|py| {
+            let user = request
+                .bind(py)
+                .getattr("state")?
+                .getattr("user")?
+                .getattr("id")?
+                .extract()?;
+            let task = Py::new(py, dictation_submit(user, form))?;
+            py.import("studio_native")?.call_method1("execute", (task,))
+        })
+        .await
     })
 }
 
@@ -186,7 +225,7 @@ fn dictation_run(
 
 #[pyfunction]
 fn voice_transcribe_draft(uid: i64, request: Value) -> Task {
-    Task::new(move |io| async move {
+    let run = move |io: Io| async move {
         let capture = Task::new(move |io| async move {
             let form = io
                 .wait(|py| py.import("voices")?.call_method1("_form", (request,)))
@@ -245,6 +284,17 @@ fn voice_transcribe_draft(uid: i64, request: Value) -> Task {
             };
             Ok(obj!(py,"text"=>text,"upload"=>upload).into_any().unbind())
         })
+    };
+    crate::processing_api::request(run, |py, error| {
+        if error.is_instance_of::<PyTimeoutError>(py) {
+            return crate::translation_intake::fail(
+                &py.import("voices")?.getattr("HTTPException")?,
+                504,
+                "timeout",
+                "не успел распознать образец — попробуйте ещё раз или введите текст вручную",
+            );
+        }
+        Err(error)
     })
 }
 
@@ -518,6 +568,8 @@ fn voice_preview_request(uid: i64, id: Value, body: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(speech_dictation_form, m)?)?;
+    m.add_function(wrap_pyfunction!(voice_form_upload, m)?)?;
     m.add_function(wrap_pyfunction!(speech_receive_form, m)?)?;
     m.add_function(wrap_pyfunction!(dictation_submit, m)?)?;
     m.add_function(wrap_pyfunction!(dictation_run, m)?)?;

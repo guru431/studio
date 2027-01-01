@@ -14,7 +14,7 @@ import sections
 import security
 import state
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 MODELS = {"model": "ANTHROPIC_MODEL", "small": "ANTHROPIC_SMALL_FAST_MODEL", "ccr": "CCR_CLAUDE_CODE_MODEL",
           "codexl": "CODEXL_CLAUDE_CODE_MODEL", **{k: f"ANTHROPIC_DEFAULT_{k.upper()}_MODEL"
@@ -45,58 +45,19 @@ class AdminConfig(Config):
     vision_model: str | None = None
 
 
-def vision():
-    return core.cli_vision_setting(state.DB)
-
-
-def settings():
-    return core.cli_admin_view(state.DB, AdminConfig, security.decrypt, InvalidToken, vision)
-
-
-def _bad(message):
-    raise HTTPException(422, {"code": "studio_cli", "message": message})
-
-
-def gateway(url):
-    return upstream.is_allowed(url) and not (cleaner_route.forced() and cleaner_route.is_external_url(url))
+vision = core.cli_active_vision
+settings = core.cli_current_settings
+gateway = core.cli_gateway_allowed
 
 
 async def save(request: Request):
-    raw = await forms.read_body(request, 16384)
-    config, encrypted = core.cli_profile_input(raw, AdminConfig, httpx, gateway, (MODELS, EFFORTS),
-                                               security.encrypt, HTTPException)
-    with sections.transaction():
-        if not core.cli_save_profile(state.DB, config, encrypted, db.STUDIO_CLI_GROUP_KEY):
-            _bad("Введите ключ при первом включении или смене адреса шлюза")
-    return settings()
+    return await execute(core.cli_save_request(request))
 
 
-def allowed(uid):
-    return core.cli_access(state.DB, uid, uid, db.STUDIO_CLI_GROUP_KEY)
-
-
-def available(uid, owner_id):
-    return core.cli_access(state.DB, uid, owner_id, db.STUDIO_CLI_GROUP_KEY)
-
-
-def require(uid, owner_id=None):
-    if not available(uid, uid if owner_id is None else owner_id):
-        raise HTTPException(403, FORBIDDEN)
-
-
-def catalog():
-    data = settings()
-    return core.cli_catalog(data["model"], data["effort"], data["context"], EFFORTS)
-
-
-def info(uid):
-    return {"allowed": True} if allowed(uid) else None
-
-
-def configure(uid, aid, op, args, *, android=False):
-    core.cli_configure_request(state.DB, (uid, aid, op, android), args, (MODELS, EFFORTS),
-                               (require, settings, secrets.token_hex, clock.NOW), (Config, gateway, HTTPException))
-
-
-def finish(aid, turn, *, completed: tuple[str, str] | None = None):
-    core.cli_close_turn(state.DB, aid, turn, completed, clock.NOW)
+allowed = core.cli_allowed
+available = core.cli_available
+require = core.cli_require
+catalog = core.cli_current_catalog
+info = core.cli_user_info
+configure = core.cli_configure
+finish = core.cli_finish

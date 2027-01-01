@@ -45,23 +45,18 @@ NOTE = ("You are carrying out one part of a larger task in a separate request. D
 log = logging.getLogger("studio")
 
 
-def _args(call) -> "tuple[str, str] | None":
-    """(название, задание) из аргументов `run_part` или None — неверные."""
-    return core.part_arguments(web.args_of(call.arguments or "{}"), chat_tools.PART_TITLE_MAX, chat_tools.PART_TASK_MAX)
+# (название, задание) из аргументов `run_part` или None — неверные.
+_args = core.chat_part_arguments
 
 
-def extend(task) -> None:
-    """Ответ стал ответом по частям (раз на ответ): срок — PARTS_TOTAL_SEC вместо STREAM_TOTAL_SEC, пометка обрезки
-    по сроку — `chat.CUT_TIME_PARTS`."""
-    core.turn_parts_extend(task, chat.PARTS_TOTAL_SEC, chat.STREAM_TOTAL_SEC)
+# Ответ стал ответом по частям (раз на ответ): срок — PARTS_TOTAL_SEC вместо STREAM_TOTAL_SEC, пометка обрезки
+# по сроку — `chat.CUT_TIME_PARTS`.
+extend = core.chat_extend_parts
 
 
-def _request(task, title: str, job: str) -> list[dict]:
-    """Сообщения запроса части: системное сообщение хода и одно сообщение пользователя — записка, выжимки итогов
-    прежних частей этого ответа и задание."""
-    return core.part_request(task.messages, task.steps, title, job, NOTE, chat.HISTORY_RESULT_CHARS, chat.HISTORY_CUT)
-
-
+# Сообщения запроса части: системное сообщение хода и одно сообщение пользователя — записка, выжимки итогов
+# прежних частей этого ответа и задание.
+_request = core.chat_part_request
 _specs = core.chat_part_specs
 
 

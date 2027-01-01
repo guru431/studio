@@ -309,7 +309,7 @@ async fn relay(
 }
 
 #[pyfunction]
-fn cli_relay_request(link: Value, rid: Value, first: Value, queue: Value) -> Task {
+pub(super) fn cli_relay_request(link: Value, rid: Value, first: Value, queue: Value) -> Task {
     Task::new(move |io| async move {
         let mut status = 400;
         if let Err(e) = relay(&io, &link, &rid, first, queue, &mut status).await {

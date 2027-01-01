@@ -51,7 +51,7 @@ pub(super) fn content_selection<'py>(
 }
 
 #[pyfunction]
-fn content_available_name<'py>(
+pub(super) fn content_available_name<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     parent: &Obj<'py>,

@@ -19,6 +19,7 @@ type Handlers<'py> = ((f64, usize), Obj<'py>, Obj<'py>);
 
 #[path = "web_tools.rs"]
 mod tools;
+pub(super) use tools::web_run;
 
 /// При каждом переходе заново проверяем адрес. Имя остаётся в Host и SNI,
 /// соединение открывается только с одним из уже проверенных IP.
@@ -135,7 +136,7 @@ pub(super) fn web_page_response(
 }
 
 #[pyfunction]
-fn web_page_document<'py>(
+pub(super) fn web_page_document<'py>(
     raw: &Obj<'py>,
     kind: &str,
     encoding: Option<&str>,

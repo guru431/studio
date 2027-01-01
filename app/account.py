@@ -80,21 +80,15 @@ class DeleteAccount(BaseModel):
     password: str = Field(max_length=screenlock.PASSWORD_MAX)
 
 
-def keep_active_admin(uid: int) -> None:
-    if core.account_last_admin(state.DB, uid):
-        raise HTTPException(409, {"code": "last_admin", "message": "Нужен хотя бы один активный администратор."})
+keep_active_admin = core.owner_keep_admin
 
 
 async def stop_disabled_user(uid: int) -> None:
-    await lifecycle.disconnect(uid, disabled=True)
-    await history.stop_user(uid)
+    await execute(core.owner_stop_disabled(uid))
 
 
 async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
-    operations.check(uid, allow_disabled=allow_disabled)
-    keep_active_admin(uid)
-    with operations.barrier(uid):
-        return await execute(core.owner_remove_data(uid))
+    return await execute(core.owner_delete_data(uid, allow_disabled))
 
 
 @router.delete("/account")
@@ -104,41 +98,29 @@ async def delete_own_account(body: DeleteAccount, request: Request):
     return core.owner_clear_browser(response, auth)
 
 
-def _session_digest(uid: int, sid: str) -> str:
-    digest = core.owner_session_digest(state.DB, uid, sid, HANDLE, clock.NOW, security_log.handle)
-    if digest is None:
-        raise HTTPException(404, {"code": "not_found", "message": "такой сессии нет — она уже завершена"})
-    return digest
+_session_digest = core.owner_find_session
 
 
 @router.get("/sessions")
 async def list_sessions(request: Request):
-    uid, current = request.state.user.id, request.state.digest
-    return core.account_session_list(state.DB, uid, clock.NOW(), current, security_log.handle)
+    return core.owner_sessions(request)
 
 
 @router.patch("/sessions/{sid}", status_code=204)
 async def rename_session(sid: str, body: SessionLabel, request: Request):
-    uid = request.state.user.id
-    digest = _session_digest(uid, sid)
-    core.account_label(state.DB, body.label or None, digest, uid)
+    core.owner_rename_session(request, sid, body)
     return Response(status_code=204)
 
 
 @router.delete("/sessions/{sid}", status_code=204)
 async def end_session(sid: str, request: Request):
-    if not core.owner_end_session(request, sid, _session_digest, auth, security_log):
-        raise HTTPException(409, {"code": "current", "message": "эту сессию закрывает «Выйти»"})
-    log.info("пользователь %d: сессия завершена", request.state.user.id)
+    core.owner_close_session(request, sid)
     return Response(status_code=204)
 
 
 @router.delete("/sessions")
 async def end_other_sessions(request: Request):
-    count = core.owner_close_others(request, auth, security_log.record)
-    if count:
-        log.info("пользователь %d: завершено других сессий %d", request.state.user.id, count)
-    return {"ended": count}
+    return core.owner_close_other_sessions(request)
 
 
 @router.post("/emergency", status_code=204)
@@ -150,14 +132,11 @@ async def emergency(body: Emergency, request: Request):
     return core.owner_clear_browser(response, auth)
 
 
-def _label(blob) -> "str | None":
-    """Название чата «Агентов» у ссылки (`chat_shares.label`, шаг 53); до шага или после смены ключа — нет."""
-    return core.owner_share_label(blob, security.decrypt, InvalidToken)
+#: Название чата «Агентов» у ссылки (`chat_shares.label`, шаг 53); до шага или после смены ключа — нет.
+_label = core.owner_label
 
-
-def _file_links(uid) -> int:
-    """Действующие ссылки на файлы «Моих файлов» учётки (my_files.py: список — там же, «Мои ссылки»)."""
-    return core.account_link_count(state.DB, uid, clock.NOW(), clock.NOW())
+#: Действующие ссылки на файлы «Моих файлов» учётки (my_files.py: список — там же, «Мои ссылки»).
+_file_links = core.owner_link_count
 
 
 @router.get("/access")
@@ -194,8 +173,7 @@ async def share_link(share_id: str, request: Request):
 @router.delete("/access/shares/{share_id}", status_code=204)
 async def revoke_share(share_id: str, request: Request):
     """Отключить свою ссылку «Поделиться» из общего списка: и ту, чей чат или компьютер сейчас не открыть."""
-    import chat_shares
-    core.owner_revoke_share(state.DB, share_id, request, (security_log.record, chat_shares._detail, auth.client_ip))
+    core.owner_remove_share(request, share_id)
     return Response(status_code=204)
 
 
@@ -215,5 +193,4 @@ async def dismiss_password_reset(request: Request):
 
 @router.get("/security-events")
 async def security_events(request: Request, before: int | None = None):
-    uid, current = request.state.user.id, security_log.handle(request.state.digest)
-    return core.account_event_list(state.DB, uid, current, before, EVENTS_PAGE)
+    return core.owner_security_events(request, before)

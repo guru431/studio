@@ -170,8 +170,49 @@ fn worker_copy_parts(
     source: &Value<'_>,
     dest: &Value<'_>,
     files: &Value<'_>,
-    mut limit: u64,
+    limit: u64,
     copy: &Value<'_>,
+) -> PyResult<()> {
+    resume_parts(source, dest, files, limit, |file, target, remaining| {
+        copy.call1((file, target, remaining))?.extract()
+    })
+}
+
+#[pyfunction]
+pub(super) fn worker_partial_files(
+    source: &Value<'_>,
+    dest: &Value<'_>,
+    control: &Value<'_>,
+    limit: u64,
+) -> PyResult<()> {
+    let py = source.py();
+    let spool = py.import("media_spool")?;
+    let usage = py.import("shutil")?.getattr("disk_usage")?;
+    resume_parts(
+        source,
+        dest,
+        &spool.call_method1("files", (source,))?,
+        limit,
+        |file, target, remaining| {
+            crate::worker_files::worker_resume_file(
+                file,
+                target,
+                remaining,
+                &dest.getattr("parent")?,
+                control,
+                &spool,
+                &usage,
+            )
+        },
+    )
+}
+
+fn resume_parts(
+    source: &Value<'_>,
+    dest: &Value<'_>,
+    files: &Value<'_>,
+    mut limit: u64,
+    copy: impl Fn(&Value<'_>, &Value<'_>, u64) -> PyResult<u64>,
 ) -> PyResult<()> {
     let py = source.py();
     for file in files.try_iter()? {
@@ -182,8 +223,8 @@ fn worker_copy_parts(
         if target.call_method0("exists")?.is_truthy()? {
             continue;
         }
-        match copy.call1((file, &target, limit)) {
-            Ok(size) => limit = limit.saturating_sub(size.extract()?),
+        match copy(&file, &target, limit) {
+            Ok(size) => limit = limit.saturating_sub(size),
             Err(error) if error.is_instance_of::<PyOSError>(py) => {
                 target.call_method("unlink", (), Some(&obj!(py,"missing_ok"=>true)))?;
             }
@@ -202,6 +243,26 @@ pub(super) fn worker_copy_sources(
     library: &Value<'_>,
     copy: &Value<'_>,
 ) -> PyResult<()> {
+    copy_sources(job, entries, inputs, root, library, |source, target| {
+        let result = copy.call1((source, target))?;
+        if result.eq("cancelled")? {
+            Ok("cancelled")
+        } else if result.eq("space")? {
+            Ok("space")
+        } else {
+            Ok("")
+        }
+    })
+}
+
+pub(super) fn copy_sources(
+    job: &Value<'_>,
+    entries: &Bound<'_, PyDict>,
+    inputs: &Value<'_>,
+    root: &Value<'_>,
+    library: &Value<'_>,
+    copy: impl Fn(&Value<'_>, &Value<'_>) -> PyResult<&'static str>,
+) -> PyResult<()> {
     for pair in worker_source_paths(job, entries, inputs)? {
         let (key, target): (Value, Value) = pair.extract()?;
         let source = library.call_method1("file_path", (root, job.get_item("owner")?, key))?;
@@ -212,12 +273,10 @@ pub(super) fn worker_copy_sources(
         {
             return Err(PyValueError::new_err("Invalid editor input path"));
         }
-        let result = copy.call1((source, target))?;
-        if result.eq("cancelled")? {
-            return Ok(());
-        }
-        if result.eq("space")? {
-            return Err(PyErr::from_value(library.call_method0("Full")?));
+        match copy(&source, &target)? {
+            "cancelled" => return Ok(()),
+            "space" => return Err(PyErr::from_value(library.call_method0("Full")?)),
+            _ => (),
         }
     }
     Ok(())
@@ -227,6 +286,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<WorkerFiles>()?;
     m.add_function(wrap_pyfunction!(worker_job_folders, m)?)?;
     m.add_function(wrap_pyfunction!(worker_copy_parts, m)?)?;
+    m.add_function(wrap_pyfunction!(worker_partial_files, m)?)?;
     m.add_function(wrap_pyfunction!(worker_copy_sources, m)?)?;
     Ok(())
 }

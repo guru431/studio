@@ -21,7 +21,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn provider_endpoint(
+pub(super) fn provider_endpoint(
     kind: &str,
     text: &str,
     upstream: &Obj<'_>,
@@ -42,7 +42,7 @@ fn provider_endpoint(
 }
 
 #[pyfunction]
-fn provider_dropped(conn: &Obj<'_>, direct: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn provider_dropped(conn: &Obj<'_>, direct: &Obj<'_>) -> PyResult<bool> {
     Ok(!conn.getattr("proxied")?.is_truthy()?
         && (conn.getattr("server_only")?.is_truthy()?
             || conn.getattr("kind")?.eq("srvllm")?
@@ -51,7 +51,7 @@ fn provider_dropped(conn: &Obj<'_>, direct: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn provider_direct_token<'py>(
+pub(super) fn provider_direct_token<'py>(
     conn: &Obj<'py>,
     direct: &Obj<'py>,
     token: &Obj<'py>,
@@ -69,7 +69,7 @@ fn provider_direct_token<'py>(
 }
 
 #[pyfunction]
-fn provider_local_models<'py>(
+pub(super) fn provider_local_models<'py>(
     conn: &Obj<'py>,
     models: &Obj<'py>,
     spark_url: &Obj<'py>,
@@ -84,7 +84,7 @@ fn provider_local_models<'py>(
 }
 
 #[pyfunction]
-fn provider_readiness<'py>(
+pub(super) fn provider_readiness<'py>(
     snapshot: &Obj<'py>,
     servers: &Obj<'py>,
     dropped: &Obj<'py>,
@@ -183,7 +183,7 @@ pub(super) fn provider_relink<'py>(
 }
 
 #[pyfunction]
-fn provider_edit_options<'py>(
+pub(super) fn provider_edit_options<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     section: &str,
@@ -245,7 +245,7 @@ fn provider_edit_options<'py>(
 }
 
 #[pyfunction]
-fn provider_catalog(
+pub(super) fn provider_catalog(
     conn: &Obj<'_>,
     section: &str,
     get_options: &Obj<'_>,
@@ -259,7 +259,7 @@ fn provider_catalog(
 }
 
 #[pyfunction]
-fn provider_discovered<'py>(
+pub(super) fn provider_discovered<'py>(
     conn: &Obj<'py>,
     section: &str,
     ids: Obj<'py>,
@@ -279,7 +279,7 @@ fn provider_discovered<'py>(
 }
 
 #[pyfunction]
-fn provider_section_card<'py>(
+pub(super) fn provider_section_card<'py>(
     uid: &Obj<'py>,
     section: &str,
     links: &Obj<'py>,
@@ -296,7 +296,7 @@ fn provider_section_card<'py>(
 }
 
 #[pyfunction]
-fn provider_summary<'py>(
+pub(super) fn provider_summary<'py>(
     uid: &Obj<'py>,
     snapshot: &Obj<'py>,
     passport: bool,

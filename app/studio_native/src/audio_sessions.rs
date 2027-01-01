@@ -4,7 +4,7 @@ use super::prefix;
 use crate::{
     async_task::{Io, Task, Value},
     audio_parts::{SpeechParts, audio_complete_job},
-    audio_run::{probe_source, publish_audio, publish_recording},
+    audio_run::{probe_source, publish_audio, publish_recording, recording_transcribe},
     narration::speech_options,
     recording_report::RecordingBatch,
     speech_runtime::AudioExecution,
@@ -164,6 +164,71 @@ fn recording_tool_session(
         values: values.unbind(),
     };
     Ok((step.unbind(), Py::new(py, adapter)?))
+}
+
+#[pyfunction]
+fn recording_from_tool(
+    py: Python<'_>,
+    toolkit: (Value, Value, Value),
+    job: Value,
+    source: Value,
+    duration: f64,
+    tmp: Value,
+    whole: Value,
+) -> PyResult<Task> {
+    let (step, recognize) = recording_tool_session(py, job.clone_ref(py), toolkit)?;
+    Ok(recording_transcribe(
+        job,
+        source,
+        duration,
+        step.extract(py)?,
+        tmp,
+        whole,
+        Some(recognize.into_any()),
+    ))
+}
+
+#[pyfunction]
+fn recording_recognize(job: Value, source: Value, duration: f64, tmp: Value, whole: Value) -> Task {
+    Task::new(move |io| async move {
+        let mcp = Python::attach(|py| job.getattr(py, "mcp_source"))?;
+        if !Python::attach(|py| mcp.is_none(py)) {
+            return io
+                .wait(|py| {
+                    let context = py.import("mcp_sections")?.call_method1(
+                        "media_tool",
+                        (job.getattr(py, "user_id")?, "transcribe", mcp),
+                    )?;
+                    let native = py.import("studio_native")?;
+                    let callback = native.getattr("core")?.getattr("recording_from_tool")?;
+                    native.call_method1(
+                        "within",
+                        (context, callback, job, source, duration, tmp, whole),
+                    )
+                })
+                .await;
+        }
+        let limits = io
+            .wait(|py| {
+                let conn = job.getattr(py, "conn")?;
+                if conn.is_none(py) {
+                    return Err(PyErr::from_value(py.import("transcripts")?.call_method1(
+                        "JobError",
+                        ("подключение раздела удалено из профиля",),
+                    )?));
+                }
+                py.import("speech")?
+                    .call_method1("limits", (conn, job.getattr(py, "model")?))
+            })
+            .await?;
+        io.wait(|py| {
+            let step = limits.bind(py).getattr("max_seconds")?.extract()?;
+            let plan = recording_transcribe(job, source, duration, step, tmp, whole, None);
+            py.import("studio_native")?
+                .call_method1("execute", (Py::new(py, plan)?,))
+        })
+        .await
+    })
 }
 
 #[pyfunction]
@@ -462,6 +527,8 @@ fn missing_recording(e: &PyErr) -> PyResult<bool> {
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(audio_run_item, m)?)?;
     m.add_function(wrap_pyfunction!(recording_tool_session, m)?)?;
+    m.add_function(wrap_pyfunction!(recording_from_tool, m)?)?;
+    m.add_function(wrap_pyfunction!(recording_recognize, m)?)?;
     m.add_function(wrap_pyfunction!(speech_open_session, m)?)?;
     m.add_function(wrap_pyfunction!(transcript_rebuild_index, m)?)
 }

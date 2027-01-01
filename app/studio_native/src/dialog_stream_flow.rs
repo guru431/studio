@@ -72,7 +72,7 @@ fn usage_refusal(text: &str, marks: &[String], rejected: &[String]) -> bool {
 }
 
 #[pyfunction]
-fn dialog_usage_refused(
+pub(super) fn dialog_usage_refused(
     response: &Obj<'_>,
     upstream: &Obj<'_>,
     marks: Vec<String>,

@@ -230,7 +230,7 @@ pub(super) fn activity_typical<'py>(
 }
 
 #[pyfunction]
-fn activity_minutes(usual: Option<f64>, now: f64, since: f64) -> Option<u64> {
+pub(super) fn activity_minutes(usual: Option<f64>, now: f64, since: f64) -> Option<u64> {
     let left = usual? - (now - since);
     (left > 0.).then(|| (left / 60.).ceil() as u64)
 }

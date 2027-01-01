@@ -27,7 +27,7 @@ type Artifact = (String, String, String);
 type Segment = (f64, f64, Option<String>, String);
 
 #[pyfunction]
-fn mcp_media_target<'py>(
+pub(super) fn mcp_media_target<'py>(
     uid: i64,
     section: &Obj<'py>,
     source: &Dict<'py>,

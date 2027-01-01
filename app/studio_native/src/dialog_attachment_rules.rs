@@ -223,7 +223,7 @@ pub(super) fn dialog_preserve_file(
 }
 
 #[pyfunction]
-fn dialog_remove_file<'py>(
+pub(super) fn dialog_remove_file<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,

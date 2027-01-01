@@ -55,19 +55,15 @@ class Catalog:
 CACHE: dict[tuple, Catalog] = {}
 
 
-def _key(session) -> tuple:
-    return core.mcp_cache_key(session, access.studio_user, stamp)
+_key = core.mcp_source_cache_key
 
 
 STAMP_ALIAS_PREFIX = "mcp_stamp_rotation:"
 
 
+# Перешифровка базы сохраняет отпечаток для ссылок и согласий.
 cipher_stamp = core.mcp_cipher_stamp
-
-
-def stamp(secret_enc) -> str:
-    """Отпечаток настроек MCP. Перешифровка базы сохраняет ссылки и согласия, изменения сервера их сбрасывают."""
-    return core.mcp_rotated_stamp(state.DB, STAMP_ALIAS_PREFIX, cipher_stamp(secret_enc))
+stamp = core.mcp_server_stamp
 
 
 async def catalog(session, timeout, *, refresh=False) -> Catalog:
@@ -88,21 +84,9 @@ async def _prompts(session, deadline):
         return await session.prompts()
 
 
-def forget(sid) -> None:
-    core.mcp_cache_forget(CACHE, sid)
-
-
-def hints(tool) -> dict:
-    """Пометки инструмента: `open_world` (аннотация или известное имя), `confirm` (подтверждение), `chat_files` —
-    `max_bytes` из `_meta["studio/chat-files"]` или None, `poll` — опрос (`_meta["studio/poll"]`, только явное
-    true): его повтор с теми же аргументами в одном ответе исполняется (`chat.StreamTask._calls`)."""
-    return core.mcp_hints(tool, PUBLIC_WEB_TOOLS, CONFIRM_MESSAGE_MAX, CONFIRM_WHEN_MAX)
-
-
-def chat_files(found: Catalog) -> "int | None":
-    """Предел файлов чата сервера: `max_bytes` пометки `studio/chat-files` у его `artifact_upload`; нет — None
-    (сервер файлов диалога не получает)."""
-    return core.upload_hint(found.tools)
+forget = core.mcp_forget_source
+hints = core.mcp_source_hints
+chat_files = core.mcp_catalog_upload_limit
 
 
 # Нужно ли подтверждение вызова с аргументами `args`: `hint` — результат `hints`. Без условий — всегда,
@@ -112,30 +96,13 @@ confirm_needed = core.confirm_needed
 
 # ---- MCP в диалоге: действующий набор, выключенные и явно включённые инструменты, политика админа ----
 
-def dialog_servers(uid, row, conn) -> list:
-    """id действующих серверов диалога `row` (строка `chats`) по порядку: явно включённые (`mcp_ids`, только
-    ещё доступные — `mcp_client.present`), затем общие включённые, открытые учётке и отмеченные «В диалоге по
-    умолчанию» (`dialog_default`), кроме `mcp_off`, по id; не больше `mcp_client.MAX_SERVERS`. Личные и общие без
-    отметки — только явно. Прямое подключение, Cleaner или диалог без подключения — общие по умолчанию молча не
-    действуют (явные проверяет 409 хода и PATCH)."""
-    import mcp_client
-
-    return core.mcp_dialog_set(state.DB, uid, row, conn, mcp_client.MAX_SERVERS, mcp_client._gate)
+# Сначала явные доступные серверы, затем открытые общие по умолчанию.
+dialog_servers = core.mcp_dialog_servers
 
 
-def tool_state(raw) -> tuple[dict, dict]:
-    """`chats.mcp_tools_off` → (выключенные {sid: set(имён)}, явно включённые {sid: set(имён)}). Явно
-    включённые лежат под ключом ON того же JSON: инструмент «с подтверждением» входит в набор хода только так."""
-    return core.tool_state(raw, ON)
+tool_state = core.mcp_dialog_tool_state
 
 
-def policy(sid) -> dict:
-    """Политика администратора для инструментов общего сервера: {имя: строка `mcp_tool_policy`}."""
-    return core.mcp_read_policy(state.DB, sid)
-
-
-def effective(tool, rule=None) -> dict:
-    """Пометки инструмента для Studio: подсказки сервера (`hints`), поверх — политика администратора `rule`
-    (строка `mcp_tool_policy` общего сервера): `open_world` 0/1 — вместо подсказки; `confirm` 'never' —
-    без подтверждения, JSON — по нему (неверный — подтверждение всегда), NULL — как у сервера."""
-    return core.mcp_effective(tool, rule, PUBLIC_WEB_TOOLS, CONFIRM_MESSAGE_MAX, CONFIRM_WHEN_MAX)
+# Правило администратора имеет приоритет над пометкой инструмента.
+policy = core.mcp_current_policy
+effective = core.mcp_effective_hints

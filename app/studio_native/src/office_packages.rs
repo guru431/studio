@@ -118,6 +118,77 @@ impl WorkbookRows {
     }
 }
 
+#[pyclass(module = "studio_native._core")]
+struct SheetStream {
+    book: Py<PyAny>,
+    rows: Option<WorkbookRows>,
+}
+
+fn close_books(book: &Value<'_>, formulas: &Value<'_>) -> PyResult<()> {
+    let result = book.call_method0("close");
+    if formulas.is_truthy()? {
+        formulas.call_method0("close")?;
+    }
+    result.map(drop)
+}
+
+#[pymethods]
+impl SheetStream {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<SheetRow>> {
+        let Some(rows) = &mut self.rows else {
+            return Ok(None);
+        };
+        let result = rows.__next__(py);
+        if !matches!(result, Ok(Some(_))) {
+            self.close(py)?;
+        }
+        result
+    }
+
+    fn close(&mut self, py: Python<'_>) -> PyResult<()> {
+        if let Some(rows) = self.rows.take() {
+            close_books(self.book.bind(py), rows.formulas.bind(py))?;
+        }
+        Ok(())
+    }
+}
+
+#[pyfunction]
+fn office_sheet_stream(
+    data: &Value<'_>,
+    sheet: &Value<'_>,
+    all_sheets: bool,
+    check_formulas: bool,
+    formatted: bool,
+) -> PyResult<SheetStream> {
+    let py = data.py();
+    let app = py.import("office_tools")?;
+    let budget = app.getattr("MAX_CELLS")?.extract()?;
+    let error = app.getattr("documents")?.getattr("DocumentError")?;
+    let load = py.import("openpyxl")?.getattr("load_workbook")?;
+    let (book, formulas) = crate::document_conversion::office_sheet_books(
+        &app.call_method1("workbook_data", (data,))?,
+        check_formulas,
+        &load,
+    )?;
+    match WorkbookRows::new(
+        &book, &formulas, sheet, all_sheets, formatted, budget, &error,
+    ) {
+        Ok(rows) => Ok(SheetStream {
+            book: book.unbind(),
+            rows: Some(rows),
+        }),
+        Err(e) => {
+            close_books(&book, &formulas)?;
+            Err(e)
+        }
+    }
+}
+
 #[pyfunction]
 pub(crate) fn office_sheet(
     book: &Value<'_>,
@@ -423,6 +494,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(office_slides, m)?)?;
     m.add_function(wrap_pyfunction!(office_slide_image, m)?)?;
     m.add_class::<WorkbookRows>()?;
+    m.add_function(wrap_pyfunction!(office_sheet_stream, m)?)?;
     m.add_class::<OfficeCommands>()?;
     Ok(())
 }

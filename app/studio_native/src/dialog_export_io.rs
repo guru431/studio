@@ -79,7 +79,7 @@ pub(super) fn dialog_pdf_wait(
 }
 
 #[pyfunction]
-fn dialog_pdf_cleanup(
+pub(super) fn dialog_pdf_cleanup(
     root: &Obj<'_>,
     pauses: &Obj<'_>,
     remove: &Obj<'_>,

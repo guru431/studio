@@ -174,7 +174,7 @@ pub(super) fn disk_public(
 }
 
 #[pyfunction]
-fn disk_resource_properties<'py>(
+pub(super) fn disk_resource_properties<'py>(
     parts: Vec<String>,
     folder: bool,
     depth: usize,

@@ -14,7 +14,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mcp_request_headers<'py>(
+pub(super) fn mcp_request_headers<'py>(
     session: &Obj<'py>,
     rpc: bool,
     forbidden: &Obj<'py>,

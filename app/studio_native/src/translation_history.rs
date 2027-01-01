@@ -78,7 +78,7 @@ fn translation_joined(db: &Obj<'_>, tid: &Obj<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn translation_finish(
+pub(super) fn translation_finish(
     db: &Obj<'_>,
     tid: &Obj<'_>,
     status: &str,
@@ -208,7 +208,7 @@ pub(super) fn translation_requeue(db: &Obj<'_>, tid: &Obj<'_>, queued: &str) -> 
 }
 
 #[pyfunction]
-fn translation_recover(
+pub(super) fn translation_recover(
     db: &Obj<'_>,
     finish: &Obj<'_>,
     interrupted: &str,
@@ -318,7 +318,7 @@ fn translation_import(
 }
 
 #[pyfunction]
-fn translation_fetch<'py>(
+pub(super) fn translation_fetch<'py>(
     db: &Obj<'py>,
     tid: &Obj<'py>,
     row: &Obj<'py>,
@@ -348,7 +348,7 @@ pub(super) fn translation_discard(db: &Obj<'_>, row: &Obj<'_>, now: &Obj<'_>) ->
 }
 
 #[pyfunction]
-fn translation_restore_scans<'py>(
+pub(super) fn translation_restore_scans<'py>(
     db: &Obj<'py>,
     uid: i64,
     ids: &Obj<'py>,

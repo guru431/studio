@@ -101,7 +101,11 @@ fn read_error<'py>(app: &Obj<'py>, error: PyErr, translation: bool) -> PyResult<
 
 // Права и поиск строки — на соединении цикла событий. Физическое чтение происходит в пуле.
 #[pyfunction]
-fn document_media_path<'py>(uid: i64, file: &Obj<'py>, translation: bool) -> PyResult<Obj<'py>> {
+pub(super) fn document_media_path<'py>(
+    uid: i64,
+    file: &Obj<'py>,
+    translation: bool,
+) -> PyResult<Obj<'py>> {
     let app = file
         .py()
         .import(if translation { "translate" } else { "ocr" })?;
@@ -299,7 +303,12 @@ pub(super) fn scan_publish(
 }
 
 #[pyfunction]
-fn scan_change_name<'py>(db: &Obj<'py>, uid: i64, sid: &Obj<'py>, raw: &Obj<'py>) -> PyResult<()> {
+pub(super) fn scan_change_name<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    sid: &Obj<'py>,
+    raw: &Obj<'py>,
+) -> PyResult<()> {
     let py = db.py();
     let app = py.import("ocr")?;
     let docs = app.getattr("documents")?;

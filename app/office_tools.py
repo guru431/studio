@@ -40,14 +40,7 @@ def unpack(name, data):
 
 
 def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, formatted=False):
-    from openpyxl import load_workbook
-    book, formulas = core.office_sheet_books(workbook_data(data), check_formulas, load_workbook)
-    try:
-        yield from core.WorkbookRows(book, formulas, sheet, all_sheets, formatted, MAX_CELLS, documents.DocumentError)
-    finally:
-        book.close()
-        if formulas:
-            formulas.close()
+    yield from core.office_sheet_stream(data, sheet, all_sheets, check_formulas, formatted)
 
 
 def table(data, sheet="", *, formatted=False):

@@ -100,7 +100,7 @@ pub(super) fn service_oidc_fields<'py>(
 }
 
 #[pyfunction]
-fn smtp_env_fields<'py>(env: &Obj<'py>, default: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn smtp_env_fields<'py>(env: &Obj<'py>, default: &Obj<'py>) -> PyResult<Dict<'py>> {
     let py = env.py();
     let mode = env.call_method1("get", ("STUDIO_SMTP_TLS", default))?;
     let raw = env.call_method1("get", ("STUDIO_SMTP_PORT", 0))?;
@@ -125,7 +125,7 @@ fn setting<'py>(db: &Obj<'py>, name: &str) -> PyResult<Option<Obj<'py>>> {
 }
 
 #[pyfunction]
-fn smtp_read_settings<'py>(
+pub(super) fn smtp_read_settings<'py>(
     db: &Obj<'py>,
     environment: &Obj<'py>,
     decrypt: &Obj<'py>,
@@ -146,7 +146,7 @@ fn smtp_read_settings<'py>(
 }
 
 #[pyfunction]
-fn smtp_prepare_settings<'py>(body: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn smtp_prepare_settings<'py>(body: &Obj<'py>) -> PyResult<Dict<'py>> {
     let py = body.py();
     let password = body.getattr("password")?;
     if smtp_control(password.extract()?) {
@@ -160,7 +160,7 @@ fn smtp_prepare_settings<'py>(body: &Obj<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn smtp_save_settings<'py>(
+pub(super) fn smtp_save_settings<'py>(
     db: &Obj<'py>,
     config: &Dict<'py>,
     previous: &Dict<'py>,
@@ -178,7 +178,7 @@ fn smtp_save_settings<'py>(
 }
 
 #[pyfunction]
-fn smtp_delivery_status<'py>(
+pub(super) fn smtp_delivery_status<'py>(
     db: &Obj<'py>,
     config: &Obj<'py>,
     configured: &Obj<'py>,
@@ -190,7 +190,7 @@ fn smtp_delivery_status<'py>(
 }
 
 #[pyfunction]
-fn smtp_record_delivery<'py>(
+pub(super) fn smtp_record_delivery<'py>(
     db: &Obj<'py>,
     config: &Obj<'py>,
     code: &str,

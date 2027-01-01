@@ -3,7 +3,7 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn login_failure_count<'py>(db: &Obj<'py>, actor: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn login_failure_count<'py>(db: &Obj<'py>, actor: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT count(*) FROM auth_attempts WHERE actor=?", (actor,))?
         .get_item(0)
 }
@@ -14,7 +14,7 @@ pub(super) fn login_mail_setting<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult
 }
 
 #[pyfunction]
-fn mail_refund<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mail_refund<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE email_limits SET count=count-1 WHERE key = ? AND count > 0",
         (key,),
@@ -23,19 +23,27 @@ fn mail_refund<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn mail_invitation_rows<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mail_invitation_rows<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.run("SELECT * FROM invitations ORDER BY created DESC, id", ())
 }
 
 #[pyfunction]
-fn mail_cancel_invitations<'py>(db: &Obj<'py>, now: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mail_cancel_invitations<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<()> {
     db.run("UPDATE invitations SET revoked=?,token_hash=NULL WHERE invited_by=? AND accepted IS NULL AND \
         revoked IS NULL", (now, uid))?;
     Ok(())
 }
 
 #[pyfunction]
-fn mail_set_notice<'py>(db: &Obj<'py>, enabled: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mail_set_notice<'py>(
+    db: &Obj<'py>,
+    enabled: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<()> {
     db.run("UPDATE users SET login_notice=? WHERE id=?", (enabled, uid))?;
     Ok(())
 }
@@ -84,7 +92,7 @@ pub(super) fn mail_display_link<'py>(
 }
 
 #[pyfunction]
-fn mail_active_invitation<'py>(
+pub(super) fn mail_active_invitation<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     now: &Obj<'py>,
@@ -150,7 +158,7 @@ pub(super) fn authenticator_login<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn authenticator_challenge<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn authenticator_challenge<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM email_tokens WHERE digest = ? AND kind = 'totp'",
         (digest,),

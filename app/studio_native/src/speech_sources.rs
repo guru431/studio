@@ -316,7 +316,7 @@ impl SpeechSubmission {
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn speech_enqueue<'py>(
+pub(super) fn speech_enqueue<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     engine: Triple<'py>,
@@ -450,7 +450,7 @@ fn speech_restriction<'py>(
 }
 
 #[pyfunction]
-fn transcript_card<'py>(
+pub(super) fn transcript_card<'py>(
     db: &V<'py>,
     row: &V<'py>,
     segments: &V<'py>,

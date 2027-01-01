@@ -55,7 +55,7 @@ pub(super) fn mirror_group_members<'py>(db: &Obj<'py>, grp: i64) -> PyResult<Obj
 }
 
 #[pyfunction]
-fn mirror_unknown_copies<'py>(
+pub(super) fn mirror_unknown_copies<'py>(
     db: &Obj<'py>,
     aid: i64,
     names: bool,
@@ -71,7 +71,7 @@ fn mirror_unknown_copies<'py>(
 }
 
 #[pyfunction]
-fn mirror_project_counts<'py>(db: &Obj<'py>, aid: i64) -> PyResult<Dict<'py>> {
+pub(super) fn mirror_project_counts<'py>(db: &Obj<'py>, aid: i64) -> PyResult<Dict<'py>> {
     let counts = PyDict::new(db.py());
     let rows = db.run(
         "SELECT mine.project, (SELECT count(*) - 1 FROM mirror_copies WHERE grp=mine.grp) \
@@ -87,7 +87,11 @@ fn mirror_project_counts<'py>(db: &Obj<'py>, aid: i64) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mirror_group_clashes<'py>(db: &Obj<'py>, first: i64, second: i64) -> PyResult<List<'py>> {
+pub(super) fn mirror_group_clashes<'py>(
+    db: &Obj<'py>,
+    first: i64,
+    second: i64,
+) -> PyResult<List<'py>> {
     let rows = db.run(
         "SELECT a.name FROM agents a WHERE EXISTS (SELECT 1 FROM mirror_copies WHERE grp=? AND agent=a.id) \
          AND EXISTS (SELECT 1 FROM mirror_copies WHERE grp=? AND agent=a.id) ORDER BY a.id", (first,second))?;
@@ -99,7 +103,7 @@ fn mirror_group_clashes<'py>(db: &Obj<'py>, first: i64, second: i64) -> PyResult
 }
 
 #[pyfunction]
-fn mirror_copy_data<'py>(
+pub(super) fn mirror_copy_data<'py>(
     db: &Obj<'py>,
     cid: i64,
     revisions: bool,
@@ -121,7 +125,7 @@ fn mirror_copy_data<'py>(
 }
 
 #[pyfunction]
-fn mirror_available_folders<'py>(
+pub(super) fn mirror_available_folders<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     name: &Obj<'py>,

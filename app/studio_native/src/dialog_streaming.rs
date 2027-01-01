@@ -222,7 +222,7 @@ impl ChatPictures {
 }
 
 #[pyfunction]
-fn dialog_session_open<'py>(
+pub(super) fn dialog_session_open<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     now: &Obj<'py>,

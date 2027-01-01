@@ -56,32 +56,22 @@ def save(aid: int, secret: Secret) -> bool:
     return core.owui_store_secret(state.DB, aid, secret, security.encrypt)
 
 
-def load(aid: int) -> Secret:
-    """Долгий токен учётки; не расшифровался (сменили `STUDIO_DATA_KEY`) — учётка в `relogin`, а не 500."""
-    try:
-        return core.owui_load_secret(state.DB, aid, security.decrypt, Secret)
-    except (InvalidToken, TypeError, ValueError):
-        raise relogin(aid, "сессия не расшифровалась") from None
+load = core.owui_read_secret
 
 
 def forget(aid: int) -> None:
     TOKENS.pop(aid, None)
 
 
-def _fresh(aid: int, force=False, stale=None) -> str | None:
-    return core.owui_cached_token(TOKENS.get(aid), clock.NOW, REFRESH_AHEAD_SEC, force, stale)
+_fresh = core.owui_recent_token
 
 
 async def access(acc) -> str:
     """Рабочий токен учётки; близкий к концу — сначала обновляется."""
-    return core.owui_session_token(acc, _fresh, Relogin) or await renew(acc)
+    return await execute(core.owui_access_token(acc))
 
 
-def relogin(aid: int, why: str) -> Relogin:
-    """Учётку — в `relogin` (нужен пароль заново), рабочий токен забыть; `why` — слова кода для журнала."""
-    core.owui_require_login(state.DB, aid, TOKENS)
-    log.warning("owui %s: %s, нужен вход заново", aid, why)
-    return Relogin()
+relogin = core.owui_force_login
 
 
 async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:

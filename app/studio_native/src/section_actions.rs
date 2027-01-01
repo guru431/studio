@@ -9,7 +9,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn section_choose<'py>(
+pub(super) fn section_choose<'py>(
     uid: i64,
     section: &str,
     selection: Pair<'py>,
@@ -42,7 +42,7 @@ pub(super) fn owned<'py>(
 }
 
 #[pyfunction]
-fn section_connection<'py>(
+pub(super) fn section_connection<'py>(
     db: &Obj<'py>,
     uid: Option<i64>,
     section: &str,
@@ -82,7 +82,7 @@ fn section_connection<'py>(
 }
 
 #[pyfunction]
-fn section_models_change<'py>(
+pub(super) fn section_models_change<'py>(
     db: &Obj<'py>,
     uid: Option<i64>,
     section: &str,
@@ -108,7 +108,7 @@ fn section_models_change<'py>(
 }
 
 #[pyfunction]
-fn section_default_change<'py>(
+pub(super) fn section_default_change<'py>(
     db: &Obj<'py>,
     uid: i64,
     section: &Obj<'py>,

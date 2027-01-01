@@ -37,7 +37,7 @@ fn inventory(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 #[pyfunction]
-fn backup_inventory<'py>(
+pub(super) fn backup_inventory<'py>(
     folder: PathBuf,
     expected: &Obj<'py>,
     list_paths: bool,

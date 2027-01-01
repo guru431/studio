@@ -3,16 +3,13 @@ import chat_records
 import cleaner_client as cleaner
 import clock
 import connections
-import httpx
 import knowledge
 import profiles
 import push
 import state
 import upstream
 from studio_native import core, execute
-from chat_core import (
-    EditTurnIn, _max_images, compose, fill_photos,
-)
+from chat_core import _max_images, compose, fill_photos
 from chat_limits import (
     ANSWERED, ANSWERED_MAX, ANSWERED_SEC, CONTEXT_KEEP, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC,
     DEFAULT_RATIO, EXCERPT_GUESS, INTERRUPTED, LIMITS, MODELS_TIMEOUT_SEC, NO_TOOLS, NO_TOOLS_SEC,
@@ -49,19 +46,12 @@ async def _list_windows(conn: Connection) -> "dict[str, int] | None":
     return await execute(core.chat_list_windows(conn))
 
 
-def _too_big(tokens: int, limit: int) -> HTTPException:
-    return HTTPException(413, {"code": "context", "message": (
-        f"Не помещается в контекст модели: ~{round(tokens / 1000)} тыс. токенов при пределе {limit // 1000} тыс. "
-        "Уберите документ или начните новый диалог.")})
+_too_big = core.chat_context_error
 
 
-def tool_rounds() -> int:
-    """Кругов с инструментами на ответ: настройка администратора (`settings.chat_tool_rounds`), иначе TOOL_ROUNDS."""
-    return core.dialog_round_limit(state.DB, ROUNDS_KEY, TOOL_ROUNDS, ROUNDS_MIN, ROUNDS_MAX)
-
-
-def set_tool_rounds(value: int) -> None:
-    core.dialog_set_round_limit(state.DB, ROUNDS_KEY, str(value))
+# Кругов с инструментами на ответ: настройка администратора (`settings.chat_tool_rounds`), иначе TOOL_ROUNDS.
+tool_rounds = core.chat_builtin_round_limit
+set_tool_rounds = core.chat_set_rounds
 
 
 @dataclass
@@ -72,21 +62,16 @@ class ToolCall:
     arguments: str
 
 
-def _text_calls(text: str) -> "tuple[str, list[ToolCall]]":
-    """Вызовы из блоков `<tool_call>{…}</tool_call>` текста круга: (текст без разобранных блоков, вызовы). Тело —
-    объект JSON с `name` (строка 1–128 знаков); аргументы — словарь (в JSON), строка как есть, нет — `{}`, иное — в
-    JSON. Тело не JSON, но имя в нём есть — вызов с телом вместо аргументов: инструмент откажет словами модели
-    (неверные аргументы — шаг-ошибка, не ошибка хода). Имени нет — блок остаётся текстом."""
-    rest, calls = core.text_calls(text)
-    return rest, core.dialog_tool_batch(calls, ToolCall)
+# Вызовы из блоков `<tool_call>{…}</tool_call>` текста круга: (текст без разобранных блоков, вызовы). Тело —
+# объект JSON с `name` (строка 1–128 знаков); аргументы — словарь (в JSON), строка как есть, нет — `{}`, иное — в
+# JSON. Тело не JSON, но имя в нём есть — вызов с телом вместо аргументов: инструмент откажет словами модели
+# (неверные аргументы — шаг-ошибка, не ошибка хода). Имени нет — блок остаётся текстом.
+_text_calls = core.chat_text_calls
 
 
-def _answered(st: "StreamTask", status: str) -> None:
-    """Ответ готов или не получился (не «стоп» и не остановка службы): в «Готово за час» и уведомлением, как задание
-    раздела, — сессиям, чья страница не на экране (`push.chat_answered`)."""
-    core.answered_cache(ANSWERED, st.message_id, (st.user_id, st.chat_id, clock.NOW(), status),
-                        ANSWERED_SEC, ANSWERED_MAX)
-    push.chat_answered(st.user_id, st.chat_id, st.message_id, status == "done")
+# Ответ готов или не получился (не «стоп» и не остановка службы): в «Готово за час» и уведомлением, как задание
+# раздела, — сессиям, чья страница не на экране (`push.chat_answered`).
+_answered = core.chat_answered
 
 
 async def _cancel(streams: list["StreamTask"], *, shutdown=False) -> None:
@@ -94,10 +79,9 @@ async def _cancel(streams: list["StreamTask"], *, shutdown=False) -> None:
     await execute(core.chat_cancel_streams(streams, shutdown))
 
 
-def _stop_unstarted(chat_ids: set[str], message_id: str | None = None) -> None:
-    """Ответы через сервер, чей поток ещё не запущен (ход читает фото), — сразу «остановлен»:
-    дочитав фото, ход модель уже не зовёт (см. create_turn)."""
-    core.dialog_stop_unstarted(state.DB, chat_ids, message_id, STREAMS, chat_records._finish)
+# Ответы через сервер, чей поток ещё не запущен (ход читает фото), — сразу «остановлен»:
+# дочитав фото, ход модель уже не зовёт (см. create_turn).
+_stop_unstarted = core.chat_stop_unstarted
 
 
 async def stop_user(user_id: int) -> None:
@@ -109,32 +93,28 @@ async def stop_user(user_id: int) -> None:
 
 async def stop_all() -> None:
     """Остановка службы: идущие ответы сохраняются с пометкой о перезапуске."""
-    await _cancel(list(STREAMS.values()), shutdown=True)
+    await execute(core.chat_stop_all())
 
 
-def _ended_with(status: str, reasoning_sec: "float | None", metrics: "dict | None" = None) -> dict:
-    """Данные события `done`: статус и секунды рассуждения, что записаны в `messages.reasoning_sec`, — страница
-    пишет их, а не свои часы (иначе «1 с» до перечитывания и «2 с» после); `usage`, `gen_ms`, `total_ms` — всегда
-    (`StreamTask.metrics`, иначе null)."""
-    return core.chat_done(status, reasoning_sec, metrics)
+# Данные события `done`: статус и секунды рассуждения, что записаны в `messages.reasoning_sec`, — страница
+# пишет их, а не свои часы (иначе «1 с» до перечитывания и «2 с» после); `usage`, `gen_ms`, `total_ms` — всегда
+# (`StreamTask.metrics`, иначе null).
+_ended_with = core.chat_ended_with
 
 
-def _known_links(chat_id: str) -> dict[str, str]:
-    """Адреса, которые read_page и youtube_subtitles (по id ролика) могут читать в ходе (web.links: norm →
-    адрес, спека 6.4): из сообщений
-    пользователя и вложенных документов диалога и результаты поиска прежних ответов (`messages.tools`).
-    Синхронно — в транзакции хода."""
-    return core.dialog_known_links(state.DB, chat_id)
+# Адреса, которые read_page и youtube_subtitles (по id ролика) могут читать в ходе (web.links: norm →
+# адрес, спека 6.4): из сообщений
+# пользователя и вложенных документов диалога и результаты поиска прежних ответов (`messages.tools`).
+# Синхронно — в транзакции хода.
+_known_links = core.chat_known_links
 
 
-def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: EditTurnIn | None = None) -> list[str]:
-    """Идущие сканы вложений хода и истории диалога (повтор сразу после «Остановить», пока документ
-    отменяется): модели вложение уходит только готовым."""
-    return core.chat_scan_queue(user_id, chat_id, atts, target, edit)
+# Идущие сканы вложений хода и истории диалога (повтор сразу после «Остановить», пока документ
+# отменяется): модели вложение уходит только готовым.
+_pending_scans = core.chat_scan_list
 
 
-def _excerpt_limits(limit, ratio, extra):
-    return core.chat_excerpt_limits(limit, ratio, extra)
+_excerpt_limits = core.chat_excerpt_limits
 
 
 def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, system: str, limit: "int | None",
@@ -161,12 +141,9 @@ async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Co
                                                 (limit, ratio, extra, mcp_model), (cut, cache, refs, found)))
 
 
-def _knowledge_step(found: list) -> "dict | None":
-    """Шаг автоматического блока знаний под ответом (спека 2026-11-25 п. 28): источники найденного по вопросу хода;
-    ничего не нашлось — None. `text` пуст — ради прежнего compose при откате; модели шаг не идёт (`auto`)."""
-    return core.knowledge_step(knowledge.hits_view(found))
-
-
+# Шаг автоматического блока знаний под ответом (спека 2026-11-25 п. 28): источники найденного по вопросу хода;
+# ничего не нашлось — None. `text` пуст — ради прежнего compose при откате; модели шаг не идёт (`auto`).
+_knowledge_step = core.chat_knowledge_step
 _with_block = core.knowledge_prefix
 
 
@@ -175,23 +152,16 @@ def spec_tokens(specs: list[dict], ratio: float = DEFAULT_RATIO) -> int:
     return core.spec_tokens(specs, ratio)
 
 
-def _usage_refused(response: httpx.Response) -> bool:
-    """Отказ только о параметре метрик, без полей `input` и прочего эха запроса."""
-    return core.dialog_usage_refused(response, upstream, USAGE_MARKS, profiles.REJECTED)
-
-
+# Отказ только о параметре метрик, без полей `input` и прочего эха запроса.
+_usage_refused = core.chat_usage_refused
 _usage_of = core.model_usage
-
-
 request_chars = core.request_size
 
 
-def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:
-    """Знаков на токен пары «подключение, модель» (`model_facts.ratio`) по `usage` ответа: запрос меньше
-    RATIO_MIN_TOKENS и отношение вне RATIO_RANGE не учат; прежнее значение сдвигается на RATIO_BLEND к новому.
-    Пишет только свой столбец: окно (`window`) — другого писателя."""
-    params = RATIO_MIN_TOKENS, RATIO_RANGE, RATIO_BLEND
-    core.dialog_model_usage(state.DB, conn, model, (chars, usage), params, connections.current_model_endpoint, clock.NOW)
+# Знаков на токен пары «подключение, модель» (`model_facts.ratio`) по `usage` ответа: запрос меньше
+# RATIO_MIN_TOKENS и отношение вне RATIO_RANGE не учат; прежнее значение сдвигается на RATIO_BLEND к новому.
+# Пишет только свой столбец: окно (`window`) — другого писателя.
+note_usage = core.chat_note_usage
 
 
 async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: str = "", attachments=()) -> list[dict]:

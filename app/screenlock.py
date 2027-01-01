@@ -28,7 +28,6 @@ import clock
 import lock_policy
 import security
 import security_log
-import session_devices
 import state
 from studio_native import core, execute
 
@@ -98,44 +97,21 @@ class Answer(BaseModel):
     credential: dict             # ответ navigator.credentials.get()
 
 
-def _seen(request: Request, value: float | None) -> None:
-    """seen — срок отпирания (запирание обнуляет); active — последняя активность для списка сессий."""
-    core.screen_seen(state.DB, value, request.state.digest)
+#: seen — срок отпирания (запирание обнуляет); active — последняя активность для списка сессий.
+_seen = core.lock_mark_seen
+_unlocked = core.lock_mark_open
+_journal = core.lock_record_event
+_forget_code = core.lock_forget_workspace
 
+#: (RP ID, origin): хост и адрес одного из разрешённых доменов Studio.
+_rp = core.lock_relying_party
 
-def _unlocked(request: Request, now: float) -> None:
-    core.screen_unlock(state.DB, request.state.user.id, request.state.digest, now)
+#: Новый вызов сессии (прежний того же вида заменяется). Заодно забыть просроченные: иначе вызовы
+#: закрытых сессий лежали бы до перезапуска.
+_issue = core.lock_issue_challenge
 
-
-def _journal(request: Request, kind: str, detail: str | None = None) -> None:
-    security_log.record(request.state.user.id, kind, detail=detail, digest=request.state.digest,
-                        ip=auth.client_ip(request))
-
-
-def _forget_code(request: Request) -> None:
-    policy = lock_policy.session(request.state.digest)
-    if policy and lock_policy.protected(policy, "code"):
-        import lifecycle
-        lifecycle.lock_screen(request.state.user.id, request.state.digest)
-
-
-def _rp(request: Request) -> tuple[str, str]:
-    """(RP ID, origin): хост и адрес одного из разрешённых доменов Studio."""
-    target = core.session_passkey_origin(request, auth.request_origin, urlparse)
-    if target is None:
-        raise HTTPException(400, {"code": "origin", "message": "Адрес Студии не разрешён для ключа входа"})
-    return target
-
-
-def _issue(digest: str, kind: str, origin: str) -> bytes:
-    """Новый вызов сессии (прежний того же вида заменяется). Заодно забыть просроченные: иначе вызовы
-    закрытых сессий лежали бы до перезапуска."""
-    return core.challenge_issue(CHALLENGES, (digest, kind, origin), secrets.token_bytes(32), clock.NOW(), CHALLENGE_SEC)
-
-
-def _take(digest: str, kind: str, origin: str) -> bytes | None:
-    """Вызов одноразовый: взятие удаляет; старше CHALLENGE_SEC — вызова нет."""
-    return core.challenge_take(CHALLENGES, (digest, kind, origin), clock.NOW(), CHALLENGE_SEC)
+#: Вызов одноразовый: взятие удаляет; старше CHALLENGE_SEC — вызова нет.
+_take = core.lock_take_challenge
 
 
 def _handle(key_id: str) -> str:
@@ -143,21 +119,14 @@ def _handle(key_id: str) -> str:
     return core.sha256_hex(key_id.encode())[:16]
 
 
-def _descriptors(uid: int, sign_in_rp: str | None = None) -> list[PublicKeyCredentialDescriptor]:
-    return core.screen_descriptors(state.DB, uid, sign_in_rp, PublicKeyCredentialDescriptor,
-                                   webauthn.base64url_to_bytes, AuthenticatorTransport)
+_descriptors = core.lock_key_descriptors
 
 
 # ---- отметки, «заперто», пароль ----------------------------------------------
 
-def snapshot(uid: int, digest: str, csrf: str, section: str | None = None) -> dict:
-    """Только «заперто ли», «есть ли ключи», CSRF (без него не отправить отпирание), задан ли PIN и
-    сколько попыток PIN осталось — профиля нет."""
-    view = core.screen_snapshot(state.DB, uid, digest, lock_policy.session, clock.NOW, section,
-                                (lock_policy.HEARTBEAT_GRACE, csrf, PIN_FAILS))
-    if view is None:
-        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    return view
+#: Только «заперто ли», «есть ли ключи», CSRF (без него не отправить отпирание), задан ли PIN и
+#: сколько попыток PIN осталось — профиля нет.
+snapshot = core.lock_state_view
 
 
 @router.get("/lock")
@@ -171,11 +140,7 @@ async def alive(body: Alive, request: Request):
     Прежняя отметка mobile сохраняется для совместимости с откатом, на область защиты не влияет.
     `locked` — заперт показанный раздел, `expired` — срок защиты истёк: открытый раздел страница не запирает, но
     забывает из памяти данные защищённых («В работе», «Поиск» — lock.js `studio-sections-locked`)."""
-    result = core.session_heartbeat(state.DB, request, body, lock_policy,
-                                    (session_devices.remember, auth.client_ip, auth.device_class, clock.NOW))
-    if result is None:               # сессию закрыли между guard и этим запросом
-        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    return result
+    return core.lock_heartbeat(request, body)
 
 
 @router.post("/lock/now", status_code=204)
@@ -231,18 +196,7 @@ async def delete_pin(request: Request):
 async def passkey_options(body: KeyPassword, request: Request):
     """Варианты создания ключа — только с паролем учётки: иначе получивший телефон открытым на минуту
     добавил бы свой. user.name — логин (его покажут «Пароли» iPhone), дескриптор — не логин и не имя."""
-    user = request.state.user
-    await auth.confirm_password(user.id, body.password or "", "ключ", digest=request.state.digest)
-    rp_id, origin = _rp(request)
-    options = webauthn.generate_registration_options(
-        rp_id=rp_id, rp_name="Студия", user_name=user.login, user_display_name=user.login,
-        user_id=f"studio-{user.id}".encode(), challenge=_issue(request.state.digest, "register", origin),
-        attestation=AttestationConveyancePreference.NONE,
-        authenticator_selection=AuthenticatorSelectionCriteria(
-            authenticator_attachment=AuthenticatorAttachment.PLATFORM, resident_key=ResidentKeyRequirement.PREFERRED,
-            user_verification=UserVerificationRequirement.REQUIRED),
-        exclude_credentials=_descriptors(user.id))
-    return core.json_decode(webauthn.options_to_json(options))
+    return await execute(core.lock_registration_options(request, body))
 
 
 @router.post("/passkeys", status_code=201)
@@ -270,11 +224,7 @@ async def lock_challenge(request: Request):
     return core.screen_key_challenge(request, None)
 
 
-def _assertion_options(rp_id: str, challenge: bytes, allowed: list[PublicKeyCredentialDescriptor]) -> dict:
-    options = webauthn.generate_authentication_options(
-        rp_id=rp_id, challenge=challenge, allow_credentials=allowed,
-        user_verification=UserVerificationRequirement.REQUIRED)
-    return core.json_decode(webauthn.options_to_json(options))
+_assertion_options = core.lock_assertion_options
 
 
 def sign_in_options(request: Request, user_id: int, digest: str) -> dict | None:

@@ -104,7 +104,7 @@ impl TurnHistory {
         })
     }
 
-    fn compose<'py>(
+    pub(super) fn compose<'py>(
         &self,
         py: Python<'py>,
         replacement: Option<Draft<'py>>,

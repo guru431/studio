@@ -266,7 +266,10 @@ pub(super) fn mirror_discovery_query<'py>(
 }
 
 #[pyfunction]
-fn mirror_address<'py>(row: &Obj<'py>, decrypt: &Obj<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn mirror_address<'py>(
+    row: &Obj<'py>,
+    decrypt: &Obj<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     if row.get_item("root")?.is_none() {
         return Ok(None);
     }
@@ -277,7 +280,7 @@ fn mirror_address<'py>(row: &Obj<'py>, decrypt: &Obj<'py>) -> PyResult<Option<Di
 }
 
 #[pyfunction]
-fn mirror_display_address<'py>(
+pub(super) fn mirror_display_address<'py>(
     row: &Obj<'py>,
     location: &Obj<'py>,
     invalid: &Obj<'py>,

@@ -42,7 +42,7 @@ fn media_share_row<'py>(
 }
 
 #[pyfunction]
-fn document_pdf_layers<'py>(
+pub(super) fn document_pdf_layers<'py>(
     data: &V<'py>,
     scans: bool,
     worker: &V<'py>,
@@ -153,7 +153,7 @@ pub(super) fn media_viewer_access<'py>(
 }
 
 #[pyfunction]
-fn media_transfer_plan<'py>(
+pub(super) fn media_transfer_plan<'py>(
     request: &V<'py>,
     size: u64,
     headers: &V<'py>,

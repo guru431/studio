@@ -119,6 +119,84 @@ fn document_read_upload(request: Value, maximum: Option<usize>) -> Task {
 }
 
 #[pyfunction]
+fn pdf_run_request(
+    request: Value,
+    operation: Value,
+    files: Option<Value>,
+    options: Vec<Value>,
+) -> Task {
+    Task::new(move |io| async move {
+        let files = if let Some(files) = files {
+            files
+        } else {
+            let uploaded = io
+                .wait(|py| {
+                    let app = py.import("pdf_tools")?;
+                    let maximum = if operation.bind(py).eq("merge")? {
+                        app.getattr("PAGES_MAX")?.extract::<usize>()?
+                    } else {
+                        1
+                    };
+                    app.getattr("documents")?
+                        .call_method1("read_uploads", (&request, maximum))
+                })
+                .await;
+            Python::attach(|py| match uploaded {
+                Err(e) if e.is_instance(py, &py.import("documents")?.getattr("DocumentError")?) => {
+                    let error = e.value(py);
+                    let detail = obj!(py, "code"=>"upload", "message"=>error.str()?);
+                    Err(PyErr::from_value(py.import("pdf_tools")?.call_method1(
+                        "HTTPException",
+                        (error.getattr("status")?, detail),
+                    )?))
+                }
+                other => other,
+            })?
+        };
+        io.wait(|py| {
+            let app = py.import("pdf_tools")?;
+            let lock = app.getattr("WORK")?;
+            if lock.call_method0("locked")?.is_truthy()? {
+                return crate::translation_intake::fail(
+                    &app.getattr("HTTPException")?,
+                    409,
+                    "busy",
+                    "Подождите, пока завершится обработка PDF",
+                );
+            }
+            let native = py.import("studio_native")?;
+            let job = Py::new(py, pdf_execute_job(request, operation, files, options))?;
+            native.call_method1("scoped", (lock, native.getattr("execute")?, job))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn pdf_process_request(operation: Value, files: Value, options: Vec<Value>) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("pdf_tools")?;
+            let worker = py.import("document_worker")?;
+            let mut args = if worker.call_method0("enabled")?.is_truthy()? {
+                vec![
+                    worker.getattr("run")?.unbind(),
+                    "pdf".into_py_any(py)?,
+                    files,
+                    operation,
+                ]
+            } else {
+                vec![app.getattr("apply")?.unbind(), operation, files]
+            };
+            args.extend(options);
+            // Обработка продолжается в потоке и при отмене запроса.
+            app.call_method1("file_io", PyTuple::new(py, args)?)
+        })
+        .await
+    })
+}
+
+#[pyfunction]
 fn pdf_execute_job(request: Value, operation: Value, files: Value, options: Vec<Value>) -> Task {
     Task::new(move |io| async move {
         let result = io
@@ -170,6 +248,8 @@ fn pdf_execute_job(request: Value, operation: Value, files: Value, options: Vec<
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(pdf_process_request, m)?)?;
+    m.add_function(wrap_pyfunction!(pdf_run_request, m)?)?;
     m.add_function(wrap_pyfunction!(image_read_upload, m)?)?;
     m.add_function(wrap_pyfunction!(document_read_body, m)?)?;
     m.add_function(wrap_pyfunction!(document_read_upload, m)?)?;

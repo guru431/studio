@@ -245,7 +245,7 @@ impl Copy {
 }
 
 #[pyfunction]
-fn mirror_transfer_run(
+pub(super) fn mirror_transfer_run(
     request: Value,
     pair: (Value, Value),
     selected: Value,

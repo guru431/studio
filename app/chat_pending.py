@@ -80,15 +80,13 @@ class PendingIn(BaseModel):
     answer: str | None = Field(None, max_length=ANSWER_MAX)
 
 
-def arguments_view(arguments: str) -> list:
-    """Аргументы вызова для карточки: [[ключ, значение]] не больше ARGS_MAX, по ARG_CHARS знаков."""
-    return core.pending_arguments(web.args_of(arguments) or {}, ARGS_MAX, ARG_CHARS)
+# Аргументы вызова для карточки: [[ключ, значение]] не больше ARGS_MAX, по ARG_CHARS знаков.
+arguments_view = core.chat_arguments_view
 
 
-def _target(task, name: str) -> "list | None":
-    """Инструмент MCP хода по имени вызова: [id сервера, инструмент, имя сервера] — продолжение найдёт его по ним,
-    а не по номеру в имени (каталог продолжения может пронумеровать иначе)."""
-    return core.pending_tool_key(task.mcp, name)
+# Инструмент MCP хода по имени вызова: [id сервера, инструмент, имя сервера] — продолжение найдёт его по ним,
+# а не по номеру в имени (каталог продолжения может пронумеровать иначе).
+_target = core.chat_pending_target
 
 
 async def pause(task, kind: str, call, view: dict) -> str:
@@ -97,38 +95,32 @@ async def pause(task, kind: str, call, view: dict) -> str:
     return core.chat_pause(task, kind, call, view)
 
 
-def waiting_step(kind: str, view: dict) -> dict:
-    """Шаг вызова, на котором ход встал на паузу (`waiting`): вопрос или инструмент видны странице сразу. Текст — уже
-    для снятой паузы (вопрос с UNANSWERED, вызов с аргументами — NOT_RUN): пока пауза открыта, модели он не уходит
-    (продолжение берёт сообщения из payload и пишет вместо шага итог), снятую — отдаёт следующий ход (`_unanswer`)."""
-    return core.chat_pending_step(kind, view, None, None)
+# Шаг вызова, на котором ход встал на паузу (`waiting`): вопрос или инструмент видны странице сразу. Текст — уже
+# для снятой паузы (вопрос с UNANSWERED, вызов с аргументами — NOT_RUN): пока пауза открыта, модели он не уходит
+# (продолжение берёт сообщения из payload и пишет вместо шага итог), снятую — отдаёт следующий ход (`_unanswer`).
+waiting_step = core.chat_waiting_step
 
 
-def _unanswer(message_id: str) -> None:
-    """Пауза снята без ответа (новое сообщение, срок): шаг `waiting` ответа больше не ждёт, вызов MCP — `refused`
-    (не запускался); следующий ход отдаёт его текст модели (chat_core.compose) — вопрос не теряется."""
-    core.pending_unanswer(state.DB, message_id)
+# Пауза снята без ответа (новое сообщение, срок): шаг `waiting` ответа больше не ждёт, вызов MCP — `refused`
+# (не запускался); следующий ход отдаёт его текст модели (chat_core.compose) — вопрос не теряется.
+_unanswer = core.chat_unanswer
 
 
-def _payload(row, column: str = "payload") -> "dict | None":
-    return core.chat_pending_content(row, column)
+_payload = core.chat_pending_payload
 
 
-def _expire(row) -> None:
-    """Пауза старше PENDING_TTL_SEC: исход `expired`, payload стёрт, шаг — без ответа (`_unanswer`)."""
-    core.dialog_expire_card(state.DB, row, clock.NOW(), RESOLVE, _unanswer)
+# Пауза старше PENDING_TTL_SEC: исход `expired`, payload стёрт, шаг — без ответа (`_unanswer`).
+_expire = core.chat_expire_card
 
 
-def open_views(chat_id: str) -> dict:
-    """Открытые паузы диалога для выдачи сообщений: id сообщения → `{id, kind, server, tool, arguments, question,
-    options, allow_text}` — из столбца `view`, payload не расшифровывается. Старше PENDING_TTL_SEC — снимается
-    (`_expire`); не расшифровалась — нет."""
-    return core.dialog_open_cards(state.DB, chat_id, clock.NOW, PENDING_TTL_SEC, _expire, _payload, VIEW)
+# Открытые паузы диалога для выдачи сообщений: id сообщения → `{id, kind, server, tool, arguments, question,
+# options, allow_text}` — из столбца `view`, payload не расшифровывается. Старше PENDING_TTL_SEC — снимается
+# (`_expire`); не расшифровалась — нет.
+open_views = core.chat_open_cards
 
 
-def supersede(chat_id: str) -> None:
-    """Новый ход диалога: открытая пауза больше не ждёт ответа, её шаг — без ответа (синхронно — в транзакции хода)."""
-    core.pending_supersede(state.DB, chat_id, RESOLVE, clock.NOW)
+# Новый ход диалога: открытая пауза больше не ждёт ответа, её шаг — без ответа (синхронно — в транзакции хода).
+supersede = core.chat_supersede
 
 
 @router.post("/chats/{chat_id}/pending/{pending_id}")
@@ -136,41 +128,34 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     return await execute(core.chat_answer_pending(chat_id, pending_id, body, request))
 
 
-def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dict:
-    """Шаг вызова, на котором стояла пауза, когда его не запускают: отказ подтверждению или ответ на вопрос."""
-    return core.chat_pending_step(kind, view, action, answer)
+# Шаг вызова, на котором стояла пауза, когда его не запускают: отказ подтверждению или ответ на вопрос.
+resume_step = core.chat_resume_step
 
 
 # ---- push и напоминание о ждущей карточке (спека 2026-11-25, п. 20) ----------------------------------------
 
-def notify(user_id: int, chat_id: str) -> None:
-    """Ход встал на паузу: push вида `ask` без содержимого (ни вопроса, ни инструмента) в диалог — сессиям, чья
-    страница не на экране, и устройствам, где вид не снят и не идут тихие часы. Диалог в корзине — молча."""
-    core.chat_notify_pending(user_id, chat_id)
+# Ход встал на паузу: push вида `ask` без содержимого (ни вопроса, ни инструмента) в диалог — сессиям, чья
+# страница не на экране, и устройствам, где вид не снят и не идут тихие часы. Диалог в корзине — молча.
+notify = core.chat_pending_notify
 
 
-def remind() -> None:
-    """Проход напоминаний: пауза открыта и моложе PENDING_TTL_SEC, диалог не в корзине, учётка включена — каждому её
-    устройству, где напоминание включено (`push.reminders`), вид `ask` не заглушён (`push.muted`) и страница не на
-    экране (`push.on_screen`), повтор push с той же меткой через интервал устройства от паузы, прошлого повтора или
-    последнего взгляда на диалог (`chats.seen`); не больше REMIND_TIMES на устройство. Тихие часы откладывают
-    повтор, а не съедают его. Устройство, чья страница на экране, — как взгляд: его отсчёт начинается заново.
-    Пауза невыбранного варианта ответа (`messages.unchosen`: карточки не видно) не напоминает. Счёт — в памяти
-    (SENT): перезапуск службы начинает его заново, отсчёт — не раньше STARTED."""
-    core.chat_remind()
+# Проход напоминаний: пауза открыта и моложе PENDING_TTL_SEC, диалог не в корзине, учётка включена — каждому её
+# устройству, где напоминание включено (`push.reminders`), вид `ask` не заглушён (`push.muted`) и страница не на
+# экране (`push.on_screen`), повтор push с той же меткой через интервал устройства от паузы, прошлого повтора или
+# последнего взгляда на диалог (`chats.seen`); не больше REMIND_TIMES на устройство. Тихие часы откладывают
+# повтор, а не съедают его. Устройство, чья страница на экране, — как взгляд: его отсчёт начинается заново.
+# Пауза невыбранного варианта ответа (`messages.unchosen`: карточки не видно) не напоминает. Счёт — в памяти
+# (SENT): перезапуск службы начинает его заново, отсчёт — не раньше STARTED.
+remind = core.chat_remind
 
 
 async def _reminders() -> None:
     await execute(core.chat_reminder_loop())
 
 
-def start_reminders() -> asyncio.Task:
-    global STARTED
-    STARTED = clock.NOW()
-    return asyncio.create_task(_reminders())
+start_reminders = core.chat_start_reminders
 
 
-def answer_step(view: dict, action: str, answer: "str | None") -> dict:
-    """Шаг ответа на вопрос: модели — JSON `{"question", "answer": текст}`, отказ — `{"question", "answer": null,
-    "note": NO_ANSWER}`: вопрос — в результате, следующие ходы видят его в истории (chat_core.compose)."""
-    return core.chat_pending_step("ask", view, action, answer)
+# Шаг ответа на вопрос: модели — JSON `{"question", "answer": текст}`, отказ — `{"question", "answer": null,
+# "note": NO_ANSWER}`: вопрос — в результате, следующие ходы видят его в истории (chat_core.compose).
+answer_step = core.chat_answer_step

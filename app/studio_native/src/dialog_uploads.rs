@@ -346,7 +346,7 @@ pub(super) fn chat_upload_removal<'py>(
 }
 
 #[pyfunction]
-fn chat_upload_retry<'py>(
+pub(super) fn chat_upload_retry<'py>(
     db: &Obj<'py>,
     uid: i64,
     att: &Obj<'py>,

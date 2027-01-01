@@ -38,7 +38,7 @@ fn recipient<'py>(
 }
 
 #[pyfunction]
-fn chat_cleaner_messages<'py>(
+pub(super) fn chat_cleaner_messages<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

@@ -43,12 +43,10 @@ from starlette.background import BackgroundTask
 from starlette.requests import HTTPConnection
 
 import clock
-import ldap_auth
 import lock_policy
 import operations
 import security
 import security_log
-import session_devices
 import state
 import static_assets
 from http_json import JSONResponse
@@ -126,29 +124,16 @@ def clear_file_cookie(response):
 
 device_class = core.device_class
 
+#: (значение cookie, csrf). Токены — token_urlsafe, без `=`: Starlette не берёт их в кавычки.
+create_session = core.login_create_session
 
-def create_session(user_id: int, device: str | None = None) -> tuple[str, str]:
-    """(значение cookie, csrf). Токены — token_urlsafe, без `=`: Starlette не берёт их в кавычки."""
-    return core.login_start(state.DB, user_id, device, clock.NOW(), SESSION_SEC, security.new_token, security.digest)
+#: (пользователь, csrf, продлена ли сейчас, заперта ли) живой сессии или None. renew=False — для
+#: ответов, которые cookie заново не ставят (страницы): продлит следующий запрос /api/* вместе с cookie.
+_live = core.login_active_session
+session_user = core.login_session_user
 
-
-def _live(value: str | None, renew: bool = True) -> tuple[User, str, bool, bool] | None:
-    """(пользователь, csrf, продлена ли сейчас, заперта ли) живой сессии или None. renew=False — для
-    ответов, которые cookie заново не ставят (страницы): продлит следующий запрос /api/* вместе с cookie."""
-    if not value:
-        return None
-    return core.session_load(state.DB, security.digest(value), clock.NOW, renew,
-                             (RENEW_SEC, lock_policy.HEARTBEAT_GRACE, SESSION_SEC), User)
-
-
-def session_user(value: str | None, renew: bool = True) -> tuple[User, str] | None:
-    live = _live(value, renew)
-    return live[:2] if live else None
-
-
-def end_sessions(user_id: int, keep_digest: str | None = None) -> list[str]:
-    """Удалённые сессии. Вызвать forget_sessions после успешного коммита."""
-    return core.session_remove(state.DB, user_id, keep_digest)
+#: Удалённые сессии. Вызвать forget_sessions после успешного коммита.
+end_sessions = core.login_end_sessions
 
 
 def forget_sessions(user_id: int, digests: list[str]) -> None:
@@ -157,18 +142,11 @@ def forget_sessions(user_id: int, digests: list[str]) -> None:
     lifecycle.forget_sessions(user_id, digests)
 
 
-def end_session(digest: str) -> int | None:
-    user_id = core.session_end(state.DB, digest)
-    if user_id is not None:
-        forget_sessions(user_id, [digest])
-    return user_id
+end_session = core.login_end_session
 
 
 def require_admin(request: Request) -> User:
-    user = core.session_admin(request)
-    if user is None:
-        raise HTTPException(403, {"code": "admin", "message": "только для администратора"})
-    return user
+    return core.login_require_admin(request)
 
 
 async def guard(request: Request, call_next):
@@ -179,15 +157,7 @@ async def guard(request: Request, call_next):
 
 async def _in_session(request, call_next):
     """На время вызова обработчика открываем контекст текущего пользователя."""
-    uid = request.state.user.id
-    restriction = lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(request.state.digest)))
-    viewer = lock_policy.RESTRICTED_UID.set(uid)
-    try:
-        with operations.bind(uid):
-            return await call_next(request)
-    finally:
-        lock_policy.RESTRICTED.reset(restriction)
-        lock_policy.RESTRICTED_UID.reset(viewer)
+    return await execute(core.request_in_session(request, call_next))
 
 
 def recheck(request: HTTPConnection) -> None:
@@ -207,35 +177,21 @@ async def recheck_after_body(request: HTTPConnection) -> None:
 
 # ---- пауза после неудач ----------------------------------------------------
 
-def _keys(login: str, ip: str) -> list[tuple]:
-    return core.login_buckets(login, ip, state.CFG.hairpin_ip)
-
-
-def locked(login: str, ip: str) -> bool:
-    return core.session_login_paused(_keys(login, ip), locked_key)
-
-
-def locked_key(key: tuple) -> bool:
-    return core.login_paused(state.DB, key, clock.NOW(), LOCK_SEC, LOCK_FAILS, _bucket)
+_keys = core.login_rate_keys
+locked = core.login_rate_locked
+locked_key = core.login_key_locked
 
 
 def _bucket(key):
     return security.digest(core.json_encode(key, separators=(",", ":")))
 
 
-def validate_new_password(password: str) -> None:
-    if issue := core.password_length(len(password), security.PASSWORD_MIN, security.PASSWORD_MAX):
-        raise HTTPException(422, {"code": issue[0], "message": issue[1]})
+validate_new_password = core.login_password_policy
 
-
-def still_valid(uid: int, pw_hash: str) -> bool:
-    """Учётка жива, включена и её хеш — тот, что проверяли: пока scrypt считался в потоке, пароль
-    могли сбросить (панель, смена с другого устройства), учётку — отключить или удалить."""
-    return core.login_current(state.DB, uid, pw_hash)
-
-
-def _password_fails(uid: int) -> int:
-    return core.login_failure_count(state.DB, _bucket(("pw", uid)))
+#: Учётка жива, включена и её хеш — тот, что проверяли: пока scrypt считался в потоке, пароль
+#: могли сбросить (панель, смена с другого устройства), учётку — отключить или удалить.
+still_valid = core.login_password_valid
+_password_fails = core.login_password_failures
 
 
 async def confirm_password(uid: int, password: str, what: str, message: str = "пароль неверен", *,
@@ -250,59 +206,36 @@ async def confirm_password(uid: int, password: str, what: str, message: str = "�
 
 
 async def _verify_password(row, password: str) -> bool:
-    if row and row["ldap_guid"]:
-        return await ldap_auth.query(ldap_auth.verify, row["ldap_guid"], password)
-    return await asyncio.to_thread(security.verify_password, password, row["pw_hash"] if row else security.DUMMY_HASH)
+    return await execute(core.login_verify_identity(row, password))
 
 
-def _login_fails(login: str) -> int:
-    return core.login_failure_count(state.DB, _bucket(("pair", login)))
+_login_fails = core.login_pair_failures
 
 
 # ---- страницы --------------------------------------------------------------
 
-def page(name: str, error: str = "") -> str:
-    return core.render_page(_PAGES[name], name == "offline.html", STATIC_VERSION, error, MODULE_IMPORTS, MODULE_PRELOADS)
+page = core.login_render_page
 
+#: Внутренний путь после входа: продолжение для Cleaner, проверенный фрагмент раздела или главная.
+login_target = core.login_destination
 
-def login_target(value: str) -> str:
-    """Внутренний путь после входа: продолжение для Cleaner, проверенный фрагмент раздела или главная."""
-    import cleaner_oidc
-    return core.login_target(value, PAGE_SECTIONS, NEXT_MAX, cleaner_oidc.LOGIN_NEXT, cleaner_oidc.RESUME_PATH)
+#: `login` — набранное в поле логина: после отказа его не набирать заново (пароль — заново).
+_login_page = core.login_page_response
 
-
-def _login_page(error: str = "", status: int = 200, login: str = "", *, sso: bool = False) -> HTMLResponse:
-    """`login` — набранное в поле логина: после отказа его не набирать заново (пароль — заново)."""
-    import cleaner_oidc
-    body = core.login_html(page("login.html", error), login, cleaner_oidc.LOGIN_NEXT if sso else "")
-    return HTMLResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
-
-
-def request_origin(request: Request) -> str | None:
-    """В профиле с несколькими адресами Apache передаёт исходный Host вместе с портом."""
-    import site_https
-
-    return core.request_origin(state.CFG.origin, state.CFG.alternate_origin, site_https.origin(),
-                               request.headers.get("host", ""))
-
-
-def foreign_origin(request: Request) -> bool:
-    return core.session_foreign_origin(request, request_origin)
+#: В профиле с несколькими адресами Apache передаёт исходный Host вместе с портом.
+request_origin = core.login_origin
+foreign_origin = core.login_foreign_origin
 
 
 async def small_body(request: Request, limit: int) -> bytes | None:
     """Тело не длиннее `limit` или None. Читается потоком: вход открыт без сессии, и ни
     Content-Length, ни chunked не заставят держать в памяти больше предела."""
-    body = await execute(core.read_limited(request.stream(), limit))
-    if body is not None:
-        recheck(request)
-    return body
+    return await execute(core.login_small_body(request, limit))
 
 
 @router.api_route("/login", methods=["GET", "HEAD"])
 async def login_page(request: Request):
-    import cleaner_oidc
-    return core.session_login_page(request, COOKIE, cleaner_oidc, session_user, RedirectResponse, _login_page)
+    return core.login_initial_page(request)
 
 
 @router.post("/login")
@@ -310,20 +243,12 @@ async def login(request: Request):
     return await execute(core.session_login_request(request))
 
 
-def identity_name(value: str) -> str:
-    """Логин и почта делят один счёт неверных паролей."""
-    return core.login_identity(state.DB, value)
+#: Логин и почта делят один счёт неверных паролей.
+identity_name = core.login_lookup_name
 
-
-def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool = False) -> Response:
-    """Сессия и 303 на `login_target`. `as_json` — ответ `{"next": адрес}` для входа через fetch: `Response.url`
-    после перенаправления по стандарту Fetch приходит без фрагмента, и страница потеряла бы `#/…`."""
-    import email_accounts
-    return core.session_complete(
-        uid, request, (next_, as_json), (COOKIE, client_ip(request), email_accounts),
-        (security.digest, end_session, create_session, session_devices.remember),
-        (RedirectResponse, JSONResponse, login_target, _set_cookie, clear_file_cookie, BackgroundTask),
-        (security_log.record, log, clock.NOW))
+#: Сессия и 303 на `login_target`. `as_json` — ответ `{"next": адрес}` для входа через fetch: `Response.url`
+#: после перенаправления по стандарту Fetch приходит без фрагмента, и страница потеряла бы `#/…`.
+finish_login = core.login_finish_request
 
 
 async def check_password(name: str, password: str, ip: str, source: str = "login") -> int | None:
@@ -337,7 +262,4 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
 
 @router.post("/logout")
 async def logout(request: Request):
-    if foreign_origin(request):
-        return _login_page("Запрос пришёл с чужого сайта", 403)
-    return core.session_logout(request, COOKIE, CLEAR_CACHE, (security.digest, end_session, security_log.record, client_ip),
-                               (RedirectResponse, clear_file_cookie))
+    return core.login_exit_request(request)

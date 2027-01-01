@@ -117,8 +117,7 @@ async def _recognize(conn, model, data, mime, name, language, *, dictation):
 
 async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | None" = None) -> list[Segment]:
     """Расшифровка сжатой записи (audio.compress) — сегменты по порядку; `language` — из LANGUAGES, None — «Авто»."""
-    data = await read_recording(audio)
-    return await _recognize(conn, model, data, mime, "audio.mp3", language, dictation=False)
+    return await execute(core.speech_transcribe_input(conn, model, audio, mime, language))
 
 
 async def dictate(conn, model: str, data: bytes, mime: str, name: str, language: "str | None" = None) -> str:

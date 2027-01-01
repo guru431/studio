@@ -147,7 +147,7 @@ pub(super) fn session_checked_login<'py>(
 }
 
 #[pyfunction]
-fn session_admin<'py>(request: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn session_admin<'py>(request: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
     let state = request.getattr("state")?;
     if !state.hasattr("user")? {
         return Ok(None);
@@ -313,7 +313,7 @@ pub(super) fn session_login_failure<'py>(
 }
 
 #[pyfunction]
-fn session_logout<'py>(
+pub(super) fn session_logout<'py>(
     request: &Obj<'py>,
     cookie: &Obj<'py>,
     clear: &Obj<'py>,
@@ -349,7 +349,7 @@ fn session_logout<'py>(
 }
 
 #[pyfunction]
-fn authenticator_state<'py>(
+pub(super) fn authenticator_state<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     decrypt: &Obj<'py>,
@@ -376,7 +376,7 @@ fn authenticator_state<'py>(
 }
 
 #[pyfunction]
-fn authenticator_notice<'py>(
+pub(super) fn authenticator_notice<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     duration: i64,
@@ -405,7 +405,7 @@ fn authenticator_notice<'py>(
 }
 
 #[pyfunction]
-fn authenticator_issue_challenge<'py>(
+pub(super) fn authenticator_issue_challenge<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     request: &Obj<'py>,

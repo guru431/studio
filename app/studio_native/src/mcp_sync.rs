@@ -174,7 +174,7 @@ impl Target {
 }
 
 #[pyfunction]
-fn mcp_sync(
+pub(crate) fn mcp_sync(
     task: Value,
     servers: Value,
     lookups: Four<'_>,

@@ -137,6 +137,77 @@ fn office_reading(
 }
 
 #[pyfunction]
+fn table_filter_request<'py>(filters: &Value<'py>, width: usize) -> PyResult<Value<'py>> {
+    let py = filters.py();
+    let app = py.import("table_analysis")?;
+    let conditions = crate::analysis::table_conditions(filters, width, &app.getattr("number")?);
+    checked(conditions, &app.getattr("Error")?)?.into_bound_py_any(py)
+}
+
+#[pyfunction]
+fn table_input_rows<'py>(text: &Value<'py>, delimiter: &Value<'py>) -> PyResult<Value<'py>> {
+    let app = text.py().import("table_analysis")?;
+    let office = app.getattr("office")?;
+    let result = crate::document_worker::table_objects(
+        text,
+        delimiter,
+        office.getattr("MAX_CELLS")?.extract()?,
+    );
+    if let Some(rows) = checked(result, &app.getattr("Error")?)? {
+        return Ok(rows.into_any());
+    }
+    office.call_method1("text_rows", (text, delimiter))
+}
+
+#[pyfunction]
+fn table_aggregate_request<'py>(values: &List<'py>, operation: &str) -> PyResult<Value<'py>> {
+    let py = values.py();
+    let app = py.import("table_analysis")?;
+    let result = crate::reports::aggregate(py, values, operation, &app.getattr("number")?);
+    checked(result, &app.getattr("Error")?)
+}
+
+#[pyfunction]
+fn table_index_request<'py>(text: &str, opts: &Value<'py>) -> PyResult<Dict<'py>> {
+    let py = opts.py();
+    let app = py.import("table_analysis")?;
+    let result = crate::analysis::indexed_sheet(py, text, opts, &app.getattr("number")?);
+    checked(result, &app.getattr("Error")?)
+}
+
+#[pyfunction]
+fn report_download<'py>(files: &Value<'py>) -> PyResult<Value<'py>> {
+    files
+        .py()
+        .import("file_tools")?
+        .call_method1("collection", (files,))
+}
+
+#[pyfunction]
+#[pyo3(signature=(data, suffix, opts, inspect=false))]
+fn table_analysis_request<'py>(
+    data: &Value<'py>,
+    suffix: &str,
+    opts: &Dict<'py>,
+    inspect: bool,
+) -> PyResult<Value<'py>> {
+    let py = data.py();
+    let app = py.import("table_analysis")?;
+    office_report(
+        data,
+        suffix,
+        opts,
+        inspect,
+        &app.getattr("office")?,
+        &app.getattr("documents")?,
+        (
+            app.getattr("number")?,
+            wrap_pyfunction!(report_download, py)?.into_any(),
+        ),
+    )
+}
+
+#[pyfunction]
 fn office_report<'py>(
     data: &Value<'py>,
     suffix: &str,
@@ -410,6 +481,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(document_parse, m)?)?;
     m.add_function(wrap_pyfunction!(office_reading, m)?)?;
     m.add_function(wrap_pyfunction!(office_report, m)?)?;
+    m.add_function(wrap_pyfunction!(table_filter_request, m)?)?;
+    m.add_function(wrap_pyfunction!(table_input_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(table_aggregate_request, m)?)?;
+    m.add_function(wrap_pyfunction!(table_index_request, m)?)?;
+    m.add_function(wrap_pyfunction!(table_analysis_request, m)?)?;
     m.add_function(wrap_pyfunction!(file_dispatch, m)?)?;
     m.add_function(wrap_pyfunction!(pdf_execute, m)?)?;
     Ok(())

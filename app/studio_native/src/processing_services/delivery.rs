@@ -91,6 +91,78 @@ fn media_open_selection(uid: i64, token: Value) -> Task {
 }
 
 #[pyfunction]
+fn media_save_temporary(uid: i64, path: Value, mime: Value, name: Value, limit: u64) -> Task {
+    Task::new(move |io| async move {
+        let reader = Python::attach(|py| {
+            py.import("media")?
+                .getattr("core")?
+                .call_method1("RecordingPlayback", (path,))
+                .map(Bound::unbind)
+        })?;
+        let result = io
+            .wait(|py| {
+                let app = py.import("media")?;
+                let operation = media_recording_chunks(reader.clone_ref(py));
+                let chunks = app.call_method1("stream", (Py::new(py, operation)?,))?;
+                app.call_method1("save_stream", (uid, chunks, mime, name, limit))
+            })
+            .await;
+        // При отмене чтение в пуле должно завершиться до удаления файла.
+        io.wait(|py| {
+            py.import("async_file")?
+                .call_method1("file_io", (reader.getattr(py, "close")?,))
+        })
+        .await?;
+        result
+    })
+}
+
+#[pyfunction]
+fn media_close_pending() -> Task {
+    Task::new(move |io| async move {
+        let pending = Python::attach(|py| {
+            let app = py.import("media")?;
+            app.getattr("REMOVING")?
+                .bitor(app.getattr("WRITERS")?)
+                .map(Bound::unbind)
+        })?;
+        if Python::attach(|py| pending.is_truthy(py))? {
+            io.wait(|py| {
+                py.import("asyncio")?
+                    .call_method("wait", (pending,), Some(&obj!(py, "timeout"=>5)))
+            })
+            .await?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+#[pyfunction]
+fn media_archive_response(uid: i64, token: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let state = super::workers::nested(&io, media_open_selection(uid, token)).await?;
+        Python::attach(|py| {
+            let app = py.import("media")?;
+            let (blocks, headers, selection): (Value, Value, Value) = state.extract(py)?;
+            let operation = app.getattr("core")?.call_method1(
+                "media_archive_chunks",
+                (
+                    blocks,
+                    app.getattr("iterate_in_threadpool")?,
+                    request,
+                    uid,
+                    selection,
+                ),
+            )?;
+            let stream = app.call_method1("stream", (operation,))?;
+            let args = obj!(py, "media_type"=>"application/zip", "headers"=>headers);
+            app.call_method("StreamingResponse", (stream,), Some(&args))
+                .map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
 fn media_purge_paths(rows: Value) -> Task {
     Task::new(move |io| async move {
         let missed = io
@@ -177,7 +249,12 @@ fn media_purge_loop() -> Task {
 }
 
 #[pyfunction]
-fn video_receive_download(row: Value, conn: Value, name: Value, response: Value) -> Task {
+pub(super) fn video_receive_download(
+    row: Value,
+    conn: Value,
+    name: Value,
+    response: Value,
+) -> Task {
     Task::new(move |io| async move {
         if !Python::attach(|py| response.bind(py).getattr("status_code")?.eq(200))? {
             io.wait(|py| response.bind(py).call_method0("aread"))
@@ -249,6 +326,9 @@ fn media_recording_chunks(reader: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(media_save_temporary, m)?)?;
+    m.add_function(wrap_pyfunction!(media_close_pending, m)?)?;
+    m.add_function(wrap_pyfunction!(media_archive_response, m)?)?;
     m.add_function(wrap_pyfunction!(media_create_archive, m)?)?;
     m.add_function(wrap_pyfunction!(media_open_selection, m)?)?;
     m.add_function(wrap_pyfunction!(media_purge_pending, m)?)?;

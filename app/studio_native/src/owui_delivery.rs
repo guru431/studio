@@ -240,7 +240,7 @@ fn owui_publish(watchers: &List<'_>, event: &Value<'_>, full: &Value<'_>) -> PyR
 }
 
 #[pyfunction]
-fn owui_listen(link: &Value<'_>, queue: &Value<'_>) -> PyResult<()> {
+pub(super) fn owui_listen(link: &Value<'_>, queue: &Value<'_>) -> PyResult<()> {
     link.getattr("watchers")?.cast::<PyList>()?.append(queue)?;
     let shown = link.getattr("shown")?;
     if shown.is_truthy()? {

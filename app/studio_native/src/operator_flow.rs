@@ -44,7 +44,7 @@ fn account_command<'py>(
 }
 
 #[pyfunction]
-fn operator_provision<'py>(
+pub(super) fn operator_provision<'py>(
     values: &Bound<'py, PyDict>,
     pattern: &str,
     address: &Obj<'py>,
@@ -87,7 +87,7 @@ fn operator_provision<'py>(
 }
 
 #[pyfunction]
-fn operator_mail<'py>(
+pub(super) fn operator_mail<'py>(
     values: &Bound<'py, PyDict>,
     recover: bool,
     pattern: &str,

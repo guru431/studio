@@ -34,11 +34,7 @@ async def voice(send, files, opts):
     return await execute(core.sample_voice_request(send, files, opts))
 
 
-def graph(source, target, opts, prefix):
-    try:
-        return core.face_graph(source, target, opts, prefix, RESTORATION)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+graph = core.sample_face_graph
 
 
 def changed(picture, original):

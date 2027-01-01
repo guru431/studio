@@ -17,7 +17,7 @@ pub(super) fn dialog_project_owner<'py>(
 }
 
 #[pyfunction]
-fn dialog_project_scope<'py>(
+pub(super) fn dialog_project_scope<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     uid: i64,
@@ -52,7 +52,10 @@ pub(super) fn dialog_project_create<'py>(
 }
 
 #[pyfunction]
-fn dialog_project_members<'py>(db: &Obj<'py>, pid: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn dialog_project_members<'py>(
+    db: &Obj<'py>,
+    pid: &Obj<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
     project_members(&db.run(
         "SELECT u.id, u.login, u.disabled, g.role, g.expires \
         FROM chat_project_members g JOIN users u ON u.id = g.user_id \

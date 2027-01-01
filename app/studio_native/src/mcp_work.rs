@@ -603,7 +603,7 @@ pub(super) fn mcp_segment_speakers(data: &Value<'_>) -> bool {
 }
 
 #[pyfunction]
-fn mcp_present_files<'py>(
+pub(super) fn mcp_present_files<'py>(
     text: &Value<'py>,
     files: &List<'py>,
     downloads: &Value<'py>,

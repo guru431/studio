@@ -129,10 +129,7 @@ class EmptyContent(Exception):
     """Шлюз не выдал ни одного байта ролика."""
 
 
-def _profile(conn: Connection, body: VideoIn) -> None:
-    option = model_options.get(conn, "video", body.model)
-    if error := core.video_profile(body, option):
-        raise HTTPException(422, error)
+_profile = core.video_check_profile
 
 
 # ---- строки ------------------------------------------------------------------
@@ -144,9 +141,7 @@ def _row(user_id: int, video_id: str):
 
 def _out(row, with_chain=True, steps=None) -> dict:
     """Запись ленты; цепочка промптов — только у одной записи, в ленте — число шагов (как у картинок)."""
-    out = core.video_history_entry(row, with_chain, steps, ACTIVE, clock.NOW, chains.of_video, chains.annotate)
-    out.update(transfer_status(row["id"]))
-    return card.mark(out, "video", row)
+    return core.video_card(row, with_chain, steps)
 
 
 def _mcp_video(uid, video_id, *, job=False):
@@ -176,9 +171,7 @@ def _url(conn: Connection, gateway_id: str, tail: str = "") -> str:
 def _refusal(r: httpx.Response, conn: Connection) -> HTTPException:
     """Отказ шлюза — с его кодом и понятными словами; 401 — 502 со словами о ключе подключения: сессия
     студии ни при чём, страница не должна уводить на вход."""
-    code = r.status_code
-    message = upstream.message(r) if code == 429 else upstream.gateway_error(r, conn)
-    return HTTPException(*core.video_refusal(code, message))
+    return core.video_gateway_refusal(r, conn)
 
 
 async def _gateway_delete(conn: Connection, gateway_id: str) -> httpx.Response:
@@ -187,10 +180,7 @@ async def _gateway_delete(conn: Connection, gateway_id: str) -> httpx.Response:
 
 async def _drop(row) -> "str | None":
     """Снять ролик у шлюза: None — снят или снимать нечем, иначе — слова отказа."""
-    conn = _connection(row)
-    if conn is None or not row["gateway_id"]:
-        return None
-    return await execute(core.video_remove_gateway(conn, row["gateway_id"], None))
+    return await execute(core.video_drop_request(row))
 
 
 async def _drop_quietly(conn: Connection, gateway_id: str, video_id: str) -> None:
@@ -226,11 +216,7 @@ async def _adopt(conn: Connection, form: dict, since: float) -> "dict | None":
     return _pick(await _listing(conn) or [], form, since)
 
 
-def _pick(data: list, form: dict, since: float) -> "dict | None":
-    def claimed(ident):
-        return core.video_has_reservation(state.DB, ident)
-
-    return core.video_pick(data, form, since, ADOPT_SKEW_SEC, claimed)
+_pick = core.video_pick_owned
 
 
 async def _forget(user_id: int, media_id: str) -> None:
@@ -246,13 +232,7 @@ def prepare_frame(data, body):
 
 @router.post("", status_code=201)
 async def create_video(request: Request):
-    try:
-        return await execute(core.video_submit_frame(request.state.user.id, request))
-    except UploadError as e:
-        raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    except ValidationError:
-        raise HTTPException(422, {"code": "input", "message": "проверьте промпт (до 4000 знаков), длительность "
-                                  "(целые 1–30 с), качество, дорисовку и seed"}) from None
+    return await execute(core.video_submit_frame(request.state.user.id, request))
 
 
 async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: VideoIn, *, owned: bool) -> str:
@@ -298,9 +278,7 @@ async def list_videos(request: Request, before: "float | None" = None,
 
 @router.get("/{video_id}")
 async def video_status(video_id: str, request: Request):
-    uid = request.state.user.id
-    remote = _mcp_video(uid, video_id, job=True)
-    return _mcp_video_out(remote) if remote is not None else _out(_row(uid, video_id))
+    return core.gallery_item_status(request.state.user.id, video_id, True)
 
 
 def share_row(uid, video_id):
@@ -338,10 +316,7 @@ def _limited(chunks: AsyncIterator[bytes], transfer: "core.VideoTransfer") -> As
 
 async def _fail(row, detail: str, conn: "Connection | None" = None) -> None:
     """Ролик не получился; шлюз, который его ещё помнит (conn), снимает его — не держит в очереди."""
-    if _settle(row["id"], "failed", detail):
-        log.info("ролик %s: не получился", row["id"][:8])
-    if conn is not None:
-        await _drop_quietly(conn, row["gateway_id"], row["id"])
+    await execute(core.video_fail_request(row, detail, conn))
 
 
 async def _fetch(row, conn: Connection, seed: "int | None") -> None:
@@ -350,9 +325,7 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
 
 
 async def _download(row, conn, name):
-    url = _url(conn, row["gateway_id"], "/content")
-    async with clock.TIMEOUT(FETCH_SEC), upstream.stream(conn, "GET", url, timeout=VIDEO_TIMEOUT_SEC) as r:
-        return await execute(core.video_receive_download(row, conn, name, r))
+    return await execute(core.video_download_request(row, conn, name))
 
 
 async def _advance(row, conn, current):
@@ -388,11 +361,7 @@ def start_pass() -> "list[asyncio.Task]":
     """Проход (п. 2 шапки): ролики каждого подключения — своей задачей, не больше POLL_MAX сразу;
     подключение в работе или на паузе пропускается. Итог — начатые задачи. Места заняты — подключения
     берутся по кругу (сдвиг на проход), иначе свободное место снова доставалось бы самому старому."""
-    now = clock.NOW()
-    # строка без id шлюза — отправка (SENDING): чужая забота, пока её запрос может идти
-    groups = core.video_poll_groups(state.DB, BOOT, now, SEND_STALE_SEC, WHERE_ACTIVE, (PAUSED, WATCHING, _TURNS),
-                                    POLL_MAX)
-    return core.video_start_tasks(groups, WATCHING, asyncio.create_task, _poll_rows)
+    return core.video_start_pass()
 
 
 async def poll_once() -> None:

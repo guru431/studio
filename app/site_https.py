@@ -40,26 +40,13 @@ class Upload(BaseModel):
     password: str = Field(max_length=security.PASSWORD_MAX)
 
 
-def status():
-    return core.service_https_status(state.CFG.managed_https, HOST_DIR)
-
-
-def origin() -> str:
-    return status().get("origin", "")
-
-
-def settings():
-    if not state.CFG.managed_https:
-        raise HTTPException(404)
-    return core.https_public(state.CFG.origin, status())
+status = core.studio_https_status
+origin = core.studio_https_origin
+settings = core.studio_https_settings
 
 
 async def _apply(payload):
-    try:
-        async with asyncio.timeout(40):
-            return await execute(core.https_exchange(payload))
-    except (OSError, ValueError, TimeoutError, NotImplementedError):
-        return {"error": "unavailable"}
+    return await execute(core.studio_apply_https(payload))
 
 
 async def apply(request: Request):

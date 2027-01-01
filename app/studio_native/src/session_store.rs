@@ -34,7 +34,7 @@ pub(super) fn mark_activity(db: &Obj<'_>, uid: i64, now: f64) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn session_load<'py>(
+pub(super) fn session_load<'py>(
     db: &Obj<'py>,
     key: &Obj<'py>,
     clock: &Obj<'py>,
@@ -71,7 +71,7 @@ pub(super) fn session_remove<'py>(
 }
 
 #[pyfunction]
-fn session_forget<'py>(
+pub(super) fn session_forget<'py>(
     uid: i64,
     digests: &Obj<'py>,
     close: &Obj<'py>,

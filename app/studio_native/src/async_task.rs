@@ -82,6 +82,7 @@ pub(super) struct Task {
     io: Io,
     operation: Option<Operation>,
     started: bool,
+    discard_result: bool,
 }
 
 impl Task {
@@ -94,7 +95,15 @@ impl Task {
             operation: Some(Box::pin(build(io.clone()))),
             io,
             started: false,
+            discard_result: false,
         }
+    }
+
+    /// Методы без результата передают исключения и отмену, но не возвращают
+    /// служебный ответ последнего ожидания вызывающему коду.
+    pub(super) fn discard_result(mut self) -> Self {
+        self.discard_result = true;
+        self
     }
 
     fn advance(&mut self, reply: Option<Reply>) -> PyResult<(bool, Value)> {
@@ -109,7 +118,17 @@ impl Task {
         self.io.0.lock().unwrap().value = reply;
         // Пробуждение только через resume из execute. Другие исполнители не участвуют.
         match op.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(result) => Ok((false, result?)),
+            Poll::Ready(result) => {
+                let value = result?;
+                Ok((
+                    false,
+                    if self.discard_result {
+                        Python::attach(|py| py.None())
+                    } else {
+                        value
+                    },
+                ))
+            }
             Poll::Pending => {
                 let request = self
                     .io

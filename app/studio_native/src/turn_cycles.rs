@@ -401,7 +401,12 @@ impl SummaryBatches {
 }
 
 #[pyfunction]
-fn chat_summary_batches(task: Py<PyAny>, transcript: String, batch: usize, seed: String) -> Task {
+pub(crate) fn chat_summary_batches(
+    task: Py<PyAny>,
+    transcript: String,
+    batch: usize,
+    seed: String,
+) -> Task {
     Task::new(move |io| async move {
         let mut batches = Python::attach(|py| {
             task.call_method1(py, "_recovery", ("summary",))?;

@@ -123,13 +123,7 @@ async def smtp_status():
 
 @router.put("/smtp")
 async def save_smtp_settings(body: account_mail.Settings, request: Request):
-    previous, config, confirm = core.admin_smtp_edit(account_mail, body)
-    if confirm:
-        await auth.confirm_password(request.state.user.id, body.admin_password, "настройка SMTP",
-                                    digest=request.state.digest)
-        core.admin_check_settings(request, previous, (auth.recheck, auth.require_admin),
-                                  account_mail.settings, "SMTP", HTTPException)
-    return account_mail.save_settings(config, previous)
+    return await execute(core.admin_update_mail(request, body))
 
 
 @router.post("/smtp/check")
@@ -148,10 +142,7 @@ async def apply_https(request: Request):
 
 
 def require_local_admin(request: Request) -> auth.User:
-    user = core.admin_local_user(state.DB, request, auth.require_admin)
-    if user is None:
-        raise HTTPException(403, {"code": "ldap_local_admin", "message": "Подключение LDAP настраивает локальный администратор"})
-    return user
+    return core.admin_require_local(request)
 
 
 @router.get("/ldap", dependencies=[Depends(require_local_admin)])
@@ -165,16 +156,12 @@ async def _ldap_candidate(body: ldap_auth.SettingsIn, request: Request, *, check
 
 @router.put("/ldap")
 async def save_ldap_settings(body: ldap_auth.SettingsIn, request: Request):
-    config = await _ldap_candidate(body, request, check=False)
-    result = await ldap_auth.save(config)
-    log.info("администратор %d: сохранены настройки LDAP (enabled=%s)", request.state.user.id, result["enabled"])
-    return result
+    return await execute(core.admin_directory_settings(request, body, False))
 
 
 @router.post("/ldap/check")
 async def check_ldap_settings(body: ldap_auth.SettingsIn, request: Request):
-    await _ldap_candidate(body, request, check=True)
-    return {"ok": True}
+    return await execute(core.admin_directory_settings(request, body, True))
 
 
 @router.get("/cleaner")
@@ -192,25 +179,13 @@ async def check_cleaner_settings():
     return await cleaner_route.check()
 
 
-def _user_out(uid: int) -> dict:
-    item = core.admin_record(state.DB, uid)
-    if item is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого пользователя нет"})
-    return item
-
-
-def _self(admin: auth.User, uid: int) -> None:
-    if admin.id == uid:
-        raise HTTPException(409, {"code": "self", "message": "себя отключить, разжаловать и удалить нельзя"})
+_user_out = core.admin_target
+_self = core.admin_exclude_self
 
 
 @router.get("/users")
 async def list_users():
-    now = clock.NOW()
-    busy = jobs.active_users(now)
-    items = core.admin_directory(state.DB, busy, now, PRESENT_SEC, RECENT_SEC,
-                                 state.CFG.cleaner_oidc is not None)
-    return {"items": items, "ldap_configured": ldap_auth.configured()}
+    return core.admin_list_accounts()
 
 
 @router.post("/users", status_code=201)
@@ -243,12 +218,7 @@ async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Re
 
 @router.delete("/users/{uid}")
 async def delete_user(uid: int, admin: auth.User = Depends(auth.require_admin)):
-    _self(admin, uid)
-    _user_out(uid)
-    pending = await account.delete_user_data(uid, allow_disabled=True)
-    log.info("администратор %d: пользователь %d удалён вместе с историей, файлов в очереди удаления — %d",
-             admin.id, uid, pending)
-    return {"pending_files": pending}
+    return await execute(core.admin_remove_account(uid, admin))
 
 
 #: проба шары — не дольше; ответ панели — словами
@@ -258,13 +228,9 @@ PROBE_SEC = 5
 PROBE: "concurrent.futures.Future | None" = None
 
 
-def _probe(media_dir: Path) -> tuple[int, int, int | None, float | None]:
-    """В потоке: место на шаре и копии базы (manage.backup). Каталога медиа нет (шара не
-    смонтирована) — OSError наружу; каталога копий нет — копий нет; список не прочитался — неизвестно."""
-    result, error = core.admin_storage_probe(media_dir, manage.BACKUP_GLOB, shutil.disk_usage)
-    if error:
-        log.warning("хранилище: список копий базы не прочитан (%s)", error)
-    return result
+#: В потоке: место на шаре и копии базы (manage.backup). Каталога медиа нет (шара не
+#: смонтирована) — OSError наружу; каталога копий нет — копий нет; список не прочитался — неизвестно.
+_probe = core.admin_probe_volume
 
 
 def _daemon(name: str, fn, *args) -> concurrent.futures.Future:
@@ -375,14 +341,12 @@ class ChatSettingsIn(BaseModel):
 @router.get("/chat")
 async def get_chat_settings():
     """Настройки чата для всех учёток: кругов с инструментами на ответ (`chat.tool_rounds`)."""
-    return {"tool_rounds": chat.tool_rounds()}
+    return core.admin_chat_options(None, None)
 
 
 @router.put("/chat")
 async def put_chat_settings(body: ChatSettingsIn, admin: auth.User = Depends(auth.require_admin)):
-    chat.set_tool_rounds(body.tool_rounds)
-    log.info("администратор %d: кругов инструментов в чате — %d", admin.id, body.tool_rounds)
-    return {"tool_rounds": chat.tool_rounds()}
+    return core.admin_chat_options(body, admin)
 
 
 # ---- знания: источник эмбеддингов и общие базы (knowledge.py) ----------------------
@@ -395,14 +359,12 @@ class KnowledgeAccessIn(BaseModel):
 async def get_knowledge():
     """Источник эмбеддингов (`settings.knowledge_source`; null — только BM25), признак «источник внешний и не
     используется: Cleaner обязателен» (`knowledge.source_off`) и общие базы с группами."""
-    return {"source": knowledge.source(), "source_off": knowledge.source_off(), "bases": knowledge.shared_bases()}
+    return core.admin_knowledge_options(None, None)
 
 
 @router.put("/knowledge")
 async def put_knowledge(body: knowledge.SourceIn, admin: auth.User = Depends(auth.require_admin)):
-    knowledge.set_source(body)
-    log.info("администратор %d: источник знаний %s", admin.id, "задан" if body.connection_id else "снят")
-    return await get_knowledge()
+    return core.admin_knowledge_options(body, admin)
 
 
 @router.post("/knowledge/bases", status_code=201)
@@ -448,9 +410,7 @@ async def get_allowlist():
 
 @router.put("/allowlist")
 async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require_admin)):
-    result = core.admin_save_addresses(state.DB, body, upstream, _allowlist_comments, HTTPException)
-    log.info("администратор %d: список разрешённых адресов — %d записей", admin.id, len(result["entries"]))
-    return result
+    return core.admin_update_addresses_request(body, admin)
 
 
 # ---- подключения пользователя: те же действия, что в профиле, но для `uid` ------
@@ -458,32 +418,23 @@ async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require
 
 @router.get("/users/{uid}/connections")
 async def list_user_connections(uid: int):
-    _user_out(uid)
-    return core.admin_connection_list(connections, uid)
+    return core.admin_connections_for(uid)
 
 
 @router.post("/users/{uid}/connections", status_code=201)
 async def create_user_connection(uid: int, body: connections.ConnIn, admin: auth.User = Depends(auth.require_admin)):
-    _user_out(uid)
-    conn = core.admin_connection_view(connections.create(uid, body))
-    log.info("администратор %d: пользователю %d добавлено подключение %d", admin.id, uid, conn["id"])
-    return conn
+    return core.admin_edit_connection(uid, None, body, admin)
 
 
 @router.patch("/users/{uid}/connections/{conn_id}")
 async def patch_user_connection(uid: int, conn_id: int, body: connections.ConnPatch,
                                 admin: auth.User = Depends(auth.require_admin)):
-    _user_out(uid)
-    conn = core.admin_connection_view(connections.patch(uid, conn_id, body))
-    log.info("администратор %d: у пользователя %d изменено подключение %d", admin.id, uid, conn_id)
-    return conn
+    return core.admin_edit_connection(uid, conn_id, body, admin)
 
 
 @router.delete("/users/{uid}/connections/{conn_id}", status_code=204)
 async def delete_user_connection(uid: int, conn_id: int, admin: auth.User = Depends(auth.require_admin)):
-    _user_out(uid)
-    connections.delete(uid, conn_id)
-    log.info("администратор %d: у пользователя %d удалено подключение %d", admin.id, uid, conn_id)
+    core.admin_edit_connection(uid, conn_id, None, admin)
     return Response(status_code=204)
 
 
@@ -491,103 +442,87 @@ async def delete_user_connection(uid: int, conn_id: int, admin: auth.User = Depe
 
 @router.get("/users/{uid}/sections")
 async def get_user_sections(uid: int):
-    _user_out(uid)
-    return sections.all_out(uid, passport=False)
+    return core.admin_sections_for(uid)
 
 
 @router.post("/users/{uid}/sections/{section}/links")
 async def add_user_link(uid: int, section: str, body: sections.LinkIn, admin: auth.User = Depends(auth.require_admin)):
-    _user_out(uid)
-    sections.link(uid, section, body.connection_id)
-    log.info("администратор %d: у пользователя %d изменены разделы", admin.id, uid)
-    return sections.section_out(uid, section, passport=False)
+    return core.admin_edit_section("link", uid, section, None, body, admin)
 
 
 @router.delete("/users/{uid}/sections/{section}/links/{conn_id}", status_code=204)
 async def remove_user_link(uid: int, section: str, conn_id: int, admin: auth.User = Depends(auth.require_admin)):
-    _user_out(uid)
-    sections.unlink(uid, section, conn_id)
-    log.info("администратор %d: у пользователя %d изменены разделы", admin.id, uid)
+    core.admin_edit_section("unlink", uid, section, conn_id, None, admin)
     return Response(status_code=204)
 
 
 @router.put("/users/{uid}/sections/{section}/links/{conn_id}")
 async def put_user_models(uid: int, section: str, conn_id: int, body: sections.ModelsIn,
                           admin: auth.User = Depends(auth.require_admin)):
-    _user_out(uid)
-    sections.set_models(uid, section, conn_id, body.models)
-    log.info("администратор %d: у пользователя %d изменены разделы", admin.id, uid)
-    return sections.section_out(uid, section, passport=False)
+    return core.admin_edit_section("models", uid, section, conn_id, body, admin)
 
 
 @router.put("/users/{uid}/sections/{section}/default")
 async def put_user_default(uid: int, section: str, body: sections.DefaultIn, admin: auth.User = Depends(auth.require_admin)):
-    _user_out(uid)
-    sections.set_default(uid, section, body.connection_id, body.model)
-    log.info("администратор %d: у пользователя %d изменены разделы", admin.id, uid)
-    return sections.section_out(uid, section, passport=False)
+    return core.admin_edit_section("default", uid, section, None, body, admin)
 
 
 @router.get("/users/{uid}/sections/{section}/links/{conn_id}/found")
 async def get_user_found(uid: int, section: str, conn_id: int):
-    _user_out(uid)
-    return await sections.found(uid, section, conn_id)
+    return await core.admin_found_for(uid, section, conn_id)
 
 
 # NULL owner is the shared scope. All routes inherit the admin dependency above.
 @router.get("/shared/connections")
 async def list_shared_connections():
-    return core.admin_connection_list(connections, None)
+    return core.admin_connections_for(None)
 
 
 @router.post("/shared/connections", status_code=201)
 async def create_shared_connection(body: connections.ConnIn):
-    return core.admin_connection_view(connections.create(None, body))
+    return core.admin_edit_connection(None, None, body, None)
 
 
 @router.patch("/shared/connections/{conn_id}")
 async def patch_shared_connection(conn_id: int, body: connections.ConnPatch):
-    return core.admin_connection_view(connections.patch(None, conn_id, body))
+    return core.admin_edit_connection(None, conn_id, body, None)
 
 
 @router.delete("/shared/connections/{conn_id}", status_code=204)
 async def delete_shared_connection(conn_id: int):
-    connections.delete(None, conn_id)
+    core.admin_edit_connection(None, conn_id, None, None)
     return Response(status_code=204)
 
 
 @router.get("/shared/sections")
 async def shared_sections():
-    return sections.all_out(None, passport=False)
+    return core.admin_sections_for(None)
 
 
 @router.post("/shared/sections/{section}/links")
 async def add_shared_link(section: str, body: sections.LinkIn):
-    sections.link(None, section, body.connection_id)
-    return sections.section_out(None, section, passport=False)
+    return core.admin_edit_section("link", None, section, None, body, None)
 
 
 @router.delete("/shared/sections/{section}/links/{conn_id}", status_code=204)
 async def remove_shared_link(section: str, conn_id: int):
-    sections.unlink(None, section, conn_id)
+    core.admin_edit_section("unlink", None, section, conn_id, None, None)
     return Response(status_code=204)
 
 
 @router.put("/shared/sections/{section}/links/{conn_id}")
 async def put_shared_models(section: str, conn_id: int, body: sections.ModelsIn):
-    sections.set_models(None, section, conn_id, body.models)
-    return sections.section_out(None, section, passport=False)
+    return core.admin_edit_section("models", None, section, conn_id, body, None)
 
 
 @router.put("/shared/sections/{section}/links/{conn_id}/model-options")
 async def put_shared_model_options(section: str, conn_id: int, body: sections.ModelOptionsIn):
-    sections.set_model_options(None, section, conn_id, body)
-    return sections.section_out(None, section, passport=False)
+    return core.admin_edit_section("options", None, section, conn_id, body, None)
 
 
 @router.get("/shared/sections/{section}/links/{conn_id}/found")
 async def get_shared_found(section: str, conn_id: int):
-    return await sections.found(None, section, conn_id)
+    return await core.admin_found_for(None, section, conn_id)
 
 
 @router.get("/shared/mcp")
@@ -685,36 +620,24 @@ async def put_group_members(gid: int, body: MembersIn):
     return access.set_members(gid, body.user_ids)
 
 
-def _connection_access(cid: int) -> dict:
-    return {"groups": access.rule("connection", cid)}
-
-
-def _mcp_access(sid: int) -> dict:
-    return {"groups": access.rule("mcp", sid), "tools": access.tool_rules(sid)}
-
-
 @router.get("/shared/connections/{cid}/access")
 async def get_connection_access(cid: int):
-    connections.get(None, cid, own=True)
-    return _connection_access(cid)
+    return core.admin_resource_access("connection", cid, None)
 
 
 @router.put("/shared/connections/{cid}/access")
 async def put_connection_access(cid: int, body: AccessIn):
-    access.set_rule("connection", cid, body.groups)
-    return _connection_access(cid)
+    return core.admin_resource_access("connection", cid, body)
 
 
 @router.get("/shared/mcp/{sid}/access")
 async def get_mcp_access(sid: int):
-    mcp_client.row(None, sid, own=True)
-    return _mcp_access(sid)
+    return core.admin_resource_access("mcp", sid, None)
 
 
 @router.put("/shared/mcp/{sid}/access")
 async def put_mcp_access(sid: int, body: McpAccessIn):
-    core.admin_mcp_access(state.DB, sid, body, access, mcp_client.NAME, HTTPException)
-    return _mcp_access(sid)
+    return core.admin_resource_access("mcp", sid, body)
 
 
 # ---- профиль общего подключения (profiles.py): текст и параметры видит только администратор ----
@@ -788,19 +711,11 @@ class McpPolicyIn(BaseModel):
     tools: dict[str, ToolPolicyIn] = Field(max_length=256)  # полный набор
 
 
-def _mcp_policy(sid: int) -> dict:
-    return core.admin_policy(mcp_sources.policy(sid))
-
-
 @router.get("/shared/mcp/{sid}/policy")
 async def get_mcp_policy(sid: int):
-    mcp_client.row(None, sid, own=True)
-    return _mcp_policy(sid)
+    return core.admin_tool_policy(sid, None)
 
 
 @router.put("/shared/mcp/{sid}/policy")
 async def put_mcp_policy(sid: int, body: McpPolicyIn):
-    mcp_client.row(None, sid, own=True)
-    count = core.admin_mcp_policy(state.DB, sid, body.tools, mcp_client.NAME, HTTPException)
-    log.info("mcp %d: политика инструментов, правил %d", sid, count)
-    return _mcp_policy(sid)
+    return core.admin_tool_policy(sid, body)

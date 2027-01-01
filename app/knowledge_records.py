@@ -31,30 +31,18 @@ def prepare(name, data):
     return core.knowledge_ingest_document(name, data, knowledge.documents, document_worker, security.encrypt, knowledge.EMPTY)
 
 
-def document(uid, doc_id):
-    row = core.knowledge_visible_document(state.DB, uid, doc_id, knowledge.visible_ids)
-    if row is None:
-        raise HTTPException(404, knowledge.DOC_GONE)
-    return row
-
-
-def contents(doc_id, conn=None):
-    return core.knowledge_read_text(conn or state.DB, doc_id, knowledge.OVERLAP)
+document = core.knowledge_require_document
+contents = core.knowledge_contents
 
 
 @router.get("/documents/{doc_id}")
 async def whole(doc_id: str, request: Request):
-    doc = document(request.state.user.id, doc_id)
-    return core.knowledge_read_full(state.DB, doc_id, doc["name"], knowledge.OVERLAP)
+    return core.knowledge_whole_document(request.state.user.id, doc_id)
 
 
 @router.get("/documents/{doc_id}/original")
 async def original(doc_id: str, request: Request):
-    uid = request.state.user.id
-    doc, body = await read_original(uid, doc_id)
-    auth.recheck(request)
-    return Response(body, media_type="application/octet-stream", headers={
-        "Content-Disposition": media.disposition(doc["name"]), "Cache-Control": "no-store"})
+    return await execute(core.knowledge_download_original(request, doc_id))
 
 
 async def read_original(uid, doc_id):
@@ -78,12 +66,7 @@ class ExcelQuery(BaseModel):
 
 @router.post("/documents/{doc_id}/excel", response_model=dict[str, Any])
 async def excel(doc_id: str, body: ExcelQuery, request: Request):
-    uid = request.state.user.id
-    if not document(uid, doc_id)["name"].lower().endswith(".xlsx"):
-        raise HTTPException(422, {"code": "format", "message": "выберите книгу XLSX"})
-    # Use only the indexed, masked text. The encrypted original can contain private fields.
-    async with SEARCH_SLOTS:
-        return await execute(core.knowledge_sheet(uid, doc_id, body, request, table_analysis))
+    return await execute(core.knowledge_excel_request(request, doc_id, body))
 
 
 class Lookup(BaseModel):
@@ -131,9 +114,7 @@ async def lookup(body: Lookup, request: Request):
     return await execute(core.knowledge_lookup(request, request.state.user.id, body, SEARCH_SLOTS))
 
 
-def _read_records(reader, uid, bases, body, today):
-    with reader() as conn:
-        return _lookup(conn, uid, bases, body, today)
+_read_records = core.knowledge_read_records
 
 
 async def _export_pdf(uid, rows):
@@ -144,12 +125,7 @@ async def _export_pdf(uid, rows):
         return await chat_exports.render_pdf_async(chat_exports._html_block(table))
 
 
-def _lookup(conn, uid, bases, body, today):
-    layout = knowledge.CHUNK_CHARS, knowledge.OVERLAP
-    try:
-        return core.knowledge_record_page(conn, uid, bases, body, today, layout, MAX_MATCHES)
-    except OverflowError as exc:
-        raise HTTPException(413, {"code": "too_large", "message": str(exc)}) from None
+_lookup = core.knowledge_lookup_page
 
 
 class Mark(BaseModel):
@@ -158,9 +134,7 @@ class Mark(BaseModel):
     done: bool
 
 
-def _verify_deadline(reader, doc, key):
-    with reader() as conn:
-        return core.knowledge_deadline_present(conn, doc, key, knowledge.OVERLAP)
+_verify_deadline = core.knowledge_verify_deadline
 
 
 @router.put("/documents/{doc_id}/deadline")

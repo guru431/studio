@@ -157,7 +157,7 @@ fn chat_edit_dialog(uid: Value, chat: Value, body: Value, request: Value, cancel
 }
 
 #[pyfunction]
-fn chat_cancel_streams(streams: Value, shutdown: bool) -> Task {
+pub(crate) fn chat_cancel_streams(streams: Value, shutdown: bool) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
             let tasks = chat_cancel_tasks(streams.bind(py), shutdown)?;

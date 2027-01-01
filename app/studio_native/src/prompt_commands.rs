@@ -11,7 +11,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Readers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn prompt_save<'py>(
+pub(super) fn prompt_save<'py>(
     name: &str,
     value: &Obj<'py>,
     rules: &Dict<'py>,
@@ -45,7 +45,7 @@ fn prompt_save<'py>(
 }
 
 #[pyfunction]
-fn prompt_command<'py>(
+pub(super) fn prompt_command<'py>(
     args: &Obj<'py>,
     rules: &Dict<'py>,
     directory: &Obj<'py>,

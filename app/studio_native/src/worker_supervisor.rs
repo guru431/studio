@@ -18,7 +18,7 @@ fn report(py: Python<'_>, message: &str, error: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn worker_failed_job(
+pub(super) fn worker_failed_job(
     job: &Obj<'_>,
     error: &Obj<'_>,
     spool: &Obj<'_>,

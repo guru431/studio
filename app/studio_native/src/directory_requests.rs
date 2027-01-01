@@ -55,7 +55,7 @@ pub(super) fn reference_refusal(status: i32, missing: Option<&str>) -> Option<(S
 }
 
 #[pyfunction]
-fn reference_period(start: &Value<'_>, end: &Value<'_>) -> PyResult<bool> {
+pub(super) fn reference_period(start: &Value<'_>, end: &Value<'_>) -> PyResult<bool> {
     Ok(start.is_truthy()?
         && end.is_truthy()?
         && (0..=365).contains(&end.sub(start)?.getattr("days")?.extract::<i64>()?))

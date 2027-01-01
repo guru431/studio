@@ -129,7 +129,7 @@ pub(crate) fn cleaner_policy_value<'py>(
 }
 
 #[pyfunction]
-fn cleaner_should_route(
+pub(super) fn cleaner_should_route(
     conn: &Value<'_>,
     external: &Value<'_>,
     forced: &Value<'_>,

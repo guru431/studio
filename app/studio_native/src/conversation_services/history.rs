@@ -66,7 +66,7 @@ fn chat_page<'py>(
 }
 
 #[pyfunction]
-fn chat_draft_copies<'py>(
+pub(crate) fn chat_draft_copies<'py>(
     user: &Obj<'py>,
     message: &Obj<'py>,
     expected: &Obj<'py>,
@@ -102,7 +102,11 @@ fn chat_draft_copies<'py>(
 }
 
 #[pyfunction]
-fn chat_fork_base<'py>(user: &Obj<'py>, row: &Obj<'py>, title: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(crate) fn chat_fork_base<'py>(
+    user: &Obj<'py>,
+    row: &Obj<'py>,
+    title: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     let py = user.py();
     let chat = new_id(py)?;
     let now = py.import("clock")?.call_method0("NOW")?;
@@ -111,7 +115,7 @@ fn chat_fork_base<'py>(user: &Obj<'py>, row: &Obj<'py>, title: &Obj<'py>) -> PyR
 }
 
 #[pyfunction]
-fn chat_open_uploads<'py>(
+pub(crate) fn chat_open_uploads<'py>(
     user: &Obj<'py>,
     ids: &Obj<'py>,
     protected: &Obj<'py>,

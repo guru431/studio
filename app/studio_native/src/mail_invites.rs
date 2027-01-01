@@ -69,7 +69,7 @@ pub(super) fn invite_publish<'py>(
 }
 
 #[pyfunction]
-fn invite_revoke<'py>(db: &Obj<'py>, iid: &Obj<'py>, now: f64) -> PyResult<bool> {
+pub(super) fn invite_revoke<'py>(db: &Obj<'py>, iid: &Obj<'py>, now: f64) -> PyResult<bool> {
     let changed = db.run(
         "UPDATE invitations SET revoked=?,token_hash=NULL WHERE id=? AND accepted IS NULL \
                         AND revoked IS NULL AND sent=1 AND expires>?",
@@ -87,7 +87,7 @@ fn invite_revoke<'py>(db: &Obj<'py>, iid: &Obj<'py>, now: f64) -> PyResult<bool>
 }
 
 #[pyfunction]
-fn invite_comment<'py>(
+pub(super) fn invite_comment<'py>(
     db: &Obj<'py>,
     iid: &Obj<'py>,
     comment: &Obj<'py>,
@@ -115,6 +115,26 @@ fn mail_issue<'py>(
     create: &Obj<'py>,
     target: &Obj<'py>,
 ) -> PyResult<Option<Obj<'py>>> {
+    issue_token(
+        db,
+        uid,
+        kind,
+        email,
+        timing,
+        |password| create.call1((password,)),
+        || target.call0(),
+    )
+}
+
+pub(super) fn issue_token<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    kind: &str,
+    email: &Obj<'py>,
+    timing: (f64, f64),
+    create: impl FnOnce(Obj<'py>) -> PyResult<Obj<'py>>,
+    target: impl FnOnce() -> PyResult<Obj<'py>>,
+) -> PyResult<Option<Obj<'py>>> {
     let (now, seconds) = timing;
     db.run("DELETE FROM email_tokens WHERE expires <= ?", (now,))?;
     let row = db.one(
@@ -124,9 +144,9 @@ fn mail_issue<'py>(
     if row.is_none() {
         return Ok(None);
     }
-    let material = create.call1((row.get_item("pw_hash")?,))?;
+    let material = create(row.get_item("pw_hash")?)?;
     db.run("INSERT INTO email_tokens(digest,kind,user_id,email,password_stamp,secret_hash,next,created,expires) \
-            VALUES (?,?,?,?,?,?,?,?,?)",(material.get_item(1)?,kind,uid,email,material.get_item(2)?,material.get_item(3)?,target.call0()?,now,now+seconds))?;
+            VALUES (?,?,?,?,?,?,?,?,?)",(material.get_item(1)?,kind,uid,email,material.get_item(2)?,material.get_item(3)?,target()?,now,now+seconds))?;
     Ok(Some(material.get_item(0)?))
 }
 

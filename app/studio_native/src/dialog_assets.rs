@@ -63,15 +63,20 @@ pub(super) fn dialog_usage<'py>(
 
 #[pyfunction]
 fn dialog_assets<'py>(db: &Obj<'py>, chat: &Obj<'py>, resolve: &Obj<'py>) -> PyResult<List<'py>> {
+    let (attachments, stored, history) = asset_rows(db, chat)?;
+    dialog_files(&attachments, &stored, chat.extract()?, &history, resolve)
+}
+
+pub(super) fn asset_rows<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Triple<'py>> {
     let queries = dialog_file_queries(chat)?;
     let attachments = execute(db, queries.get_item(0)?)?;
     let stored = execute(db, queries.get_item(1)?)?;
     let history = execute(db, queries.get_item(2)?)?.call_method0("fetchall")?;
-    dialog_files(&attachments, &stored, chat.extract()?, &history, resolve)
+    Ok((attachments, stored, history))
 }
 
 #[pyfunction]
-fn dialog_version_groups<'py>(
+pub(super) fn dialog_version_groups<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     uid: &Obj<'py>,
@@ -153,7 +158,7 @@ pub(super) fn dialog_page_rows<'py>(
 }
 
 #[pyfunction]
-fn dialog_prior_summary<'py>(
+pub(super) fn dialog_prior_summary<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     start: &Obj<'py>,
@@ -271,7 +276,7 @@ pub(super) fn project_bind_attachments<'py>(
 }
 
 #[pyfunction]
-fn project_directory_sizes<'py>(
+pub(super) fn project_directory_sizes<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -328,7 +333,7 @@ pub(super) fn project_archive_tree<'py>(
 }
 
 #[pyfunction]
-fn project_expire_files<'py>(
+pub(super) fn project_expire_files<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     now: &Obj<'py>,

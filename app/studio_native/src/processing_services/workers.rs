@@ -3,12 +3,196 @@ use crate::{
     async_task::{Io, Task, Value},
     audio_worker::AudioTransfer,
     processing_flows::processing_workers::{
-        exchange_audio, run_office_steps, supervise, watch_client,
+        exchange_audio, office_send_worker, run_office_steps, supervise, watch_client,
+        worker_broker_request,
     },
 };
-use pyo3::exceptions::PyOSError;
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyEOFError, PyException, PyNotImplementedError, PyOSError, PyTimeoutError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict};
+
+pub(super) async fn nested(io: &Io, task: Task) -> PyResult<Value> {
+    io.wait(|py| {
+        py.import("studio_native")?
+            .call_method1("execute", (Py::new(py, task)?,))
+    })
+    .await
+}
+
+fn unavailable(py: Python<'_>, error: &PyErr) -> bool {
+    error.is_instance_of::<PyOSError>(py)
+        || error.is_instance_of::<PyEOFError>(py)
+        || error.is_instance_of::<PyNotImplementedError>(py)
+}
+
+#[pyfunction]
+fn worker_job_allowed(path: Value) -> Task {
+    Task::new(move |io| async move {
+        let reply =
+            super::listeners::timeout(&io, 3., |_| nested(&io, worker_broker_request(path, None)))
+                .await;
+        Python::attach(|py| match reply {
+            Err(error)
+                if error.is_instance_of::<PyOSError>(py)
+                    || error.is_instance_of::<PyEOFError>(py) =>
+            {
+                Ok(py.None())
+            }
+            other => other?.bind(py).eq(PyBytes::new(py, b"1"))?.into_py_any(py),
+        })
+    })
+}
+
+#[pyfunction]
+fn office_convert_request(data: Value, suffix: String, target: String) -> Task {
+    Task::new(move |io| async move {
+        let (root, header, seconds) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("office_preview")?;
+            let root = app.getattr("media_spool")?.call_method0("root")?;
+            let header = crate::document_steps::office_request(
+                &suffix,
+                &target,
+                data.bind(py).len()?,
+                app.getattr("PAIRS")?.extract()?,
+                app.getattr("LIMIT")?.extract()?,
+            );
+            let Some(header) = header.filter(|_| !root.is_none()) else {
+                return Err(PyErr::from_value(app.call_method0("PreviewError")?));
+            };
+            Ok((
+                root.unbind(),
+                PyBytes::new(py, &header).into_any().unbind(),
+                app.getattr("TIMEOUT")?.extract::<f64>()? + 5.,
+            ))
+        })?;
+        let result = super::listeners::timeout(&io, seconds, |_| async {
+            let socket = Python::attach(|py| {
+                let filename = py.import("office_preview")?.getattr("SOCKET")?;
+                root.bind(py)
+                    .call_method1("joinpath", (filename,))?
+                    .str()
+                    .map(|s| s.into_any().unbind())
+            })?;
+            nested(&io, office_send_worker(socket, header, data)).await
+        })
+        .await;
+        Python::attach(|py| match result {
+            Err(e) if unavailable(py, &e) => Err(PyErr::from_value(
+                py.import("office_preview")?.call_method0("PreviewError")?,
+            )),
+            other => other,
+        })
+    })
+}
+
+#[pyfunction]
+fn audio_run_operation(
+    operation: Value,
+    sources: Value,
+    destination: Value,
+    options: Py<PyDict>,
+) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("audio")?;
+            let root = app.getattr("media_spool")?.call_method0("root")?;
+            if root.is_none() {
+                app.call_method(
+                    "transcode",
+                    (operation, sources, destination),
+                    Some(options.bind(py)),
+                )
+            } else {
+                py.import("audio_worker")?
+                    .call_method1("request", (root, operation, sources, destination, options))
+            }
+        })
+        .await
+    })
+}
+
+// В очередь таймаута входит ожидание слота. Путь создаём только после захвата семафора.
+#[pyfunction]
+fn audio_submit_slot(
+    _slot: Value,
+    root: Value,
+    operation: Value,
+    sources: Value,
+    destination: Value,
+    options: Value,
+) -> PyResult<Task> {
+    Python::attach(|py| {
+        let app = py.import("audio_worker")?;
+        let directory = root
+            .bind(py)
+            .call_method1("joinpath", (app.getattr("DIRECTORY")?,))?;
+        let temp = app.getattr("tempfile")?.call_method(
+            "mkdtemp",
+            (),
+            Some(&obj!(py, "dir"=>directory,"prefix"=>"job-")),
+        )?;
+        let path = app.call_method1("Path", (temp,))?;
+        let socket = root
+            .bind(py)
+            .call_method1("joinpath", (app.getattr("SOCKET")?,))?
+            .str()?;
+        Ok(audio_submit_recording(
+            path.unbind(),
+            socket.into_any().unbind(),
+            operation,
+            sources,
+            destination,
+            options,
+        ))
+    })
+}
+
+#[pyfunction]
+fn audio_command_request(
+    root: Value,
+    operation: Value,
+    sources: Value,
+    destination: Value,
+    options: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let seconds =
+            Python::attach(|py| py.import("audio")?.getattr("TIMEOUT_SEC")?.extract::<f64>())? + 5.;
+        let result = super::listeners::timeout(&io, seconds, |_| {
+            io.wait(|py| {
+                let app = py.import("audio_worker")?;
+                let callback = app.getattr("core")?.getattr("audio_submit_slot")?;
+                py.import("studio_native")?.call_method1(
+                    "within",
+                    (
+                        app.getattr("_slots")?,
+                        callback,
+                        root,
+                        operation,
+                        sources,
+                        destination,
+                        options,
+                    ),
+                )
+            })
+        })
+        .await;
+        Python::attach(|py| match result {
+            Err(e) if unavailable(py, &e) => {
+                let message = if e.is_instance_of::<PyTimeoutError>(py) {
+                    "запись обрабатывается слишком долго"
+                } else {
+                    "обработка звука недоступна"
+                };
+                Err(PyErr::from_value(
+                    py.import("audio")?.call_method1("AudioError", (message,))?,
+                ))
+            }
+            other => other,
+        })
+    })
+}
 
 #[pyfunction]
 fn worker_maintain_jobs(
@@ -60,6 +244,74 @@ async fn stop_service(io: &Io, server: Option<Value>) -> PyResult<()> {
         .await?;
     }
     Ok(())
+}
+
+#[pyfunction]
+fn worker_startup(app: Value) -> Task {
+    Task::new(move |io| async move {
+        let (root, queue, stop) = Python::attach(|py| -> PyResult<_> {
+            let app = app.bind(py);
+            let spool = app.getattr("spool")?;
+            let root = spool.call_method0("root")?;
+            let env = app.call_method1("environment", (&root,))?;
+            let queue = app.getattr("core")?.call_method1(
+                "WorkerSupervisor",
+                (
+                    &root,
+                    env,
+                    spool,
+                    app.getattr("time")?,
+                    app.getattr("reap")?,
+                ),
+            )?;
+            let aio = app.getattr("asyncio")?;
+            let stop = aio.call_method0("Event")?;
+            aio.call_method0("get_running_loop")?.call_method1(
+                "add_signal_handler",
+                (
+                    app.getattr("signal")?.getattr("SIGTERM")?,
+                    stop.getattr("set")?,
+                ),
+            )?;
+            Ok((root.unbind(), queue.unbind(), stop.unbind()))
+        })?;
+        nested(&io, worker_run_services(app, root, queue, stop)).await
+    })
+}
+
+#[pyfunction]
+fn worker_process_request(app: Value, job: Value) -> Task {
+    Task::new(move |io| async move {
+        let result = io
+            .wait(|py| {
+                let manifest = job
+                    .bind(py)
+                    .getattr("path")?
+                    .call_method1("joinpath", ("job.json",))?;
+                let data = app
+                    .bind(py)
+                    .getattr("spool")?
+                    .call_method1("read", (manifest,))?;
+                job.bind(py).call_method1("_process", (data,))
+            })
+            .await;
+        Python::attach(|py| {
+            if let Err(e) = result {
+                if !e.is_instance_of::<PyException>(py) {
+                    return Err(e);
+                }
+                // Ошибка задания не останавливает остальные службы процесса.
+                let app = app.bind(py);
+                crate::worker_supervisor::worker_failed_job(
+                    job.bind(py),
+                    e.value(py).as_any(),
+                    &app.getattr("spool")?,
+                    &app.getattr("time")?.call_method0("time")?,
+                )?;
+            }
+            Ok(py.None())
+        })
+    })
 }
 
 #[pyfunction]
@@ -291,6 +543,13 @@ fn audio_join_parts(parts: Value, destination: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(worker_startup, m)?)?;
+    m.add_function(wrap_pyfunction!(worker_process_request, m)?)?;
+    m.add_function(wrap_pyfunction!(worker_job_allowed, m)?)?;
+    m.add_function(wrap_pyfunction!(office_convert_request, m)?)?;
+    m.add_function(wrap_pyfunction!(audio_run_operation, m)?)?;
+    m.add_function(wrap_pyfunction!(audio_submit_slot, m)?)?;
+    m.add_function(wrap_pyfunction!(audio_command_request, m)?)?;
     m.add_function(wrap_pyfunction!(worker_maintain_jobs, m)?)?;
     m.add_function(wrap_pyfunction!(worker_run_services, m)?)?;
     m.add_function(wrap_pyfunction!(office_render_job, m)?)?;

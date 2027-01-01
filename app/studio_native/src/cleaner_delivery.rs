@@ -13,7 +13,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Target<'py> = (Obj<'py>, String, Dict<'py>, bool);
 
 #[pyfunction]
-fn cleaner_studio_token<'py>(
+pub(super) fn cleaner_studio_token<'py>(
     request: &Obj<'py>,
     address: &Obj<'py>,
     automatic: &Obj<'py>,
@@ -36,12 +36,12 @@ fn cleaner_studio_token<'py>(
 }
 
 #[pyfunction]
-fn cleaner_web_access(only: bool, conn: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn cleaner_web_access(only: bool, conn: &Obj<'_>) -> PyResult<bool> {
     Ok(!only || (!conn.is_none() && conn.getattr("routed")?.is_truthy()?))
 }
 
 #[pyfunction]
-fn cleaner_forced_message<'py>(
+pub(super) fn cleaner_forced_message<'py>(
     conn: &Obj<'py>,
     section: &Obj<'py>,
     model: &Obj<'py>,
@@ -67,7 +67,7 @@ fn cleaner_forced_message<'py>(
 }
 
 #[pyfunction]
-fn cleaner_dialog_route<'py>(
+pub(super) fn cleaner_dialog_route<'py>(
     uid: &Obj<'py>,
     connection_id: &Obj<'py>,
     get: &Obj<'py>,
@@ -86,7 +86,7 @@ fn cleaner_dialog_route<'py>(
 }
 
 #[pyfunction]
-fn cleaner_check_delivery<'py>(
+pub(super) fn cleaner_check_delivery<'py>(
     conn: &Obj<'py>,
     section: &Obj<'py>,
     model: &Obj<'py>,
@@ -114,7 +114,7 @@ pub(super) fn cleaner_ready(config: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn cleaner_request_target<'py>(
+pub(super) fn cleaner_request_target<'py>(
     config: &Obj<'py>,
     conn: &Obj<'py>,
     prefix: &str,
@@ -131,7 +131,7 @@ fn cleaner_request_target<'py>(
 }
 
 #[pyfunction]
-fn cleaner_failure_words(
+pub(super) fn cleaner_failure_words(
     response: &Obj<'_>,
     conn: &Obj<'_>,
     upstream: &Obj<'_>,
@@ -153,7 +153,7 @@ fn cleaner_failure_words(
 }
 
 #[pyfunction]
-fn cleaner_network_error(
+pub(super) fn cleaner_network_error(
     exc: &Obj<'_>,
     seconds: &Obj<'_>,
     http: &Obj<'_>,

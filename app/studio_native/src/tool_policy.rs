@@ -158,7 +158,7 @@ pub(crate) fn mcp_source_current(
 }
 
 #[pyfunction]
-fn mcp_contract_failure(
+pub(super) fn mcp_contract_failure(
     code: i64,
     body: &Value<'_>,
     maximum: usize,
@@ -185,7 +185,7 @@ fn mcp_contract_failure(
 }
 
 #[pyfunction]
-fn contract_path<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn contract_path<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
     if !path.starts_with('/') || !path.is_ascii() || path.contains(['?', '#']) {
         return Err(PyValueError::new_err("contract path"));
     }
@@ -193,7 +193,7 @@ fn contract_path<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyByte
 }
 
 #[pyfunction]
-fn model_step_text<'py>(
+pub(super) fn model_step_text<'py>(
     step: &Dict<'py>,
     kinds: &Value<'py>,
     duplicate: &Value<'py>,
@@ -229,7 +229,7 @@ pub(super) fn profile_tool_count<'py>(
 }
 
 #[pyfunction]
-fn pending_tool_key<'py>(
+pub(super) fn pending_tool_key<'py>(
     mcp: &Value<'py>,
     name: &Value<'py>,
 ) -> PyResult<Option<Bound<'py, PyList>>> {

@@ -77,47 +77,33 @@ class SearchIn(BaseModel):
     project_id: "str | None" = Field(None, min_length=1, max_length=64)
 
 
-def reindex(conn) -> None:
-    """Ремонт индекса: FTS5 заново из search_docs с той же заменой «ё», что у триггеров (db.YO), одной
-    транзакцией. Штатный 'rebuild' — никогда: он берёт тело как есть, и «елка» перестаёт находить «Ёлку».
-    Строки записей корзины (вставленные заново правкой записи) уходят из search_docs до 'delete-all': их
-    'delete' в триггере ещё попадает в прежний индекс, который затем стирается целиком."""
-    core.search_rebuild(conn, TITLES, db.YO.format('body'))
+# Ремонт индекса: FTS5 заново из search_docs с той же заменой «ё», что у триггеров (db.YO), одной
+# транзакцией. Штатный 'rebuild' — никогда: он берёт тело как есть, и «елка» перестаёт находить «Ёлку».
+# Строки записей корзины (вставленные заново правкой записи) уходят из search_docs до 'delete-all': их
+# 'delete' в триггере ещё попадает в прежний индекс, который затем стирается целиком.
+reindex = core.history_reindex
 
 
-def reindex_item(section: str, item_id: str) -> None:
-    """Строки индекса одной записи заново (её «Вернуть» из корзины): прежние — прочь (правка в корзине могла их
-    вставить), новые — теми же выражениями, что у триггеров (ITEM_DOCS), одной транзакцией; FTS держат триггеры
-    search_docs с заменой «ё» (db.YO). Запись в корзине или без раздела в индексе — ничего не вставляется."""
-    core.search_restore(state.DB, section, item_id, TITLES, ITEM_DOCS)
+# Строки индекса одной записи заново (её «Вернуть» из корзины): прежние — прочь (правка в корзине могла их
+# вставить), новые — теми же выражениями, что у триггеров (ITEM_DOCS), одной транзакцией; FTS держат триггеры
+# search_docs с заменой «ё» (db.YO). Запись в корзине или без раздела в индексе — ничего не вставляется.
+reindex_item = core.history_reindex_item
 
 
-def compose_once(conn) -> int:
-    """Один раз на базу (флаг `settings` NFC_FLAG, при старте службы): тела search_docs не в NFC — в NFC. Новые
-    записи разделов приходят в NFC (documents.nfc, ocr.recognize, translate_text), а записанные раньше — нет, и FTS5
-    находил «Чайковский» в NFD только по «Чаиковскии». Строка — DELETE и INSERT с тем же id: FTS обновляют
-    триггеры search_docs_ad/ai с заменой «ё» (db.YO), и удаление потом идёт тем же телом, что в индексе ('delete'
-    с иным телом оставил бы в FTS5 с внешним содержимым чужие токены). Исходные таблицы истории не меняются:
-    правка записи переиндексирует её из них как есть. Итог — число переписанных строк."""
-    count = core.search_compose(conn, NFC_FLAG)
-    if count:
-        log.info("search: %d строк индекса — в NFC", count)
-    return count
+# Один раз на базу (флаг `settings` NFC_FLAG, при старте службы): тела search_docs не в NFC — в NFC. Новые
+# записи разделов приходят в NFC (documents.nfc, ocr.recognize, translate_text), а записанные раньше — нет, и FTS5
+# находил «Чайковский» в NFD только по «Чаиковскии». Строка — DELETE и INSERT с тем же id: FTS обновляют
+# триггеры search_docs_ad/ai с заменой «ё» (db.YO), и удаление потом идёт тем же телом, что в индексе ('delete'
+# с иным телом оставил бы в FTS5 с внешним содержимым чужие токены). Исходные таблицы истории не меняются:
+# правка записи переиндексирует её из них как есть. Итог — число переписанных строк.
+compose_once = core.history_compose_once
 
 
 @router.post("", response_model=dict[str, Any])
 async def find(body: SearchIn, request: Request):
-    rules = WORDS_MAX, YEARS, DAYS_WORDS, EMPTY
-    access = chat_projects.access, lock_policy.hidden, HTTPException
-    display = TITLES, THUMBNAILS, lock_policy.media_sections, MARK, SNIPPET_TOKENS, TITLE_MAX
-    result = core.search_request(state.DB, request, body, rules, access, (KNOWN, TRASHED, UNCHOSEN), display)
-    if result is None:
-        return {"items": [], "more": False}
-    log.info("search: %d", len(result["items"]))
-    return result
+    return core.history_search(request, body)
 
 
 @router.get("/models")
 async def models(request: Request):
-    hidden = lock_policy.hidden(request.state.digest)
-    return {"models": core.search_model_list(state.DB, request.state.user.id, TRASHED, UNCHOSEN, TITLES, hidden)}
+    return core.history_search_models(request)

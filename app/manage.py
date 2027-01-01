@@ -106,26 +106,15 @@ _BACKUP_NAMES = tuple(name for name, _, _ in ENCRYPTED_BACKUP_FIELDS)
 
 
 read_pairs = core.management_pairs
-
-
-def _account_result(outcome: tuple[bool, str]) -> int:
-    ok, message = outcome
-    if message:
-        print(message, file=sys.stdout if ok else sys.stderr)
-    return 0 if ok else 2
+_account_result = core.operator_account_result
 
 
 def create_admin(values: dict[str, str]) -> int:
-    import email_accounts
-    return _account_result(core.operator_provision(
-        values, auth.LOGIN_RE, email_accounts.email_address, config.load, (db, security, clock.NOW)))
+    return core.operator_account_action(values, None)
 
 
 def _mail_command(values: dict[str, str], recover: bool) -> int:
-    import email_accounts
-    import security_log
-    return _account_result(core.operator_mail(
-        values, recover, auth.LOGIN_RE, email_accounts.email_address, config.load, (db, state, security_log.record)))
+    return core.operator_account_action(values, recover)
 
 
 def set_email(values: dict[str, str]) -> int:
@@ -163,19 +152,14 @@ def _backup_lock(cfg: config.Config):
         yield
 
 
-def _locked(cfg, operation, app):
-    with _backup_lock(cfg):
-        return operation(cfg, app)
+_locked = core.operator_locked
 
 
 def _backup_folder(cfg: config.Config) -> Path:
     return core.snapshot_folder(cfg, os.environ.get("STUDIO_BACKUP_MOUNT") == "1", subprocess.run)
 
 
-def _publish_backup(local: Path, target: Path) -> None:
-    with closing(sqlite3.connect(local.as_uri() + "?mode=ro", uri=True)) as copy:
-        core.database_integrity(copy)
-    core.publish_snapshot(local, target, shutil.copyfile, os.replace)
+_publish_backup = core.operator_publish_copy
 
 
 def _rotate_backups(folder: Path, published: Path) -> None:
@@ -183,9 +167,7 @@ def _rotate_backups(folder: Path, published: Path) -> None:
 
 
 def _copy_backup(cfg: config.Config) -> int:
-    day = datetime.fromtimestamp(clock.NOW(), timezone.utc)
-    name = f"studio-{day:%Y%m%d}.db"
-    return core.snapshot_daily(cfg, name, (_backup_folder, _publish_backup, _rotate_backups), sys.stdout, sys.stderr)
+    return core.operator_copy_today(sys.modules[__name__], cfg)
 
 
 @private_backup
@@ -195,26 +177,16 @@ def migration_backup(cfg: config.Config) -> int:
 
 
 def _newest_backup(folder: Path) -> "Path | None":
-    _, name = core.snapshot_directory(folder, BACKUP_GLOB, True)
-    return folder / name if name else None
+    return core.operator_newest_copy(folder, BACKUP_GLOB)
 
 
 def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, check_media=True) -> None:
     """Шаги 2–5 verify_backup на временной копии; итог — в out, провалы — словами в out["problems"]."""
-    media = (clock.NOW, VERIFY_FILES_SEC) if check_media else None
-    core.verify_database(conn, cfg, out, (db.VERSION, db.migrate), ENCRYPTED_BACKUP_FIELDS, (Fernet, InvalidToken), media)
+    core.operator_check_copy(sys.modules[__name__], conn, cfg, out, check_media)
 
 
 def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) -> None:
-    import cleaner_route
-    import mcp_sources
-
-    before, after = Fernet(cfg.data_key), Fernet(new_key)
-
-    conn.create_function("rotate_fernet", 1, core.RotationCipher(before, after))
-    with core.WriteTransaction(conn, True, nested=False):
-        core.rotate_database(conn, db.VERSION, _ROTATION_UPDATES, mcp_sources,
-                             (security.DERIVATION_SEED_KEY, cfg.data_key), after, cleaner_route)
+    core.operator_rotate_copy(sys.modules[__name__], conn, cfg, new_key)
 
 
 def rotate_data_key(target: Path, values: dict[str, str]) -> int:
@@ -232,8 +204,7 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
     db.VERSION (после отката на прежний код) — `skipped`: не `ok`, но и не провал (без тревоги, код 0).
     Итог — только числа и слова, без путей, логинов и имён: его видит панель (state.CFG — из службы
     или из main)."""
-    files = _backup_folder, _newest_backup, shutil.disk_usage, secrets.token_hex
-    return core.check_snapshot(state.CFG, path, _BACKUP_NAMES, VERIFY_RESERVE, clock.NOW, files, _check_copy)
+    return core.operator_verify_copy(sys.modules[__name__], path)
 
 
 def check_summary(out: dict, *, notified: bool) -> dict:
@@ -266,12 +237,8 @@ def verify_command(argv: list[str]) -> int:
     return core.operator_verify(sys.modules[__name__], argv)
 
 
-def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
-    """Compare a standalone SQLite backup with regular files in the user directories."""
-    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
-        expected = core.backup_media(core.snapshot_media(conn))
-
-    return core.backup_inventory(folder, expected, list_paths)
+#: Compare a standalone SQLite backup with regular files in the user directories.
+reconcile_media = core.operator_reconcile_media
 
 
 class _RehearsalTransport(httpx.HTTPTransport):

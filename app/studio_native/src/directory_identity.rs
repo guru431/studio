@@ -10,7 +10,10 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn ldap_connection<'py>(config: &Dict<'py>, factory: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn ldap_connection<'py>(
+    config: &Dict<'py>,
+    factory: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let py = config.py();
     let get = |key: &str| config.as_any().call_method1("get", (key, ""));
     let (base, group, dn) = (get("base")?, get("group")?, get("bind_dn")?);
@@ -76,7 +79,7 @@ fn swap_guid(data: &mut [u8; 16]) {
 }
 
 #[pyfunction]
-fn ldap_guid_filter(py: Python<'_>, guid: &str) -> PyResult<String> {
+pub(super) fn ldap_guid_filter(py: Python<'_>, guid: &str) -> PyResult<String> {
     // UUID в базе канонический. Для прочих записей сохраняем синтаксис uuid.UUID.
     let mut data = [0u8; 16];
     if guid.len() == 36

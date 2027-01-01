@@ -376,7 +376,7 @@ fn gallery_remote<'py>(
 }
 
 #[pyfunction]
-fn gallery_variants<'py>(
+pub(super) fn gallery_variants<'py>(
     db: &V<'py>,
     uid: i64,
     id: &V<'py>,
@@ -407,7 +407,7 @@ fn gallery_variants<'py>(
 }
 
 #[pyfunction]
-fn gallery_text_status<'py>(
+pub(super) fn gallery_text_status<'py>(
     job: &V<'py>,
     uid: &V<'py>,
     kind: &V<'py>,

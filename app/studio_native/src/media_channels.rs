@@ -49,6 +49,38 @@ fn broker_transfer(reader: Value, writer: Value, length: Option<u64>) -> Task {
 }
 
 #[pyfunction]
+fn broker_exchange_channels(
+    left: Value,
+    left_writer: Value,
+    right: Value,
+    right_writer: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("media_broker")?;
+            let aio = app.getattr("asyncio")?;
+            let transfer = |reader: Value, writer: Value| {
+                let coroutine = app.call_method1("relay", (reader, writer))?;
+                aio.call_method1("create_task", (coroutine,))
+                    .map(Bound::unbind)
+            };
+            let upload = transfer(left, right_writer)?;
+            let download = match transfer(right, left_writer) {
+                Ok(task) => task,
+                Err(e) => {
+                    upload.call_method0(py, "cancel")?;
+                    return Err(e);
+                }
+            };
+            let exchange = Py::new(py, broker_exchange(upload, download))?;
+            py.import("studio_native")?
+                .call_method1("execute", (exchange,))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
 fn broker_exchange(upload: Value, download: Value) -> Task {
     Task::new(move |io| async move {
         let result = async {
@@ -90,6 +122,7 @@ fn broker_exchange(upload: Value, download: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(broker_exchange_channels, m)?)?;
     m.add_function(wrap_pyfunction!(broker_transfer, m)?)?;
     m.add_function(wrap_pyfunction!(broker_exchange, m)?)
 }

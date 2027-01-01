@@ -15,7 +15,7 @@ type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn section_visible_rows<'py>(
+pub(super) fn section_visible_rows<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &Obj<'py>,
@@ -34,7 +34,7 @@ fn section_visible_rows<'py>(
 }
 
 #[pyfunction]
-fn section_visible_links<'py>(
+pub(super) fn section_visible_links<'py>(
     rows: &Bound<'py, PyList>,
     uid: &Obj<'py>,
     section: &str,
@@ -51,7 +51,7 @@ fn section_visible_links<'py>(
 
 /// The catalogue and settings both require an owned connection and a live section link.
 #[pyfunction]
-fn section_membership<'py>(
+pub(super) fn section_membership<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &Obj<'py>,
@@ -73,7 +73,7 @@ fn section_membership<'py>(
 }
 
 #[pyfunction]
-fn section_catalogue_result<'py>(
+pub(super) fn section_catalogue_result<'py>(
     conn: &Obj<'py>,
     section: &Obj<'py>,
     models: &Obj<'py>,
@@ -87,7 +87,7 @@ fn section_catalogue_result<'py>(
 }
 
 #[pyfunction]
-fn section_replace_links<'py>(
+pub(super) fn section_replace_links<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     cid: &Obj<'py>,
@@ -102,7 +102,7 @@ fn section_replace_links<'py>(
 }
 
 #[pyfunction]
-fn section_restore_defaults<'py>(
+pub(super) fn section_restore_defaults<'py>(
     db: &Obj<'py>,
     uid: Option<i64>,
     sections: &Obj<'py>,
@@ -112,7 +112,7 @@ fn section_restore_defaults<'py>(
 }
 
 #[pyfunction]
-fn section_cleanup<'py>(
+pub(super) fn section_cleanup<'py>(
     db: &Obj<'py>,
     cleaner: &Obj<'py>,
     legacy: &Obj<'py>,
@@ -129,7 +129,7 @@ fn section_cleanup<'py>(
 }
 
 #[pyfunction]
-fn section_inherit<'py>(
+pub(super) fn section_inherit<'py>(
     db: &Obj<'py>,
     section: &str,
     source: &str,

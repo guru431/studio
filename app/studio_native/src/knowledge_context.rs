@@ -217,7 +217,7 @@ pub(crate) fn knowledge_private(
 }
 
 #[pyfunction]
-fn knowledge_vector_access(
+pub(super) fn knowledge_vector_access(
     conn: &Value<'_>,
     protected: &Value<'_>,
     active: &Value<'_>,

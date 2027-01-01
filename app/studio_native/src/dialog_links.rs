@@ -18,7 +18,7 @@ type Source<'py> = (
 );
 
 #[pyfunction]
-fn dialog_expire_links<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_expire_links<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<()> {
     db.run(
         "DELETE FROM chat_shares WHERE expires IS NOT NULL AND expires <= ?",
         (now,),
@@ -36,7 +36,7 @@ pub(super) fn dialog_disown_links<'py>(db: &Obj<'py>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn dialog_owned_link<'py>(
+pub(super) fn dialog_owned_link<'py>(
     db: &Obj<'py>,
     uid: i64,
     source: Source<'py>,
@@ -52,7 +52,7 @@ fn dialog_owned_link<'py>(
 }
 
 #[pyfunction]
-fn dialog_published<'py>(row: &Obj<'py>, decrypt: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_published<'py>(row: &Obj<'py>, decrypt: &Obj<'py>) -> PyResult<Obj<'py>> {
     let sealed = row.get_item("sealed")?;
     let raw = if sealed.is_none() {
         row.get_item("snapshot")?
@@ -63,7 +63,7 @@ fn dialog_published<'py>(row: &Obj<'py>, decrypt: &Obj<'py>) -> PyResult<Obj<'py
 }
 
 #[pyfunction]
-fn dialog_link_card<'py>(
+pub(super) fn dialog_link_card<'py>(
     row: &Obj<'py>,
     request: &Obj<'py>,
     decrypt: &Obj<'py>,
@@ -91,7 +91,7 @@ fn dialog_link_card<'py>(
 }
 
 #[pyfunction]
-fn dialog_shared_media<'py>(
+pub(super) fn dialog_shared_media<'py>(
     db: &Obj<'py>,
     uid: i64,
     media: &Obj<'py>,

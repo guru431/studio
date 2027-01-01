@@ -42,7 +42,10 @@ pub(super) fn translation_target_language<'py>(
 }
 
 #[pyfunction]
-fn translation_page_states<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_page_states<'py>(
+    db: &Obj<'py>,
+    scan_id: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.all(
         "SELECT state, detail FROM scan_pages WHERE scan_id = ? ORDER BY n",
         (scan_id,),

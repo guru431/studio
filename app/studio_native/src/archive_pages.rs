@@ -6,7 +6,7 @@ use pyo3::types::{PyDict, PyList, PySet};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyclass]
-struct ArchivePages {
+pub(super) struct ArchivePages {
     db: Py<PyAny>,
     uid: Py<PyAny>,
     source: String,
@@ -19,7 +19,7 @@ struct ArchivePages {
 #[pymethods]
 impl ArchivePages {
     #[new]
-    fn new(
+    pub(super) fn new(
         db: Py<PyAny>,
         uid: Py<PyAny>,
         source: String,
@@ -71,7 +71,7 @@ impl ArchivePages {
 }
 
 #[pyfunction]
-fn archive_summary<'py>(
+pub(super) fn archive_summary<'py>(
     db: &Obj<'py>,
     uid: i64,
     selected: &Obj<'py>,

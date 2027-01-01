@@ -15,7 +15,7 @@ type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type SyncAction<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, bool);
 
 #[pyfunction]
-fn bridge_handshake<'py>(
+pub(super) fn bridge_handshake<'py>(
     frame: &Obj<'py>,
     flags: &Tuple<'py>,
     catalogs: &Dict<'py>,
@@ -36,7 +36,7 @@ fn bridge_handshake<'py>(
 }
 
 #[pyfunction]
-fn bridge_socket_frame<'py>(
+pub(super) fn bridge_socket_frame<'py>(
     message: &Dict<'py>,
     link: &Obj<'py>,
     limits: (usize, usize, usize),
@@ -90,7 +90,7 @@ pub(super) fn bridge_reconnected<'py>(
 }
 
 #[pyfunction]
-fn bridge_turn_finished<'py>(
+pub(super) fn bridge_turn_finished<'py>(
     link: &Obj<'py>,
     frame: &Obj<'py>,
     recovered: bool,
@@ -116,7 +116,7 @@ fn bridge_turn_finished<'py>(
 }
 
 #[pyfunction]
-fn bridge_push_event<'py>(
+pub(super) fn bridge_push_event<'py>(
     link: &Obj<'py>,
     frame: &Obj<'py>,
     notify: bool,

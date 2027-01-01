@@ -208,7 +208,7 @@ pub(crate) fn knowledge_add_checked<'py>(
 }
 
 #[pyfunction]
-fn knowledge_retry_checked<'py>(
+pub(super) fn knowledge_retry_checked<'py>(
     db: &Obj<'py>,
     owner: &Obj<'py>,
     kb: &Obj<'py>,

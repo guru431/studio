@@ -19,14 +19,9 @@ def _android(path, apk_stamp, manifest_stamp, size):
     return core.agent_apk_release(path, path.with_suffix(".json"), size)
 
 
-def android_package():
-    """Закрепить путь к проверенной версии на время выдачи пакета."""
-    return core.android_package(APK, _android)
-
-
-def android():
-    published = android_package()
-    return published[1] if published else None
+#: Закрепить путь к проверенной версии на время выдачи пакета.
+android_package = core.installer_android_package
+android = core.installer_android_version
 
 
 @functools.lru_cache(maxsize=2)
@@ -34,5 +29,4 @@ def _read(path: Path, stamp: int, size: int) -> dict:
     return core.desktop_package_info(path, size)
 
 
-def release(path: Path) -> dict | None:
-    return core.desktop_package(path, MAX_PACKAGE, _read, zipfile.BadZipFile)
+release = core.installer_desktop_package

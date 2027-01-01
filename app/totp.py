@@ -78,30 +78,16 @@ class OffIn(BaseModel):
     password: str = Field(max_length=1024)
 
 
-def code_at(secret: bytes, counter: int) -> str:
-    """HOTP (RFC 4226) для счётчика: TOTP — счётчик `unix-время // STEP`."""
-    return core.authenticator_code(secret, counter, DIGITS, hmac.digest)
+#: HOTP (RFC 4226) для счётчика: TOTP — счётчик `unix-время // STEP`.
+code_at = core.totp_code_at
 
+#: Шаг окна ±WINDOW, чей код совпал и который новее `after` (последнего принятого), иначе None.
+matching_step = core.totp_matching_step
+_secret = core.totp_secret
 
-def matching_step(secret: bytes, code: str, now: float, after: int = -1) -> int | None:
-    """Шаг окна ±WINDOW, чей код совпал и который новее `after` (последнего принятого), иначе None."""
-    return core.authenticator_match(secret, code, now, after, (STEP, WINDOW), code_at, hmac.compare_digest)
-
-
-def _secret(uid: int) -> bytes | None:
-    return core.authenticator_state(state.DB, uid, security.decrypt, base64.b32decode, InvalidToken)[1]
-
-
-def status(uid: int) -> str:
-    """'on' | 'off' | 'reenter' (секрет есть, но ключ сервера сменился)."""
-    return core.authenticator_state(state.DB, uid, security.decrypt, base64.b32decode, InvalidToken)[0]
-
-
-def enabled(uid: int) -> bool:
-    current = status(uid)
-    if current == "reenter":
-        log.warning("totp: cannot read secret for user %d", uid)
-    return core.authenticator_available(current, HTTPException)
+#: 'on' | 'off' | 'reenter' (секрет есть, но ключ сервера сменился).
+status = core.totp_status
+enabled = core.totp_enabled
 
 
 def _backup_digest(uid: int, code: str) -> str:
@@ -109,47 +95,25 @@ def _backup_digest(uid: int, code: str) -> str:
     return hmac.digest(security.derivation_seed().encode(), f"totp-backup:{uid}:{code}".encode(), "sha256").hex()
 
 
-def _accept(uid: int, code: str, ip: str | None) -> bool:
-    accepted, backup = core.authenticator_accept(state.DB, uid, code, (DIGITS, BACKUP_ALPHABET),
-                                                 (_secret, clock.NOW, matching_step, _backup_digest))
-    if backup:
-        security_log.record(uid, "totp_backup_used", ip=ip)
-    return accepted
+_accept = core.totp_accept
 
+#: Код приложения или резервный код учётки. Попытка резервируется паузой до проверки, верная — возвращается;
+#: неверная — `totp_fail` в журнал учётки (подробность — login | bridge). Без await: вызывающий сразу заводит
+#: сессию или ключ компьютера.
+verify = core.totp_verify_code
 
-def verify(uid: int, code: str, source: str, ip: str | None) -> bool:
-    """Код приложения или резервный код учётки. Попытка резервируется паузой до проверки, верная — возвращается;
-    неверная — `totp_fail` в журнал учётки (подробность — login | bridge). Без await: вызывающий сразу заводит
-    сессию или ключ компьютера."""
-    return core.authenticator_attempt(uid, code, source, ip, (FAILS, FAIL_SEC), email_accounts,
-                                      (_accept, security_log.record, _fail_notice))
+#: Неверный код бывает только после верного пароля: подбор не должен идти молча. Владельцу — push `service` и
+#: письмо (почта и SMTP есть), не чаще раза за окно паузы `FAIL_SEC` (счёт — `email_limits`, переживает перезапуск);
+#: без кода, адреса и ссылок — подробности в журнале безопасности.
+_fail_notice = core.totp_notice
 
+#: Вызов входа после верного пароля: токен для cookie браузера, без письма.
+challenge = core.totp_challenge
+is_challenge = core.totp_is_challenge
 
-def _fail_notice(uid: int) -> None:
-    """Неверный код бывает только после верного пароля: подбор не должен идти молча. Владельцу — push `service` и
-    письмо (почта и SMTP есть), не чаще раза за окно паузы `FAIL_SEC` (счёт — `email_limits`, переживает перезапуск);
-    без кода, адреса и ссылок — подробности в журнале безопасности."""
-    email = core.authenticator_notice(state.DB, uid, FAIL_SEC, FAIL_PUSH,
-                                      (email_accounts.throttle, HTTPException, push, account_mail))
-    core.mail_authenticator_notice(uid, email, TASKS)
-
-
-def challenge(uid: int, request: Request, next_: str) -> str:
-    """Вызов входа после верного пароля: токен для cookie браузера, без письма."""
-    return core.authenticator_issue_challenge(state.DB, uid, request, next_, email_accounts, auth.client_ip)
-
-
-def is_challenge(token: str) -> bool:
-    return bool(token) and core.authenticator_challenge(state.DB, security.digest(token)) is not None
-
-
-def check_challenge(token: str, code: str, ip: str):
-    """Строка вызова при верном коде (вызов гаснет); неверный — 400 `wrong_code` с `left`, исчерпан — `expired`."""
-    return core.totp_check_challenge(token, code, ip)
-
-
-def _passkey_login(request: Request):
-    return core.authenticator_passkey_login(request, email_accounts, enabled)
+#: Строка вызова при верном коде (вызов гаснет); неверный — 400 `wrong_code` с `left`, исчерпан — `expired`.
+check_challenge = core.totp_check_challenge
+_passkey_login = core.totp_passkey_request
 
 
 @router.post("/account/totp/passkey/options")
@@ -162,13 +126,8 @@ async def use_passkey(request: Request):
     return await execute(core.totp_login_key(request, True))
 
 
-def _uri(secret_b32: str, login: str) -> str:
-    host = urlsplit(state.CFG.origin).hostname or ""
-    return core.authenticator_uri(secret_b32, login, host, ISSUER, DIGITS, STEP)
-
-
-def _clear(uid: int) -> None:
-    core.authenticator_clear(state.DB, uid)
+_uri = core.totp_uri
+_clear = core.totp_clear
 
 
 @router.post("/api/me/totp/setup")

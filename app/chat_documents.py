@@ -3,7 +3,6 @@ from markdown_parser import parser
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
-import state
 from studio_native import core, execute
 
 MAX_MARKDOWN = 80_000
@@ -15,12 +14,8 @@ PROTECTED = "В диалоге с защищённым источником со
 FORMAT_REQUIRED = "Word и PDF создаются, когда пользователь явно просит этот формат."
 
 
-def _request_text(task):
-    return core.dialog_request_text(state.DB, task)
-
-
-def requested_formats(task) -> set[str]:
-    return core.document_formats(_request_text(task))
+_request_text = core.chat_request_text
+requested_formats = core.chat_requested_formats
 
 
 class DocumentIn(BaseModel):
@@ -45,10 +40,7 @@ SPEC = {"type": "function", "function": {
 
 
 _pdf_title = core.reply_document_pdf
-
-
-def docx_bytes(markdown: str, title: str) -> bytes:
-    return core.reply_document_word(markdown, title, PARSER)
+docx_bytes = core.chat_reply_docx
 
 
 async def create(task, arguments: str) -> dict:

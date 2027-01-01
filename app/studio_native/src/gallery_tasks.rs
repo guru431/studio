@@ -29,18 +29,29 @@ pub fn photo_choice<'py>(
 ) -> PyResult<Option<(Value<'py>, Value<'py>)>> {
     for pair in gateways.try_iter()? {
         let (conn, models): (Value, Dict) = pair?.extract()?;
-        for (model, option) in models {
-            if option.call_method1("get", ("format",))?.eq(format_)?
-                && (capability.is_empty()
-                    || option
-                        .call_method1(
-                            "get",
-                            ("capabilities", pyo3::types::PyTuple::empty(option.py())),
-                        )?
-                        .contains(capability)?)
-            {
-                return Ok(Some((conn, model)));
-            }
+        if let Some(model) = photo_model(&models, format_, capability)? {
+            return Ok(Some((conn, model)));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn photo_model<'py>(
+    models: &Dict<'py>,
+    format_: &str,
+    capability: &str,
+) -> PyResult<Option<Value<'py>>> {
+    for (model, option) in models {
+        if option.call_method1("get", ("format",))?.eq(format_)?
+            && (capability.is_empty()
+                || option
+                    .call_method1(
+                        "get",
+                        ("capabilities", pyo3::types::PyTuple::empty(option.py())),
+                    )?
+                    .contains(capability)?)
+        {
+            return Ok(Some(model));
         }
     }
     Ok(None)

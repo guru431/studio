@@ -38,7 +38,7 @@ pub(super) fn session_view<'py>(
 }
 
 #[pyfunction]
-fn login_buckets<'py>(
+pub(super) fn login_buckets<'py>(
     py: Python<'py>,
     login: &str,
     ip: &str,
@@ -53,7 +53,7 @@ fn login_buckets<'py>(
 }
 
 #[pyfunction]
-fn password_length(
+pub(super) fn password_length(
     length: usize,
     minimum: usize,
     maximum: usize,
@@ -77,7 +77,7 @@ pub(super) fn login_delay(fails: u64, limit: u64, cap: u64) -> u64 {
 }
 
 #[pyfunction]
-fn challenge_issue<'py>(
+pub(super) fn challenge_issue<'py>(
     records: &Dict<'py>,
     key: &Value<'py>,
     challenge: &Bound<'py, PyBytes>,
@@ -99,7 +99,7 @@ fn challenge_issue<'py>(
 }
 
 #[pyfunction]
-fn challenge_take<'py>(
+pub(super) fn challenge_take<'py>(
     records: &Dict<'py>,
     key: &Value<'py>,
     now: f64,

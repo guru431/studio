@@ -49,7 +49,7 @@ pub(super) fn dialog_model_window<'py>(
 }
 
 #[pyfunction]
-fn dialog_model_usage<'py>(
+pub(super) fn dialog_model_usage<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     model: &Obj<'py>,
@@ -97,7 +97,7 @@ pub(super) fn dialog_turn_question<'py>(
 }
 
 #[pyfunction]
-fn dialog_known_links<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn dialog_known_links<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Dict<'py>> {
     let messages = db.run(
         "SELECT role, content, tools FROM messages WHERE chat_id = ? AND unchosen = 0",
         (chat,),
@@ -177,7 +177,7 @@ fn dialog_photo_data<'py>(paths: &Dict<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn dialog_attachment_card<'py>(
+pub(super) fn dialog_attachment_card<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     scans: &Obj<'py>,

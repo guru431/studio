@@ -163,7 +163,7 @@ pub(crate) fn mcp_model_inventory<'py>(
 }
 
 #[pyfunction]
-fn mcp_model_selection<'py>(
+pub(super) fn mcp_model_selection<'py>(
     db: &Obj<'py>,
     sid: &Obj<'py>,
     section: &Obj<'py>,
@@ -228,7 +228,7 @@ pub(super) fn mcp_choose_models<'py>(
 }
 
 #[pyfunction]
-fn mcp_read_policy<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mcp_read_policy<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Dict<'py>> {
     mcp_policy_rows(&db.run(
         "SELECT tool, open_world, confirm FROM mcp_tool_policy WHERE server_id = ?",
         (sid,),
@@ -236,7 +236,7 @@ fn mcp_read_policy<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mcp_cipher_stamp(secret_enc: &Obj<'_>) -> PyResult<String> {
+pub(super) fn mcp_cipher_stamp(secret_enc: &Obj<'_>) -> PyResult<String> {
     if let Ok(bytes) = secret_enc.cast::<PyBytes>() {
         // Шифр Fernet состоит из ASCII. Сохраняем отказ на повреждённой записи.
         if !bytes.as_bytes().is_ascii() {
@@ -249,7 +249,11 @@ fn mcp_cipher_stamp(secret_enc: &Obj<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn mcp_rotated_stamp<'py>(db: &Obj<'py>, prefix: &str, digest: &str) -> PyResult<String> {
+pub(super) fn mcp_rotated_stamp<'py>(
+    db: &Obj<'py>,
+    prefix: &str,
+    digest: &str,
+) -> PyResult<String> {
     let row = db.one(
         "SELECT value FROM settings WHERE key = ?",
         (format!("{prefix}{digest}"),),
@@ -262,7 +266,7 @@ fn mcp_rotated_stamp<'py>(db: &Obj<'py>, prefix: &str, digest: &str) -> PyResult
 }
 
 #[pyfunction]
-fn mcp_catalog_offers<'py>(
+pub(super) fn mcp_catalog_offers<'py>(
     section: &str,
     tools: &Obj<'py>,
     source: Triple<'py>,
@@ -313,7 +317,11 @@ fn mcp_catalog_version<'py>(
 }
 
 #[pyfunction]
-fn mcp_observe_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Dict<'py>) -> PyResult<bool> {
+pub(super) fn mcp_observe_catalog<'py>(
+    db: &Obj<'py>,
+    sid: &Obj<'py>,
+    catalog: &Dict<'py>,
+) -> PyResult<bool> {
     let catalog = mirror_json(catalog)?;
     db.run(
         "INSERT INTO mcp_catalog_reviews(server_id, observed) VALUES (?, ?) ON CONFLICT(server_id) \
@@ -325,7 +333,11 @@ fn mcp_observe_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Dict<'py>) 
 }
 
 #[pyfunction]
-fn mcp_approve_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Dict<'py>) -> PyResult<()> {
+pub(super) fn mcp_approve_catalog<'py>(
+    db: &Obj<'py>,
+    sid: &Obj<'py>,
+    catalog: &Dict<'py>,
+) -> PyResult<()> {
     let catalog = mirror_json(catalog)?;
     db.run(
         "INSERT INTO mcp_catalog_reviews(server_id, approved, observed) VALUES (?, ?, ?) ON \
@@ -336,7 +348,11 @@ fn mcp_approve_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Dict<'py>) 
 }
 
 #[pyfunction]
-fn mcp_delete_server<'py>(db: &Obj<'py>, sid: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mcp_delete_server<'py>(
+    db: &Obj<'py>,
+    sid: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "DELETE FROM mcp_servers WHERE id=? AND user_id IS ?",
         (sid, uid),

@@ -24,7 +24,7 @@ type Upload<'py> = (Obj<'py>, Obj<'py>, List<'py>, Obj<'py>, bool);
 type Resolution<'py> = (Option<Obj<'py>>, Option<Obj<'py>>);
 
 #[pyfunction]
-fn mcp_get_server<'py>(
+pub(super) fn mcp_get_server<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     sid: &Obj<'py>,
@@ -41,7 +41,7 @@ fn mcp_get_server<'py>(
 }
 
 #[pyfunction]
-fn mcp_list_servers<'py>(
+pub(super) fn mcp_list_servers<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     enabled: bool,
@@ -160,7 +160,7 @@ pub(super) fn mcp_finish_call<'py>(
 }
 
 #[pyfunction]
-fn mcp_upload_issue<'py>(
+pub(super) fn mcp_upload_issue<'py>(
     item: &Obj<'py>,
     tool: &Obj<'py>,
     row: &Obj<'py>,
@@ -306,7 +306,7 @@ pub(super) fn mcp_history_record<'py>(
 }
 
 #[pyfunction]
-fn cleaner_route_owner<'py>(
+pub(super) fn cleaner_route_owner<'py>(
     db: &Obj<'py>,
     resource: &str,
     item: &Obj<'py>,

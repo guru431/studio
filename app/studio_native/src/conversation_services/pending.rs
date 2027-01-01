@@ -12,7 +12,10 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn chat_pending_content<'py>(row: &Obj<'py>, column: &str) -> PyResult<Option<Obj<'py>>> {
+pub(crate) fn chat_pending_content<'py>(
+    row: &Obj<'py>,
+    column: &str,
+) -> PyResult<Option<Obj<'py>>> {
     let py = row.py();
     let decode = || -> PyResult<_> {
         let data = row.get_item(column)?.call_method1("encode", ("ascii",))?;
@@ -30,7 +33,7 @@ fn chat_pending_content<'py>(row: &Obj<'py>, column: &str) -> PyResult<Option<Ob
 }
 
 #[pyfunction]
-fn chat_pending_step<'py>(
+pub(crate) fn chat_pending_step<'py>(
     kind: &str,
     view: &Obj<'py>,
     action: Option<&str>,
@@ -57,7 +60,7 @@ fn chat_pending_step<'py>(
 }
 
 #[pyfunction]
-fn chat_notify_pending(user: &Obj<'_>, chat: &Obj<'_>) -> PyResult<()> {
+pub(crate) fn chat_notify_pending(user: &Obj<'_>, chat: &Obj<'_>) -> PyResult<()> {
     let py = chat.py();
     if !dialog_visible(&db(py)?, chat)?.is_none() {
         let push = py.import("push")?;

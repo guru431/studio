@@ -13,7 +13,7 @@ type D<'py> = Bound<'py, PyDict>;
 type Four<'py> = (V<'py>, V<'py>, V<'py>, V<'py>);
 
 #[pyfunction]
-fn recycle_kind<'py>(
+pub(super) fn recycle_kind<'py>(
     kinds: &D<'py>,
     name: &str,
     error: &V<'py>,
@@ -26,7 +26,7 @@ fn recycle_kind<'py>(
 }
 
 #[pyfunction]
-fn recycle_page<'py>(
+pub(super) fn recycle_page<'py>(
     db: &V<'py>,
     uid: i64,
     hidden: &V<'py>,
@@ -45,7 +45,7 @@ fn recycle_page<'py>(
 }
 
 #[pyfunction]
-fn recycle_restore_item<'py>(
+pub(super) fn recycle_restore_item<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     name: &str,
@@ -124,7 +124,7 @@ pub(super) fn recycle_outcome<'py>(
 }
 
 #[pyfunction]
-fn cleanup_report<'py>(db: &V<'py>, key: &V<'py>) -> PyResult<Option<V<'py>>> {
+pub(super) fn cleanup_report<'py>(db: &V<'py>, key: &V<'py>) -> PyResult<Option<V<'py>>> {
     let row = service_setting(db, key)?;
     if row.is_truthy()? {
         Ok(Some(json_decode(&row.get_item("value")?)?))
@@ -134,7 +134,7 @@ fn cleanup_report<'py>(db: &V<'py>, key: &V<'py>) -> PyResult<Option<V<'py>>> {
 }
 
 #[pyfunction]
-fn cleanup_due(last: &V<'_>, now: &V<'_>, period: f64) -> PyResult<bool> {
+pub(super) fn cleanup_due(last: &V<'_>, now: &V<'_>, period: f64) -> PyResult<bool> {
     Ok(last.is_none()
         || now.call0()?.extract::<f64>()? - last.get_item("at")?.extract::<f64>()? >= period)
 }

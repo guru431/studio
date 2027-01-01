@@ -44,9 +44,7 @@ async def delete_attachment(att_id: str, request: Request):
 async def rescan_attachment(att_id: str, request: Request):
     """«Распознать заново» вложения, чей скан не распознан (или распознан не весь): тот же документ — снова в
     очередь (`ocr.retry`), текст вложения — его новый итог; ход с этим вложением в истории ждёт его."""
-    import ocr
-    uid = request.state.user.id
-    return core.chat_upload_retry(state.DB, uid, att_id, ocr, _gone)
+    return core.chat_repeat_scan(request, att_id)
 
 
 async def sweep_attachments() -> None:
@@ -60,9 +58,5 @@ async def _sweep() -> None:
     await execute(core.chat_sweep_uploads(True))
 
 
-def start_sweeper() -> asyncio.Task:
-    return asyncio.create_task(_sweep())
-
-
-def _free_attachments(user_id: int, ids: list[str], *, protected=False, through_cleaner=False) -> list:
-    return core.chat_open_uploads(user_id, ids, protected, through_cleaner)
+start_sweeper = core.chat_start_sweeper
+_free_attachments = core.chat_available_uploads

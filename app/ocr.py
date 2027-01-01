@@ -177,10 +177,7 @@ HANDWRITING = ("Transcribe handwritten notes verbatim, including crossed-out wor
 
 async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None = None, handwriting=False) -> str:
     """Ответ модели на страницу: с PROMPT — Markdown, со своим указанием (`translate_spot`) — его формат."""
-    try:
-        return await execute(core.scan_request_page(conn, png, prompt, model, handwriting))
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        raise core.document_transport_error(e, conn, True, False) from None
+    return await execute(core.scan_request_page(conn, png, prompt, model, handwriting))
 
 
 async def release(conn, busy=None) -> bool:
@@ -336,20 +333,11 @@ _check = Job.check
 async def _read(user_id: int, media_id: str) -> bytes:
     """Файл документа: путь — с цикла событий (база), чтение — в потоке; строки media или файла нет — _Missing,
     шара не отвечает — OcrError, прочий отказ (423 заперто) — OcrError его словами, а не «удалён»."""
-    file = core.document_media_path(user_id, media_id, False)
-    return await asyncio.to_thread(core.document_media_bytes, file, False)
+    return await execute(core.document_read_media(user_id, media_id, False))
 
 
 async def _mcp_page(job: Job, png: bytes) -> str:
-    try:
-        async with mcp_sections.media_tool(job.user_id, "ocr", job.mcp_source) as session:
-            result = await execute(core.scan_tool_request(session, job, png))
-    except HTTPException as exc:
-        raise PageFailed(core.translation_mcp_error(exc.detail, True)) from None
-    try:
-        return core.scan_tool_page(result, PAGE_TEXT_MAX, EMPTY)
-    except ValueError as exc:
-        raise PageFailed(str(exc)) from None
+    return await execute(core.document_tool_session(job, png, None))
 
 
 async def _settle() -> None:
@@ -362,8 +350,7 @@ async def _settle() -> None:
     await execute(core.scan_release_idle())
 
 
-def _scanning() -> bool:
-    return bool(EXTERNAL) or core.scan_has_running(state.DB, RUNNING)
+_scanning = core.scan_in_use
 
 
 _borrow_slot = asynccontextmanager(stream)
@@ -415,9 +402,7 @@ def recover() -> None:
     «Остановить». Слот шлюза прерванного посреди страницы взят, а `LEASED` прежнего процесса — только в памяти:
     его сохранила остановка (`stop`, settings LEASE_KEY), а после аварии — подключения идущих; всё это снова в
     LEASED (`lease_lost`), release — после старта (`resume_queued`)."""
-    count = core.scan_recover(state.DB, LEASE_KEY, lease_lost, _finish, INTERRUPTED)
-    if count:
-        log.warning("распознавания: %d прервано перезапуском", count)
+    core.document_restart_queue(False)
 
 
 def lease_lost(user_id: int, connection_id: int) -> None:
@@ -472,8 +457,7 @@ def _row(user_id: int, sid: str):
 
 
 def _out(row) -> dict:
-    out = core.document_card(row, JOBS, detail, mcp_sections.public_media_source, None, None)
-    return card.mark(out, "ocr", row)
+    return core.document_item_card(row, False, None)
 
 
 def _page_list(sid: str) -> list[dict]:
@@ -503,10 +487,7 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
 
 @router.post("", status_code=202)
 async def upload(request: Request):
-    try:
-        return await execute(core.scan_submit_files(request.state.user.id, request))
-    except (documents.DocumentError, ocr_render.ScanError) as e:
-        raise core.scan_upload_error(e) from None
+    return await execute(core.scan_submit_files(request.state.user.id, request))
 
 
 @router.get("")
@@ -523,10 +504,7 @@ async def get_scan(sid: str, request: Request, brief: bool = False):
     """Документ и его страницы: `pages` — список `{n, state, text, detail, media_id}`, `tables` — сколько в них
     таблиц (выгрузки xlsx и csv). `brief=1` — только состояние, `pages` — число, как в ленте: опрос чата раз в
     секунды не тянет тексты всех страниц."""
-    row = _row(request.state.user.id, sid)
-    if brief:
-        return _out(row)
-    return _full(row)
+    return core.scan_get_item(request.state.user.id, sid, brief)
 
 
 def _full(row) -> dict:
@@ -542,10 +520,7 @@ class RenameIn(BaseModel):
 async def rename(sid: str, body: RenameIn, request: Request):
     """Имя документа — в любом состоянии (раннер его не читает); поиск подхватывает триггер search_scans_au.
     Расширение прежнего имени остаётся: по нему выгрузка и вложение чата берут основу имени."""
-    uid = request.state.user.id
-    core.scan_change_name(state.DB, uid, sid, body.name)
-    log.info("ocr %s: переименован", sid[:8])
-    return _out(_row(uid, sid))
+    return core.scan_update_item(request.state.user.id, sid, None, body.name)
 
 
 class PageIn(BaseModel):
@@ -561,20 +536,14 @@ async def edit_page(sid: str, n: int, body: PageIn, request: Request):
     перевод, ссылка «Поделиться» и поиск; распознанный до первой правки — в `recognized` (`edited` страницы).
     Текст, равный распознанному, отметку снимает. Пустой или длиннее PAGE_TEXT_MAX — 422 `input`. Ответ — документ
     со страницами, как GET."""
-    uid = request.state.user.id
-    _edited(uid, sid, n, body.text)
-    log.info("ocr %s: страница %d правлена", sid[:8], n)
-    return _full(_row(uid, sid))
+    return core.scan_update_item(request.state.user.id, sid, n, body.text)
 
 
 @router.delete("/{sid}/pages/{n}/edit")
 async def restore_page(sid: str, n: int, request: Request):
     """«Вернуть распознанное»: текст страницы — распознанный до первой правки, отметка снята; не правили — как
     есть. Ответ — документ со страницами."""
-    uid = request.state.user.id
-    _edited(uid, sid, n, None)
-    log.info("ocr %s: страница %d — распознанный текст", sid[:8], n)
-    return _full(_row(uid, sid))
+    return core.scan_update_item(request.state.user.id, sid, n, None)
 
 
 @router.post("/{sid}/cancel")
@@ -605,9 +574,7 @@ async def retry_scan(sid: str, body: RetryIn, request: Request):
 @router.delete("/{sid}", status_code=204)
 async def delete(sid: str, request: Request):
     """Кончившийся документ — в корзину (`deleted`, trash.py); строка, страницы и файлы — до `purge`."""
-    uid = request.state.user.id
-    core.media_trash_item(state.DB, uid, sid, "ocr")
-    log.info("ocr %s: в корзине", sid[:8])
+    core.media_trash_request(request.state.user.id, sid, "ocr")
     return Response(status_code=204)
 
 
@@ -624,9 +591,7 @@ async def remove(user_id: int, row) -> None:
 def _readable(user_id: int, sid: str):
     """Кончившийся документ (и с ошибкой, и отменённый), где есть страница с текстом: выгрузка и «В чат» отдают
     распознанное, остальные страницы — пометкой. Идёт — 409 `running`, текста нет — 409 `empty`."""
-    row = _row(user_id, sid)
-    core.scan_page_access(state.DB, row, sid, None, TERMINAL, HTTPException)
-    return row
+    return core.scan_readable(user_id, sid)
 
 
 def _layer_lines(page, has_source):
@@ -637,12 +602,7 @@ def _layer_lines(page, has_source):
 
 
 async def _file(user_id: int, media_id: str) -> bytes:
-    try:
-        return await _read(user_id, media_id)
-    except _Missing:
-        raise HTTPException(404, media.GONE) from None
-    except OcrError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
+    return await execute(core.scan_file_for_export(user_id, media_id))
 
 
 async def _layer_pdf(user_id: int, row) -> bytes:
@@ -666,19 +626,13 @@ async def export(sid: str, request: Request,
 async def layer(sid: str, request: Request):
     """«Скачать ▾ → PDF со слоем»: рамки строк — `find_lines`. `ready` — выгрузка pdf готова сразу; иначе документ
     ищет строки как идущий (опрос, «Отменить», «В работе»), затем `GET …/layer`."""
-    uid = request.state.user.id
-    queued = find_lines(uid, sid)
-    if queued:
-        kick(uid)
-    return {"ready": not queued}
+    return core.scan_prepare_layer(request.state.user.id, sid)
 
 
 @router.get("/{sid}/layer")
 async def layer_state(sid: str, request: Request):
     """Выгрузка pdf готова без карты (`ready`); `error` — отказ последнего поиска строк словами."""
-    uid = request.state.user.id
-    row = _row(uid, sid)
-    return core.scan_layer_status(uid, sid, row, TERMINAL, _lines_conn, LINES_FAILED)
+    return core.scan_layer_request(request.state.user.id, sid)
 
 
 @router.post("/{sid}/attachments", status_code=201)

@@ -3,7 +3,6 @@
 import csv
 import json
 
-import state
 from studio_native import core
 
 
@@ -11,20 +10,14 @@ MAX_CHARS = 32_768
 SPEC = core.chat_table_schema()
 
 
-def offered(task):
-    return core.dialog_tables_offered(state.DB, task, MAX_CHARS)
+offered = core.chat_tables_available
+sources = core.chat_table_sources
 
 
-def sources(task):
-    return core.dialog_table_sources(state.DB, task, MAX_CHARS)
+subtotal = core.chat_sheet_subtotal
 
 
-def subtotal(text, delimiter, column, groups, where, subtract=None):
-    return core.chat_subtotal(text, delimiter, column, groups, where, subtract, csv.field_size_limit())
-
-
-def call(task, args):
-    return core.chat_table_call(task, args)
+call = core.chat_table_call
 
 
 class InputError(ValueError):
@@ -35,10 +28,8 @@ class DuplicateField(InputError):
     pass
 
 
-def _json(text, field, line=1):
-    return core.chat_table_json(text, field, line)
+_json = core.chat_sheet_json
 
 
-def audit(source, corrections, key, column, group, where, model):
-    """Apply an explicit patch to copies of unique rows and check decimal totals."""
-    return core.chat_table_review((source, corrections), (key, column, group), where, model)
+# Apply an explicit patch to copies of unique rows and check decimal totals.
+audit = core.chat_table_audit

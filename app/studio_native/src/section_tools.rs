@@ -44,7 +44,7 @@ pub(crate) fn section_offer<'py>(
 }
 
 #[pyfunction]
-fn mcp_rule_block(
+pub(super) fn mcp_rule_block(
     servers: &Value<'_>,
     files: &Value<'_>,
     frame: &str,

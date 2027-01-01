@@ -417,7 +417,161 @@ fn owui_share_chat(
     })
 }
 
+fn request_account<'py>(py: Python<'py>, request: &Value, aid: i64) -> PyResult<Bound<'py, PyAny>> {
+    let uid = request
+        .bind(py)
+        .getattr("state")?
+        .getattr("user")?
+        .getattr("id")?;
+    py.import("owui")?.call_method1("load", (uid, aid))
+}
+
+// Операция создаётся без запуска. Проверка сессии и запрос к серверу
+// начинаются внутри блокировки чата или набора черновиков.
+fn locked<'py>(lock: &Bound<'py, PyAny>, operation: Task) -> PyResult<Bound<'py, PyAny>> {
+    let adapter = lock.py().import("studio_native")?;
+    adapter.call_method1("scoped", (lock, adapter.getattr("execute")?, operation))
+}
+
+#[pyfunction]
+fn owui_manage_chat(request: Value, aid: i64, chat: Value, pinned: Option<bool>) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let m = py.import("owui")?;
+            let account = request_account(py, &request, aid)?.unbind();
+            let id = m.call_method1("_owui_id", (chat, m.getattr("NO_CHAT")?))?;
+            let lock = m.call_method1("chat_lock", (aid, &id))?;
+            let operation = if let Some(flag) = pinned {
+                crate::integration_flows::owui_set_pin(
+                    account,
+                    id.extract()?,
+                    flag,
+                    request,
+                    m.getattr("_replies")?.extract()?,
+                )
+            } else {
+                owui_remove_chat(account, id.extract()?, request).discard_result()
+            };
+            locked(&lock, operation)
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn owui_discard_request(request: Value, aid: i64, fid: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let m = py.import("owui")?;
+            let account = request_account(py, &request, aid)?.unbind();
+            let id = m.call_method1("_owui_id", (fid, m.getattr("NO_FILE")?))?;
+            let lock = m.call_method1("_file_lock", (aid,))?;
+            locked(
+                &lock,
+                owui_remove_draft(
+                    account,
+                    aid.into_pyobject(py)?.into_any().unbind(),
+                    id.unbind(),
+                    request,
+                ),
+            )
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn owui_resolve_request(request: Value, aid: i64, chat: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let account = Python::attach(|py| request_account(py, &request, aid).map(Bound::unbind))?;
+        io.wait(|py| {
+            let operation = crate::owui_requests::submission::owui_resolve_turn(
+                account.clone_ref(py),
+                chat,
+                body.clone_ref(py),
+            );
+            py.import("studio_native")?
+                .call_method1("execute", (operation,))
+        })
+        .await?;
+        Python::attach(|py| {
+            py.import("owui")?.getattr("log")?.call_method1(
+                "info",
+                (
+                    "owui %d: пауза решена (%s)",
+                    account.getattr(py, "id")?,
+                    body.getattr(py, "action")?,
+                ),
+            )?;
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn owui_event_request(request: Value, aid: i64) -> Task {
+    Task::new(move |io| async move {
+        let user = Python::attach(|py| {
+            request
+                .bind(py)
+                .getattr("state")?
+                .getattr("user")?
+                .getattr("id")
+                .map(Bound::unbind)
+        })?;
+        let watch = io
+            .wait(|py| {
+                let account = py.import("owui")?.call_method1("load", (&user, aid))?;
+                py.import("owui_link")?.call_method1("watch", (account,))
+            })
+            .await?;
+        Python::attach(|py| {
+            let digest = request.bind(py).getattr("state")?.getattr("digest")?;
+            py.import("owui")?
+                .call_method1("_Watch", (aid, watch, digest, user))
+                .map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
+fn owui_publish_request(request: Value, aid: i64, chat: Value, body: Value, refresh: bool) -> Task {
+    Task::new(move |io| async move {
+        let result = io
+            .wait(|py| {
+                let source = py
+                    .import("owui_share")?
+                    .call_method1("_source", (&request, aid, &chat))?;
+                let lock = py.import("owui")?.call_method1("chat_lock", (aid, &chat))?;
+                let op = owui_share_chat(
+                    source.get_item(0)?.unbind(),
+                    chat,
+                    source.get_item(1)?.cast_into()?.unbind(),
+                    request,
+                    body,
+                    refresh,
+                );
+                locked(&lock, op)
+            })
+            .await?;
+        if !refresh {
+            Python::attach(|py| {
+                py.import("owui_share")?
+                    .getattr("log")?
+                    .call_method1("info", ("owui %d: ссылка «Поделиться» создана", aid))
+                    .map(drop)
+            })?;
+        }
+        Ok(result)
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(owui_manage_chat, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_discard_request, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_resolve_request, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_event_request, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_publish_request, m)?)?;
     m.add_function(wrap_pyfunction!(owui_fetch_certificate, m)?)?;
     m.add_function(wrap_pyfunction!(owui_configure, m)?)?;
     m.add_function(wrap_pyfunction!(owui_end_session, m)?)?;

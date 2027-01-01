@@ -1,21 +1,14 @@
 """Версия приложения Studio; меняется при каждом выпуске сервера и интерфейса."""
 
-import os
 from pathlib import Path
 
 from studio_native import core
 
-VERSION = "0.167.8"
+VERSION = "0.167.9"
 
 
 def _revision():
-    value = os.environ.get("STUDIO_REVISION", "")
-    if not value:
-        try:
-            value = Path(__file__).with_name(".revision").read_text(encoding="ascii").strip()
-        except FileNotFoundError:
-            pass
-    return core.studio_revision(value)
+    return core.studio_deployed_revision(Path(__file__).with_name(".revision"))
 
 
 REVISION = _revision()

@@ -54,7 +54,7 @@ pub(crate) fn dialog_summary_prefix<'py>(
 }
 
 #[pyfunction]
-fn dialog_ratio<'py>(
+pub(super) fn dialog_ratio<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     model: &Obj<'py>,
@@ -98,7 +98,7 @@ pub(super) fn dialog_busy(
 }
 
 #[pyfunction]
-fn dialog_round_limit(
+pub(super) fn dialog_round_limit(
     db: &Obj<'_>,
     key: &Obj<'_>,
     default: i64,
@@ -158,7 +158,11 @@ pub(super) fn dialog_last_user<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn dialog_set_round_limit<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_set_round_limit<'py>(
+    db: &Obj<'py>,
+    key: &Obj<'py>,
+    value: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = \
         excluded.value",
@@ -218,7 +222,11 @@ pub(super) fn dialog_owned<'py>(
 }
 
 #[pyfunction]
-fn dialog_token_budget<'py>(db: &Obj<'py>, tokens: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_token_budget<'py>(
+    db: &Obj<'py>,
+    tokens: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE users SET chat_token_budget = ? WHERE id = ?",
         (tokens, uid),
@@ -227,7 +235,7 @@ fn dialog_token_budget<'py>(db: &Obj<'py>, tokens: &Obj<'py>, uid: &Obj<'py>) ->
 }
 
 #[pyfunction]
-fn dialog_seen<'py>(
+pub(super) fn dialog_seen<'py>(
     db: &Obj<'py>,
     now: &Obj<'py>,
     chat: &Obj<'py>,

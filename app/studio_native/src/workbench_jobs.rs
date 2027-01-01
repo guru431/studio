@@ -272,7 +272,7 @@ pub(super) fn media_upload_plan<'py>(
 }
 
 #[pyfunction]
-fn media_stop_job(
+pub(super) fn media_stop_job(
     path: &Obj<'_>,
     uploading_only: bool,
     staged: &Obj<'_>,

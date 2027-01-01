@@ -165,7 +165,11 @@ fn mail_change_notice(uid: i64, recipient: Value) -> Task {
 }
 
 #[pyfunction]
-fn mail_authenticator_notice(uid: i64, recipient: Value, tasks: &Bound<'_, PySet>) -> PyResult<()> {
+pub(super) fn mail_authenticator_notice(
+    uid: i64,
+    recipient: Value,
+    tasks: &Bound<'_, PySet>,
+) -> PyResult<()> {
     let py = tasks.py();
     if recipient.is_none(py) {
         return Ok(());

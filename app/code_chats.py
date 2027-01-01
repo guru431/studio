@@ -139,9 +139,7 @@ class Answer(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/search")
 async def chat_search(aid: int, pid: str, body: DiscoveryQuery, request: Request):
-    code_transport.project_request(request, aid, pid, capability="chat_search")
-    data = await code_transport.ask(request, aid, "chat_search", project=pid, query=body.query.strip())
-    return {"items": _search_hits(data, single_project=True), "complete": data.get("complete") is True}
+    return await execute(core.workspace_chat_command(request, aid, pid, None, "chat_search", body))
 
 
 def _search_hits(data: dict, *, single_project=False) -> list[dict]:
@@ -157,28 +155,18 @@ async def search_everywhere(body: DiscoveryQuery, request: Request):
     return await execute(core.workspace_search_all(request, body.query))
 
 
-def _branch_engine(request, aid, chat, fork=None):
-    checks = require_capability, chat_engine, project_access.owner, require_engine_feature, _refuse
-    return core.device_chat_branch(request, aid, chat, bridge.ENGINE_FEATURES, fork, checks)
-
-
-def _starting_chat(request, aid, pid, chat=None):
-    checks = operations.check, own_agent, project_access.editable, _refuse, require_capability
-    return core.device_chat_start(request, aid, pid, chat, checks)
+_branch_engine = core.workspace_branch_engine
+_starting_chat = core.workspace_starting_chat
 
 
 @router.get("/agents/{aid}/projects/{pid}/chats/{chat}/subagents")
 async def subagents(aid: int, pid: str, chat: str, request: Request):
-    code_transport.project_request(request, aid, pid, chat)
-    _branch_engine(request, aid, chat)
-    return _relay(await code_transport.ask(request, aid, "subagents", project=pid, chat=chat))
+    return await execute(core.workspace_chat_command(request, aid, pid, chat, "subagents", None))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/subagent")
 async def subagent_history(aid: int, pid: str, chat: str, body: SubagentId, request: Request):
-    code_transport.project_request(request, aid, pid, chat)
-    _branch_engine(request, aid, chat)
-    return _relay(await code_transport.ask(request, aid, "subagent_history", project=pid, chat=chat, request_id=body.request_id))
+    return await execute(core.workspace_chat_command(request, aid, pid, chat, "subagent_history", body))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/fork")
@@ -199,11 +187,7 @@ async def new_chat(aid: int, pid: str, request: Request):
     """Номер сессии заводит студия (SDK примет заданный `session_id`); мост не зовётся — строка без хода
     безвредна, даже если компьютер уже закрыт. Поэтому открытость их и не сдерживает: строк и событий
     `session_start` (история подключений неудаляема) — не больше NEW_CHATS_PER_MIN на компьютер в минуту."""
-    agent = _starting_chat(request, aid, pid)
-    result = core.workspace_new_session(
-        state.DB, request, agent, (aid, pid), (NEW_CHATS, NEW_CHATS_PER_MIN, TOO_MANY),
-        (bridge.LINKS, chat_engine, require_engine, _refuse), (uuid.uuid4, clock.NOW, _event))
-    return JSONResponse(result, status_code=201)
+    return JSONResponse(core.workspace_create_chat(request, aid, pid), status_code=201)
 
 
 @router.patch("/agents/{aid}/projects/{pid}/chats/{chat}")
@@ -250,35 +234,26 @@ def _editable_prompt(request, aid, pid, chat):
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/message/delete", status_code=204)
 async def delete_message(aid: int, pid: str, chat: str, body: MessagePoint, request: Request):
-    check_pid(pid)
-    check_chat(chat)
-    _editable_prompt(request, aid, pid, chat)
-    await code_transport.ask(request, aid, "message_delete", project=pid, chat=chat, message_id=body.message_id)
+    await execute(core.workspace_chat_command(request, aid, pid, chat, "message_delete", body))
     return Response(status_code=204)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/seen", status_code=204)
 async def chat_seen(aid: int, pid: str, chat: str, body: ChatSeen, request: Request):
-    code_transport.project_request(request, aid, pid, chat)
-    await agent_access(aid, request)
-    code_attention.seen(aid, pid, chat, body.attention, request.state.user.id)
+    await execute(core.workspace_seen_request(request, aid, pid, chat, body))
     return Response(status_code=204)
 
 
 @router.post("/agents/{aid}/projects/{pid}/seen", status_code=204)
 async def project_seen(aid: int, pid: str, body: ProjectSeen, request: Request):
     """Как `chat_seen`, пачкой для одного проекта: свой компьютер или выданный проект, открытый PIN, CSRF (guard)."""
-    code_transport.project_request(request, aid, pid)
-    await agent_access(aid, request)
-    core.agent_mark_read(state.DB, aid, pid, request.state.user.id, body.items, models=True)
+    await execute(core.workspace_seen_request(request, aid, pid, None, body))
     return Response(status_code=204)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/state")
 async def chat_state(aid: int, pid: str, chat: str, body: ChatSettings, request: Request):
-    code_transport.project_request(request, aid, pid, chat)
-    args = core.workspace_state_query(request, (aid, pid, chat), body, project_access, chat_engine, _agent_settings)
-    return _relay(await code_transport.ask(request, aid, "state", **args))
+    return await execute(core.workspace_chat_command(request, aid, pid, chat, "state", body))
 
 
 def _agent_settings(aid, engine, body, request=None):
@@ -332,14 +307,12 @@ async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Re
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/pause")
 async def queue_pause(aid: int, pid: str, chat: str, body: QueuePause, request: Request):
-    code_transport.project_request(request, aid, pid, chat, edit=True, capability="queue_edit")
-    return _relay(await code_transport.ask(request, aid, "queue_pause", project=pid, chat=chat, paused=body.paused))
+    return await execute(core.workspace_chat_command(request, aid, pid, chat, "queue_pause", body))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue")
 async def queue_edit(aid: int, pid: str, chat: str, body: QueueEdit, request: Request):
-    code_transport.project_request(request, aid, pid, chat, edit=True, capability="queue_edit")
-    return _relay(await code_transport.ask(request, aid, "queue_edit", project=pid, chat=chat, **body.model_dump()))
+    return await execute(core.workspace_chat_command(request, aid, pid, chat, "queue_edit", body))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/claim")
@@ -369,6 +342,5 @@ async def answer(aid: int, pid: str, chat: str, body: Answer, request: Request):
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/stop", status_code=204)
 async def stop(aid: int, pid: str, chat: str, request: Request):
-    code_transport.project_request(request, aid, pid, chat)
-    await code_transport.ask(request, aid, "stop", project=pid, chat=chat)
+    await execute(core.workspace_chat_command(request, aid, pid, chat, "stop", None))
     return Response(status_code=204)

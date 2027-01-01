@@ -23,7 +23,7 @@ type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Checks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mcp_check_invocation<'py>(
+pub(super) fn mcp_check_invocation<'py>(
     state: &Obj<'py>,
     request: (Obj<'py>, Obj<'py>, Obj<'py>, bool),
     checks: Four<'py>,

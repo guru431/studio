@@ -345,7 +345,13 @@ pub(super) fn chat_resume_calls<'py>(
 /// Успешный вызов не повторяется, даже если его результат пришлось сократить.
 /// Защита источника включается и при исключении, включая остановку пользователем.
 #[pyfunction]
-fn chat_call_mcp(task: Value, call: Value, key: Value, step: Value, contract: Value) -> Task {
+pub(crate) fn chat_call_mcp(
+    task: Value,
+    call: Value,
+    key: Value,
+    step: Value,
+    contract: Value,
+) -> Task {
     Task::new(move |io| async move {
         let result = if Python::attach(|py| step.is_none(py)) {
             let reply = io

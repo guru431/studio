@@ -49,12 +49,10 @@ async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=F
     return await execute(core.cleaner_prepare(conn, resource, item_id, model, messages, rules, local))
 
 
-def remember(preview):
-    return core.cleaner_remember(preview)
+remember = core.cleaner_remember
 
 
-def forget(user_id, item_id=None):
-    core.cleaner_ticket_forget(TICKETS, user_id, item_id)
+forget = core.cleaner_forget_ticket
 
 
 def take(ticket, conn, item_id, model, messages):
@@ -85,10 +83,7 @@ RETRY_MAX_SEC = 3600
 REFUSED_SEC = 86400
 
 
-def _reject_key(base_url: str, route: int, token: str) -> int:
-    """Отложить личный ключ на сутки, снять строки отозванного служебного ключа."""
-    return core.cleaner_rejected_key(state.DB, base_url, route, token, security.decrypt, (InvalidToken, ValueError),
-                                     (clock.NOW, REFUSED_SEC))
+_reject_key = core.cleaner_reject_key
 
 
 async def purge():
@@ -99,9 +94,7 @@ async def purge():
     await execute(core.cleaner_purge(limits, PURGE_ROWS))
 
 
-def stalled(user_id: int) -> list[dict]:
-    """Свои отложенные после неудачи удаления по адресам — для «Хранилища»; чужие строки не считаются."""
-    return core.cleaner_stalled_by_owner(state.DB, user_id, clock.NOW())
+stalled = core.cleaner_stalled
 
 
 async def sweep():

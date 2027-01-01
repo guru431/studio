@@ -56,7 +56,7 @@ fn owner_clear_browser<'py>(response: Obj<'py>, auth: &Obj<'py>) -> PyResult<Obj
 }
 
 #[pyfunction]
-fn owner_session_digest<'py>(
+pub(super) fn owner_session_digest<'py>(
     db: &Obj<'py>,
     uid: i64,
     sid: &str,
@@ -71,7 +71,7 @@ fn owner_session_digest<'py>(
 }
 
 #[pyfunction]
-fn owner_end_session<'py>(
+pub(super) fn owner_end_session<'py>(
     request: &Obj<'py>,
     sid: &Obj<'py>,
     digest_for: &Obj<'py>,
@@ -92,7 +92,11 @@ fn owner_end_session<'py>(
 }
 
 #[pyfunction]
-fn owner_close_others(request: &Obj<'_>, auth: &Obj<'_>, record: &Obj<'_>) -> PyResult<usize> {
+pub(super) fn owner_close_others(
+    request: &Obj<'_>,
+    auth: &Obj<'_>,
+    record: &Obj<'_>,
+) -> PyResult<usize> {
     let state = request.getattr("state")?;
     let uid = state.getattr("user")?.getattr("id")?;
     let current = state.getattr("digest")?;
@@ -177,7 +181,7 @@ pub(super) fn owner_share_address<'py>(
 }
 
 #[pyfunction]
-fn owner_revoke_share<'py>(
+pub(super) fn owner_revoke_share<'py>(
     db: &Obj<'py>,
     share_id: &Obj<'py>,
     request: &Obj<'py>,
@@ -231,7 +235,7 @@ pub(super) fn owner_revocation_report<'py>(
 }
 
 #[pyfunction]
-fn owner_search_key<'py>(
+pub(super) fn owner_search_key<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     raw: &str,

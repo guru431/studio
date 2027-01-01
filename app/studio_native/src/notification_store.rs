@@ -110,7 +110,7 @@ pub(super) fn notify_save<'py>(
 }
 
 #[pyfunction]
-fn notify_language<'py>(
+pub(super) fn notify_language<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     fallback: &Obj<'py>,
@@ -135,7 +135,11 @@ pub(super) fn notify_languages<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn notify_set_language<'py>(db: &Obj<'py>, digest: &Obj<'py>, lang: &Obj<'py>) -> PyResult<()> {
+pub(super) fn notify_set_language<'py>(
+    db: &Obj<'py>,
+    digest: &Obj<'py>,
+    lang: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE ntfy_devices SET lang = ? WHERE digest = ?",
         (lang, digest),
@@ -213,7 +217,7 @@ pub(super) fn notify_payload<'py>(
 }
 
 #[pyfunction]
-fn notify_muted<'py>(
+pub(super) fn notify_muted<'py>(
     db: &Obj<'py>,
     uid: i64,
     kind: &str,
@@ -229,7 +233,7 @@ fn notify_muted<'py>(
 }
 
 #[pyfunction]
-fn notify_reminders<'py>(
+pub(super) fn notify_reminders<'py>(
     db: &Obj<'py>,
     uid: i64,
     default: i64,
@@ -241,7 +245,10 @@ fn notify_reminders<'py>(
 }
 
 #[pyfunction]
-fn notify_unread<'py>(db: &Obj<'py>, scan_ids: &Obj<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn notify_unread<'py>(
+    db: &Obj<'py>,
+    scan_ids: &Obj<'py>,
+) -> PyResult<Bound<'py, PySet>> {
     let ids = PySet::empty(db.py())?;
     if let Some((sql, args)) = unread_scans_query(scan_ids)? {
         for row in db.run(&sql, args)?.try_iter()? {

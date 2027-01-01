@@ -107,7 +107,7 @@ fn invalid() -> PyErr {
 }
 
 #[pyfunction]
-fn project_tool_children<'py>(
+pub(super) fn project_tool_children<'py>(
     uid: &Value<'py>,
     children: &Value<'py>,
     prefix: &str,

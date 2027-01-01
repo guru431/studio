@@ -166,7 +166,11 @@ pub(super) fn translation_mcp_answer(result: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn scan_tool_page<'py>(result: &Value<'py>, maximum: usize, empty: &str) -> PyResult<Value<'py>> {
+pub(super) fn scan_tool_page<'py>(
+    result: &Value<'py>,
+    maximum: usize,
+    empty: &str,
+) -> PyResult<Value<'py>> {
     let py = result.py();
     let mut content = String::new();
     if let Some(data) = at(result, &["structuredContent"]).filter(|v| v.is_instance_of::<PyDict>())
@@ -182,7 +186,7 @@ fn scan_tool_page<'py>(result: &Value<'py>, maximum: usize, empty: &str) -> PyRe
 }
 
 #[pyfunction]
-fn translation_mcp_error<'py>(detail: &Value<'py>, scan: bool) -> PyResult<Value<'py>> {
+pub(super) fn translation_mcp_error<'py>(detail: &Value<'py>, scan: bool) -> PyResult<Value<'py>> {
     if let Some(value) = at(detail, &["message"]) {
         if scan || value.is_truthy()? {
             return Ok(value);

@@ -26,9 +26,8 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import Callable
 
-from fastapi import APIRouter, Request, WebSocket
+from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 import auth
@@ -191,11 +190,7 @@ TASKS: set[asyncio.Task] = set()
 FORGET_HOOKS: list = []
 
 
-def _background(coro) -> asyncio.Task:
-    task = asyncio.get_running_loop().create_task(coro)
-    TASKS.add(task)
-    task.add_done_callback(TASKS.discard)
-    return task
+_background = core.channel_background
 
 
 def _close_later(link: "Link", code: int) -> None:
@@ -206,30 +201,20 @@ def _close_later(link: "Link", code: int) -> None:
 
 tag = core.agent_session_tag
 
+#: С какого устройства действие: «телефон» или «браузер» по сессии запроса и начало её признака.
+device = core.channel_device
 
-def device(request: Request) -> str:
-    """С какого устройства действие: «телефон» или «браузер» по сессии запроса и начало её признака."""
-    return core.bridge_session_device(state.DB, request.state.digest)
-
-
-def record(user_id: int, agent_id: int, agent_name: str, kind: str, *,
-           device: str | None = None, ip: str | None = None) -> None:
-    """Строка истории подключений."""
-    core.bridge_record_event(state.DB, user_id, agent_id, agent_name, clock.NOW(), kind, (device, ip))
+#: Строка истории подключений.
+record = core.channel_record
 
 
 # ---- знакомство и учёт канала ----------------------------------------------------
 
-def parse_hello(frame: dict) -> dict:
-    """Кадр `hello` (протокол §2.1) → поля, которые студия держит; иначе `ProtocolError`."""
-    from agent_release import VERSION
-    return core.bridge_handshake(frame, HELLO_FLAGS, HELLO_CATALOGS, ENGINE_FEATURES, DEEPSEEK_SKIPPED,
-                                 ACP_CATALOGS, (VERSION, ProtocolError))
+#: Кадр `hello` (протокол §2.1) → поля, которые студия держит; иначе `ProtocolError`.
+parse_hello = core.channel_hello
 
-
-def turn_limits(hello: dict) -> dict:
-    """Пределы вложений хода моста: `hello.limits`, но не больше `LIMITS_MAX`; без поля — `LEGACY_LIMITS`."""
-    return core.turn_limits(hello, LEGACY_LIMITS, LIMITS_MAX)
+#: Пределы вложений хода моста: `hello.limits`, но не больше `LIMITS_MAX`; без поля — `LEGACY_LIMITS`.
+turn_limits = core.channel_turn_limits
 
 
 async def attach(link: Link) -> None:
@@ -241,19 +226,12 @@ async def attach(link: Link) -> None:
     await execute(core.bridge_connect_socket(link))
 
 
-def _online(agent_id: int) -> None:
-    """Наблюдателям чатов компьютера — канал снова есть: ждущий поток `live` кончится, страница откроет новый."""
-    core.bridge_announce(WATCHERS, agent_id, "online")
+#: Наблюдателям чатов компьютера — канал снова есть: ждущий поток `live` кончится, страница откроет новый.
+_online = core.channel_online
+_fail_pending = core.channel_fail_pending
 
-
-def _fail_pending(link: Link) -> None:
-    link.studio_api.close()
-    core.stop_pending(link.pending, Offline)
-
-
-def _offline(agent_id: int) -> None:
-    """Наблюдателям чатов компьютера — вестей по этому каналу больше не будет."""
-    core.bridge_announce(WATCHERS, agent_id, "offline")
+#: Наблюдателям чатов компьютера — вестей по этому каналу больше не будет.
+_offline = core.channel_offline
 
 
 async def detach(link: Link) -> None:
@@ -262,28 +240,20 @@ async def detach(link: Link) -> None:
     core.bridge_disconnect(state.DB, link)
 
 
-def deliver(link: Link, frame: dict) -> None:
-    """Кадр моста после знакомства: ответ — его просьбе, событие — наблюдателям чата."""
-    handlers = ProtocolError, _background, _studio_check, _completions
-    callbacks = _phone_turn, code_attention.completed, _put_event, _push, _after_turn
-    if not core.bridge_dispatch(link, frame, LINKS, WATCHERS, EVENT_KINDS, handlers, callbacks):
-        log.warning("агент %d: неверное событие", link.agent_id)
+#: Кадр моста после знакомства: ответ — его просьбе, событие — наблюдателям чата.
+deliver = core.channel_dispatch
 
 
 async def _studio_check(link, rid, probe):
     await execute(core.bridge_check_cli(link, rid, probe))
 
 
-def _phone_turn(link, item, done):
-    """Запоздалый кадр не попадает в новый ход. Потерянное подтверждение можно получить повторно."""
-    return core.bridge_phone_delivery(state.DB, link, item, done, (_background, _phone_ack, studio_cli.finish))
+#: Запоздалый кадр не попадает в новый ход. Потерянное подтверждение можно получить повторно.
+_phone_turn = core.channel_phone_turn
 
 
 async def _phone_ack(link, turn):
-    try:
-        await link.send({"t": "completion_ack", "turn": turn})
-    except Exception:
-        pass  # После обрыва телефон снова пришлёт итог.
+    await execute(core.channel_send_notice(link, turn, True))
 
 
 def _completions(link: Link, frame: dict) -> None:
@@ -307,70 +277,40 @@ _Started = core.BridgeInitiator
 _MemberTurn = core.BridgeMemberTurn
 _MirrorTurn = core.BridgeMirrorTurn
 
+#: Ход чата начинает участник `user_id`: ему — push карточек и конца этого хода; `None` — ход владельца
+#: (push по умолчанию — ему). Ставится до просьбы `turn`: быстрый `done` приходит раньше, чем зовущий получит
+#: ответ. Возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом,
+#: как у `owner_turn` (адресата хода, принятого тем временем из другого запроса, отказ не подменяет). Только
+#: память: перезапуск службы возвращает push владельцу.
+initiated = core.channel_initiated
 
-def initiated(agent_id: int, chat: str, user_id: int | None, project: str) -> Callable[[], None]:
-    """Ход чата начинает участник `user_id`: ему — push карточек и конца этого хода; `None` — ход владельца
-    (push по умолчанию — ему). Ставится до просьбы `turn`: быстрый `done` приходит раньше, чем зовущий получит
-    ответ. Возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом,
-    как у `owner_turn` (адресата хода, принятого тем временем из другого запроса, отказ не подменяет). Только
-    память: перезапуск службы возвращает push владельцу."""
-    key = (agent_id, project, chat)
-    return core.bridge_turn_reservation(INITIATORS, key, _Started(user_id), INITIATORS_MAX)
+#: Ход в чате: запрос хода владельца компьютера — для синхронизации зеркала после хода (`_after_turn`); ход
+#: участника (`None`) ставит свою отметку на место запроса владельца. Ставится до просьбы `turn`, как `initiated`;
+#: возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом (запись
+#: хода, принятого тем временем из другого запроса, отказ не снимает и не подменяет).
+owner_turn = core.channel_owner_turn
+_after_turn = core.channel_after_turn
 
+#: Кому push хода: начавшему его участнику, пока проект ему выдан (отозван — никому: владельцу о чужих ходах
+#: не шлём); нет записи — владельцу компьютера.
+_addressee = core.channel_addressee
+_place = core.channel_location
 
-def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
-    """Ход в чате: запрос хода владельца компьютера — для синхронизации зеркала после хода (`_after_turn`); ход
-    участника (`None`) ставит свою отметку на место запроса владельца. Ставится до просьбы `turn`, как `initiated`;
-    возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом (запись
-    хода, принятого тем временем из другого запроса, отказ не снимает и не подменяет)."""
-    key = (agent_id, project, chat)
-    mine = _MirrorTurn(request, project) if request is not None else _MemberTurn()
-    return core.bridge_turn_reservation(TURN_REQUESTS, key, mine, TURN_REQUESTS_MAX), mine.accepted
+#: Карточка или конец хода, которых начавший ход не смотрит, — push ему (спека 6.8); карточка ещё и ждёт
+#: напоминаний (`CARDS`, `remind`). `notify=False` — только напоминания: о карточке push уже был.
+_push = core.channel_notify
 
+#: Новый канал моста с `hello.open_asks`: карточки компьютера ждут подтверждения досылкой (`_completions`) — о
+#: закрытой, пока канала не было (перезапуск моста), `asked` уже не придёт, и мост её не пришлёт. Не подтверждённую
+#: за `REMIND_TICK_SEC` (60) `remind` забывает (кадр досылки мост шлёт первым и только если есть что слать). Мост
+#: без поля — как раньше: карточка ждёт закрытия.
+_check_cards = core.channel_check_cards
 
-def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
-    action = core.bridge_turn_finished(link, frame, recovered, TURN_REQUESTS, _MirrorTurn,
-                                       (studio_cli.finish, _place), MIRROR_RECONNECT_SEC)
-    if action is not None:
-        import project_mirrors
-        request, pid, place, expired = action
-        project_mirrors.after_turn(request, link.agent_id, pid, place, expired=expired)
-
-
-def _addressee(link: Link, frame: dict) -> int | None:
-    """Кому push хода: начавшему его участнику, пока проект ему выдан (отозван — никому: владельцу о чужих ходах
-    не шлём); нет записи — владельцу компьютера."""
-    import project_access
-    return core.agent_notice_owner(INITIATORS, link.agent_id, link.user_id, frame["project"], frame["chat"],
-                                   project_access.projects)
-
-
-def _place(link: Link, frame: dict) -> str:
-    return core.event_place(link.name, bool(link.hello.get("android_v1")), frame.get("project_name"))
-
-
-def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
-    """Карточка или конец хода, которых начавший ход не смотрит, — push ему (спека 6.8); карточка ещё и ждёт
-    напоминаний (`CARDS`, `remind`). `notify=False` — только напоминания: о карточке push уже был."""
-    core.bridge_push_event(link, frame, notify, (ASK_WORDS, DONE_WORDS), (INITIATORS, CARDS, CARDS_MAX),
-                           (_addressee, watching, clock.NOW, push.notify_later))
-
-
-def _check_cards(link: Link) -> None:
-    """Новый канал моста с `hello.open_asks`: карточки компьютера ждут подтверждения досылкой (`_completions`) — о
-    закрытой, пока канала не было (перезапуск моста), `asked` уже не придёт, и мост её не пришлёт. Не подтверждённую
-    за `REMIND_TICK_SEC` (60) `remind` забывает (кадр досылки мост шлёт первым и только если есть что слать). Мост
-    без поля — как раньше: карточка ждёт закрытия."""
-    core.check_cards(CARDS, link.agent_id, link.hello.get("open_asks") is True, clock.NOW())
-
-
-def remind() -> None:
-    """Проход напоминаний (07:I5): карточка не закрыта, компьютер на связи, адресат чат не смотрит — каждому его
-    устройству, где напоминание включено и вид `ask` не заглушён (`push.muted`), повтор push с той же меткой
-    (заменяет прежнее) через интервал устройства (`push.reminders`) от карточки, прошлого повтора или последнего
-    взгляда на чат; не больше `REMIND_TIMES` на устройство. Тихие часы откладывают повтор, а не съедают его."""
-    core.bridge_reminder_pass(CARDS, LINKS, clock.NOW(), REMIND_TICK_SEC, REMIND_TIMES,
-                              (_addressee, watching, push.notify_later), (push.reminders, push.muted))
+#: Проход напоминаний (07:I5): карточка не закрыта, компьютер на связи, адресат чат не смотрит — каждому его
+#: устройству, где напоминание включено и вид `ask` не заглушён (`push.muted`), повтор push с той же меткой
+#: (заменяет прежнее) через интервал устройства (`push.reminders`) от карточки, прошлого повтора или последнего
+#: взгляда на чат; не больше `REMIND_TIMES` на устройство. Тихие часы откладывают повтор, а не съедают его.
+remind = core.channel_remind
 
 
 async def _reminders() -> None:
@@ -382,7 +322,6 @@ def start_reminders() -> asyncio.Task:
 
 
 # ---- просьбы -------------------------------------------------------------------
-
 
 
 def _refusal(frame: dict) -> BridgeError:
@@ -401,49 +340,30 @@ async def call(agent_id: int, op: str, session: str, timeout: float | None = Non
 
 # ---- наблюдатели ---------------------------------------------------------------
 
-def watch(agent_id: int, chat: str, session: str | None = None, user_id: int | None = None,
-          window: str | None = None, project=None) -> Watch:
-    q = Watch(session, user_id, window, project)
-    core.watch_queue(WATCHERS, (agent_id, chat), q, True)
-    return q
+watch = core.channel_watch
+unwatch = core.channel_unwatch
 
+#: Чат кто-то смотрит; с `user_id` — именно эта учётка (чужой взгляд участника не глушит push владельцу).
+watching = core.channel_watching
 
-def unwatch(agent_id: int, chat: str, q: Watch) -> None:
-    core.watch_queue(WATCHERS, (agent_id, chat), q, False)
+#: Окна страниц, что сейчас смотрят чат (не больше `WATCHED_MAX`): ответ на карточку из другого окна мост
+#: примет без «Продолжить здесь», если окна-владельца хода среди них нет (`hello.answer_takeover`).
+windows = core.channel_windows
 
-
-def watching(agent_id: int, chat: str, user_id: int | None = None, project=None) -> bool:
-    """Чат кто-то смотрит; с `user_id` — именно эта учётка (чужой взгляд участника не глушит push владельцу)."""
-    queues = WATCHERS.get((agent_id, chat), ())
-    return core.watching_chat(queues, user_id, project)
-
-
-def windows(agent_id: int, chat: str, project: str) -> list[str]:
-    """Окна страниц, что сейчас смотрят чат (не больше `WATCHED_MAX`): ответ на карточку из другого окна мост
-    примет без «Продолжить здесь», если окна-владельца хода среди них нет (`hello.answer_takeover`)."""
-    return core.chat_windows(WATCHERS.get((agent_id, chat), ()), project, WATCHED_MAX)
-
-
-def _put_event(agent_id: int, chat: str, q: Watch, e: dict) -> None:
-    """Событие наблюдателю; отстал на `WATCH_MAX` — вместо события `offline` (поток кончится, страница дочитает
-    снимком `live`), и очередь снята: больше в неё ничего не идёт."""
-    if not core.queue_event(WATCHERS, (agent_id, chat), q, e, WATCH_MAX):
-        log.warning("агент %d: наблюдатель отстал — снят", agent_id)
+#: Событие наблюдателю; отстал на `WATCH_MAX` — вместо события `offline` (поток кончится, страница дочитает
+#: снимком `live`), и очередь снята: больше в неё ничего не идёт.
+_put_event = core.channel_queue_event
 
 
 # ---- закрытие ------------------------------------------------------------------
 
 async def _send_forget(link, frame):
-    try:
-        await link.send(frame)
-    except Exception as e:
-        log.warning("агент %d: закрытие сессии не отправлено (%s)", link.agent_id, type(e).__name__)
+    await execute(core.channel_send_notice(link, frame, False))
 
 
-def forget(user_id: int, digest: str, *, close_computers: bool = True) -> None:
-    """Снять потоки и кэши сессии. Блокировка экрана сохраняет срок PIN компьютеров;
-    явный сброс дополнительно шлёт мостам `close` фоном, не ожидая чужой сокет."""
-    core.bridge_forget(user_id, tag(digest), close_computers, _send_forget)
+#: Снять потоки и кэши сессии. Блокировка экрана сохраняет срок PIN компьютеров;
+#: явный сброс дополнительно шлёт мостам `close` фоном, не ожидая чужой сокет.
+forget = core.channel_forget
 
 
 async def drop(agent_id: int, code: int = CLOSE_AUTH) -> None:
@@ -452,10 +372,9 @@ async def drop(agent_id: int, code: int = CLOSE_AUTH) -> None:
     core.bridge_close_links(state.DB, (LINKS.get(agent_id),), code, False)
 
 
-def disabled_code(link: Link) -> int:
-    """Закрытие канала отключённой учётки: 4403, если мост его понимает (`hello.account_disabled`), иначе 4401 —
-    прежний мост на любом другом коде переподключался бы, не прервав ходов."""
-    return CLOSE_DISABLED if link.hello.get("account_disabled") else CLOSE_AUTH
+#: Закрытие канала отключённой учётки: 4403, если мост его понимает (`hello.account_disabled`), иначе 4401 —
+#: прежний мост на любом другом коде переподключался бы, не прервав ходов.
+disabled_code = core.channel_disabled_code
 
 
 async def drop_user(user_id: int, *, disabled: bool = False) -> None:
@@ -471,13 +390,8 @@ async def stop() -> None:
 
 # ---- канал ---------------------------------------------------------------------
 
-def _frame(message: dict, link: Link) -> "dict | None":
-    """Кадр JSON-объектом; большой ответ на просьбу, которой уже нет (срок вышел), — None без разбора."""
-    frame = core.bridge_socket_frame(message, link, (FRAME_MAX, EVENT_FRAME_MAX, VALUES_MAX),
-                                     WebSocketDisconnect, ProtocolError)
-    if frame is None:
-        log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
-    return frame
+#: Кадр JSON-объектом; большой ответ на просьбу, которой уже нет (срок вышел), — None без разбора.
+_frame = core.channel_frame
 
 
 @router.websocket("/api/agent/link")

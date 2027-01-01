@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn notify_preferences<'py>(
+pub(super) fn notify_preferences<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     digest: &Obj<'py>,
@@ -49,7 +49,7 @@ pub(super) fn mail_code_setting(db: &Obj<'_>, uid: &Obj<'_>, enabled: bool) -> P
 }
 
 #[pyfunction]
-fn session_end(db: &Obj<'_>, digest: &Obj<'_>) -> PyResult<Option<i64>> {
+pub(super) fn session_end(db: &Obj<'_>, digest: &Obj<'_>) -> PyResult<Option<i64>> {
     let rows = db.all(
         "DELETE FROM sessions WHERE digest = ? RETURNING user_id",
         (digest,),
@@ -78,7 +78,7 @@ pub(super) fn session_device_kind(db: &Obj<'_>, digest: &Obj<'_>) -> PyResult<Op
 }
 
 #[pyfunction]
-fn login_identity<'py>(db: &Obj<'py>, value: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn login_identity<'py>(db: &Obj<'py>, value: &Obj<'py>) -> PyResult<Obj<'py>> {
     let row = db.one(
         "SELECT login FROM users WHERE login=? OR email=?",
         (value, value),

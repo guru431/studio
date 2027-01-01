@@ -69,46 +69,33 @@ NAMES: set[str] = set(KIND_OF)
 KINDS: set[str] = set(KIND_OF.values())          # виды их шагов в `messages.tools`
 
 
-def for_model(step: dict) -> str:
-    """Результат шага встроенного инструмента для модели; ошибка — без приписки «Интернета» (web.NOTHING). Шаг части
-    без итога (прерван, пока шёл) — PART_CUT."""
-    return core.builtin_text(step, PART_CUT)
+# Результат шага встроенного инструмента для модели; ошибка — без приписки «Интернета» (web.NOTHING). Шаг части
+# без итога (прерван, пока шёл) — PART_CUT.
+for_model = core.chat_builtin_result
 
 
-def specs(task) -> list[dict]:
-    """Встроенные инструменты хода `task` (`chat.StreamTask`): вопрос и план — всегда, при включённой памяти
-    доступно сохранение, а при наличии записей — и удаление. Поиск по знаниям — когда есть базы или большие
-    вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
-    modules = chat_native_tools, chat_tables, chat_documents
-    handlers = chat_projects.scope, knowledge.offered, _knowledge_spec, parts_offered
-    return core.dialog_tool_specs(task, (ASK_USER, TODO_WRITE), modules, memory, handlers,
-                                  (MEMORY_SAVE, MEMORY_FORGET, RUN_PART))
+# Встроенные инструменты хода `task` (`chat.StreamTask`): вопрос и план — всегда, при включённой памяти
+# доступно сохранение, а при наличии записей — и удаление. Поиск по знаниям — когда есть базы или большие
+# вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`).
+specs = core.chat_tool_catalog
 
 
-def parts_offered(chat_id: str) -> bool:
-    """`run_part` предлагается (решение 14): последнее по порядку выбранное сообщение диалога с навыком
-    (`messages.skill`) несёт отметку «по частям»."""
-    row = core.dialog_recent_skill(state.DB, chat_id)
-    return row is not None and core.skill_parts(row[0])
+# `run_part` предлагается (решение 14): последнее по порядку выбранное сообщение диалога с навыком
+# (`messages.skill`) несёт отметку «по частям».
+parts_offered = core.chat_parts_offered
 
 
-def part_refusal(call, words: str) -> dict:
-    """Шаг отказа `run_part` до запуска (без номера и длительности): название — из аргументов, если оно строка."""
-    return core.part_rejected(_args(call.arguments), words, PART_TITLE_MAX)
+# Шаг отказа `run_part` до запуска (без номера и длительности): название — из аргументов, если оно строка.
+part_refusal = core.chat_part_refusal
+_args = core.chat_builtin_arguments
 
 
-def _args(arguments: str) -> "dict | None":
-    return web.args_of(arguments) if arguments.strip() else {}
+# План из аргументов `todo_write` (`[{text, status}]`, текст без пробелов по краям) или None — неверные.
+todo_items = core.chat_todo_items
 
 
-def todo_items(arguments: str) -> "list[dict] | None":
-    """План из аргументов `todo_write` (`[{text, status}]`, текст без пробелов по краям) или None — неверные."""
-    return core.todo_items(_args(arguments), TODO_MAX, TODO_TEXT_MAX, TODO_STATUSES)
-
-
-def _todo(task, call) -> dict:
-    """План ответа: в `messages.todo` идущего ответа и событием SSE `todo {items}` (блок плана над ответом)."""
-    return core.dialog_todo_action(state.DB, task, todo_items(call.arguments), TODO_BAD, TODO_SAVED)
+# План ответа: в `messages.todo` идущего ответа и событием SSE `todo {items}` (блок плана над ответом).
+_todo = core.chat_save_todo
 
 
 async def _memory(task, call) -> dict:
@@ -118,18 +105,15 @@ async def _memory(task, call) -> dict:
     return await execute(core.chat_memory_request(task, call))
 
 
-def _knowledge_spec(task) -> dict:
-    bases = knowledge.bases(task.user_id)
-    return core.knowledge_spec(KNOWLEDGE_SEARCH, bases, prompt_catalog.render("kb_scenarios") if bases else None)
+_knowledge_spec = core.chat_offered_bases
 
 
 async def _knowledge(task, call) -> dict:
     return await execute(core.chat_knowledge_request(task, call))
 
 
-def _ask_view(arguments: str) -> "dict | None":
-    """Вид карточки вопроса из аргументов модели или None — аргументы неверные."""
-    return core.question_card(_args(arguments), QUESTION_MAX, OPTIONS_MAX, OPTION_MAX)
+# Вид карточки вопроса из аргументов модели или None — аргументы неверные.
+_ask_view = core.chat_question_view
 
 
 async def call(task, call) -> dict:

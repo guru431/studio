@@ -36,7 +36,7 @@ pub(super) fn account_history_preview<'py>(
 }
 
 #[pyfunction]
-fn export_media_rows<'py>(
+pub(super) fn export_media_rows<'py>(
     db: &Obj<'py>,
     owner: &Obj<'py>,
     sections: Vec<String>,
@@ -52,7 +52,7 @@ fn export_media_rows<'py>(
 }
 
 #[pyfunction]
-fn card_samples<'py>(
+pub(super) fn card_samples<'py>(
     db: &Obj<'py>,
     table: &str,
     column: Option<&str>,
@@ -64,7 +64,7 @@ fn card_samples<'py>(
 }
 
 #[pyfunction]
-fn scan_source_sections<'py>(
+pub(super) fn scan_source_sections<'py>(
     db: &Obj<'py>,
     uid: i64,
     id: &Obj<'py>,
@@ -74,7 +74,7 @@ fn scan_source_sections<'py>(
 }
 
 #[pyfunction]
-fn search_model_list<'py>(
+pub(super) fn search_model_list<'py>(
     db: &Obj<'py>,
     owner: &Obj<'py>,
     trashed: &str,
@@ -134,7 +134,7 @@ pub(super) fn ntfy_devices<'py>(
 }
 
 #[pyfunction]
-fn provider_list<'py>(
+pub(super) fn provider_list<'py>(
     db: &Obj<'py>,
     cols: &str,
     uid: &Obj<'py>,
@@ -158,7 +158,7 @@ fn provider_list<'py>(
 }
 
 #[pyfunction]
-fn provider_get<'py>(
+pub(super) fn provider_get<'py>(
     db: &Obj<'py>,
     cols: &str,
     uid: &Obj<'py>,

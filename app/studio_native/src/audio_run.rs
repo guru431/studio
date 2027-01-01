@@ -274,7 +274,7 @@ pub(super) async fn probe_source(io: Io, job: Value) -> PyResult<Value> {
 }
 
 #[pyfunction]
-fn recording_transcribe(
+pub(super) fn recording_transcribe(
     job: Value,
     source: Value,
     duration: f64,

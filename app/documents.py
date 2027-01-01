@@ -14,7 +14,6 @@ import unicodedata
 from pypdf import PdfReader
 
 import auth
-import upload_parts
 from studio_native import core, execute
 
 DOC_MAX = 20 * 1024 * 1024
@@ -71,11 +70,7 @@ def rename(raw: str, old: str, limit: int) -> str:
 
 def _parts(raw: bytes, content_type: str, max_files: int) -> list[tuple[str, bytes]]:
     """Части `file` по порядку: от 1 до max_files, каждая непустая, вместе — не больше DOC_MAX."""
-    count, parts = upload_parts.parse(raw, content_type, "файлом в поле file", DocumentError)
-    try:
-        return core.document_fields(parts, count, max_files, DOC_MAX, clean_name)
-    except ValueError as exc:
-        raise DocumentError(*exc.args) from None
+    return core.form_document_parts(raw, content_type, max_files)
 
 
 def _parse(raw: bytes, content_type: str) -> tuple[str, bytes]:
@@ -122,17 +117,9 @@ def _docx(data: bytes) -> str:
 
 def _plain(data: bytes) -> str:
     """UTF-16 по BOM или доле старших байтов 00 и 04, иначе UTF-8 или Windows-1251."""
-    try:
-        return core.plain_text(data, UTF16_ZEROS)
-    except ValueError:
-        raise DocumentError(UNREADABLE_TEXT) from None
+    return core.document_plain(data)
 
 
 def extract(name: str, data: bytes) -> str:
     """Текст документа по расширению имени, в NFC; отказ — DocumentError."""
-    def office(ext, raw):
-        import office_tools
-        return office_tools.extract(ext, raw)
-
-    return core.document_extract(name, data, SUFFIXES, (office, pdf_page_texts, _docx, _plain), TEXT_MAX_CHARS,
-                                 DocumentError, (UNSUPPORTED, BROKEN, SCAN, TOO_LONG))
+    return core.document_extract_text(name, data)

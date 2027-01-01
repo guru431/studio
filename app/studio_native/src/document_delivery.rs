@@ -3,7 +3,7 @@
 use super::{network_error, prefix, processing_uploads::save};
 use crate::{
     async_task::{Io, Task, Value},
-    document_exchange::translation_rejection,
+    document_exchange::{document_transport_error, translation_rejection},
     document_queues::{scan_gateway_reply, scan_gateway_request},
     recording_operations::recording_to_chat,
     scan_lifecycle::scan_leased,
@@ -106,6 +106,26 @@ fn translation_read_lines(reply: Value, conn: Value, routed: bool, delta: Value)
     })
 }
 
+fn transport_error(
+    py: Python<'_>,
+    error: PyErr,
+    conn: Value,
+    scan: bool,
+    routed: bool,
+) -> PyResult<Value> {
+    if network_error(py, &error)?
+        || (!scan && error.is_instance(py, &py.import("translate_text")?.getattr("HTTPException")?))
+    {
+        return Err(PyErr::from_value(document_transport_error(
+            error.value(py).as_any(),
+            conn.bind(py),
+            scan,
+            routed,
+        )?));
+    }
+    Err(error)
+}
+
 #[pyfunction]
 fn translation_stream_chunk(
     conn: Value,
@@ -116,7 +136,8 @@ fn translation_stream_chunk(
     delta: Value,
     context: String,
 ) -> Task {
-    Task::new(move |io| async move {
+    let (connection, routed) = Python::attach(|py| (conn.clone_ref(py), !remote.is_none(py)));
+    let run = move |io: Io| async move {
         let result = io
             .wait(|py| {
                 let opened = translation_call(
@@ -143,6 +164,9 @@ fn translation_stream_chunk(
                 .complete(py, &text, &context)?
                 .into_py_any(py)
         })
+    };
+    crate::processing_api::request(run, move |py, e| {
+        transport_error(py, e, connection, false, routed)
     })
 }
 
@@ -154,7 +178,8 @@ fn scan_request_page(
     model: Value,
     handwriting: bool,
 ) -> Task {
-    Task::new(move |io| async move {
+    let connection = Python::attach(|py| conn.clone_ref(py));
+    let run = move |io: Io| async move {
         let (markdown, timeout, body) = Python::attach(|py| {
             let app = py.import("ocr")?;
             let note = app.getattr("HANDWRITING")?;
@@ -217,6 +242,9 @@ fn scan_request_page(
             )
             .map(Bound::unbind)
         })
+    };
+    crate::processing_api::request(run, move |py, e| {
+        transport_error(py, e, connection, true, false)
     })
 }
 

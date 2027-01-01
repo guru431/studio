@@ -43,7 +43,12 @@ mod streams;
 #[path = "integration_transfers.rs"]
 mod transfers;
 
+pub(super) use browse::owui_set_pin;
+pub(super) use catalog::mcp_catalog_limit;
 pub(super) use cleaner::cleaner_submit;
+pub(super) use gateway::{gateway_prepare, gateway_socket};
+pub(super) use history::mcp_section_status;
+pub(super) use knowledge::knowledge_sheet;
 pub(super) use links::owui_connect_socket;
 pub(super) use streams::{forward_cleaner, mcp_file_bytes, owui_stream_file};
 pub(super) use transfers::mcp_release_media;

@@ -11,7 +11,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn chat_browser_alive(row: &Value<'_>, now: &Value<'_>, timeout: f64) -> PyResult<bool> {
+pub(super) fn chat_browser_alive(row: &Value<'_>, now: &Value<'_>, timeout: f64) -> PyResult<bool> {
     if !row.get_item("via")?.eq("browser")? || !row.get_item("status")?.eq("streaming")? {
         return Ok(false);
     }
@@ -38,7 +38,7 @@ pub(crate) fn chat_answer_busy(
 
 type State<'py> = (Value<'py>, f64, String, Value<'py>);
 #[pyfunction]
-fn dialog_message_batch<'py>(
+pub(super) fn dialog_message_batch<'py>(
     rows: &List<'py>,
     atts: &Dict<'py>,
     views: &Dict<'py>,

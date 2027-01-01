@@ -166,11 +166,8 @@ def _link(acc) -> Link:
 
 
 async def watch(acc) -> asyncio.Queue:
-    """Очередь событий учётки для SSE; соединение поднимается и держится, пока очередь не снята `unwatch`."""
-    link = _link(acc)
-    q: asyncio.Queue = asyncio.Queue(WATCH_MAX)
-    core.owui_listen(link, q)
-    return q
+    """Очередь событий учётки для SSE; соединение поднимается и держится, пока очередь не снята unwatch."""
+    return core.owui_attach_queue(acc)
 
 
 def unwatch(aid: int, q: asyncio.Queue) -> None:
@@ -204,17 +201,13 @@ def forget_chat(aid, chat_id):
 
 
 async def drop_account(aid: int) -> None:
-    """Закрыть соединение учётки (удаление учётки, учётка Студии удалена или отключена)."""
-    link = core.owui_detach_link(LINKS, WAITING, aid)
-    if link is not None:
-        await link.close()
+    """Закрыть соединение учётки при удалении или отключении."""
+    await execute(core.owui_change_link(aid, False))
 
 
 async def restart_account(acc) -> None:
     """Переподключить сокет после принятия сертификата с теми же подписчиками и ходами."""
-    previous = core.owui_replace_link(LINKS, acc, Link)
-    if previous is not None:
-        await previous.close()
+    await execute(core.owui_change_link(acc, True))
 
 
 async def stop() -> None:

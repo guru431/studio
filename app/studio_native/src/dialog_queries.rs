@@ -155,7 +155,7 @@ pub(super) fn project_member_queries<'py>(
 }
 
 #[pyfunction]
-fn media_ordering(
+pub(super) fn media_ordering(
     columns: &Value<'_>,
     sort: &Value<'_>,
     direction: &str,

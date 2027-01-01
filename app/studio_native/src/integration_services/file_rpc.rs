@@ -57,7 +57,12 @@ fn file_rpc_call(request: Value, name: String, args: Value) -> Task {
 }
 
 #[pyfunction]
-fn file_rpc_handle(request: Value, enabled: Value, origin: String, expected: String) -> Task {
+pub(crate) fn file_rpc_handle(
+    request: Value,
+    enabled: Value,
+    origin: String,
+    expected: String,
+) -> Task {
     Task::new(move |io| async move {
         let raw = io
             .wait(|py| {

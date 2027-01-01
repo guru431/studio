@@ -84,7 +84,7 @@ pub(super) fn transcript_move_to_trash<'py>(
 }
 
 #[pyfunction]
-fn transcript_interrupted<'py>(
+pub(super) fn transcript_interrupted<'py>(
     db: &Obj<'py>,
     detail: &Obj<'py>,
     now: &Obj<'py>,
@@ -128,7 +128,7 @@ pub(super) fn transcript_legacy_result<'py>(
 }
 
 #[pyfunction]
-fn voice_update_name<'py>(
+pub(super) fn voice_update_name<'py>(
     db: &Obj<'py>,
     name: &Obj<'py>,
     voice: &Obj<'py>,
@@ -142,7 +142,11 @@ fn voice_update_name<'py>(
 }
 
 #[pyfunction]
-fn voice_move_to_trash<'py>(db: &Obj<'py>, now: &Obj<'py>, voice: &Obj<'py>) -> PyResult<()> {
+pub(super) fn voice_move_to_trash<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    voice: &Obj<'py>,
+) -> PyResult<()> {
     db.run("UPDATE voices SET deleted = ? WHERE id = ?", (now, voice))?;
     Ok(())
 }

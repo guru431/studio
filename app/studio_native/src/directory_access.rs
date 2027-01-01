@@ -16,7 +16,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Control<'py> = (Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn directory_config<'py>(
+pub(super) fn directory_config<'py>(
     db: &Obj<'py>,
     environment: &Obj<'py>,
     decrypt: &Obj<'py>,
@@ -54,7 +54,7 @@ fn directory_config<'py>(
 }
 
 #[pyfunction]
-fn directory_view<'py>(config: &Dict<'py>, reenter: bool) -> PyResult<Dict<'py>> {
+pub(super) fn directory_view<'py>(config: &Dict<'py>, reenter: bool) -> PyResult<Dict<'py>> {
     // ldap_public перечисляет открытые поля явно.
     let set = config
         .call_method1("get", ("bind_password", ""))?
@@ -132,7 +132,7 @@ fn directory_query<'py>(
 }
 
 #[pyfunction]
-fn directory_locations<'py>(
+pub(super) fn directory_locations<'py>(
     conn: &Obj<'py>,
     cfg: &Obj<'py>,
     timeout: i64,
@@ -155,7 +155,7 @@ fn directory_locations<'py>(
 }
 
 #[pyfunction]
-fn directory_find<'py>(
+pub(super) fn directory_find<'py>(
     conn: &Obj<'py>,
     cfg: &Obj<'py>,
     selector: &str,
@@ -178,7 +178,7 @@ fn directory_find<'py>(
 }
 
 #[pyfunction]
-fn directory_eligible<'py>(
+pub(super) fn directory_eligible<'py>(
     conn: &Obj<'py>,
     cfg: &Obj<'py>,
     guids: Vec<String>,

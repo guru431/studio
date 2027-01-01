@@ -12,7 +12,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mcp_selected_servers<'py>(
+pub(super) fn mcp_selected_servers<'py>(
     uid: &Obj<'py>,
     ids: &Obj<'py>,
     limit: usize,
@@ -34,7 +34,11 @@ fn mcp_selected_servers<'py>(
 }
 
 #[pyfunction]
-fn mcp_server_list<'py>(db: &Obj<'py>, uid: &Obj<'py>, rows: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mcp_server_list<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    rows: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     let items = PyList::empty(db.py());
     for row in rows.try_iter()? {
         items.append(mcp_server_card(db, &row?, uid)?)?;
@@ -43,7 +47,7 @@ fn mcp_server_list<'py>(db: &Obj<'py>, uid: &Obj<'py>, rows: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn mcp_server_detail<'py>(
+pub(super) fn mcp_server_detail<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,
@@ -66,7 +70,7 @@ fn mcp_server_detail<'py>(
 }
 
 #[pyfunction]
-fn mcp_save_server<'py>(
+pub(super) fn mcp_save_server<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     sid: &Obj<'py>,

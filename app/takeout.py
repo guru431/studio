@@ -34,7 +34,6 @@ import db
 import images
 import lock_policy
 import media
-import memory
 import protected_policy
 import state
 import trash
@@ -120,36 +119,21 @@ class ExportIn(BaseModel):
 
 # ---- чтение базы (цикл событий) --------------------------------------------------
 
-def _media_rows(user_id: int, sections: tuple[str, ...]) -> list:
-    """Свои строки media, на которые ссылаются записи выбранных разделов, — по времени."""
-    return core.export_media_rows(state.DB, user_id, sections, REFS, MORE_REFS, chat_project_files.PROTECTED_MEDIA)
-
-
-def _file_names(rows):
-    return core.takeout_filenames(rows, media.EXT, {})
-
-
-def _settings(user_id: int) -> dict | None:
-    return core.archive_settings(state.DB, user_id, memory.list_for)
-
-
-def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
-    return core.archive_chat(state.DB, user_id, chat_id, files, chat_project_files.protected_media)
+# Свои строки media, на которые ссылаются записи выбранных разделов, — по времени.
+_media_rows = core.history_media_rows
+_file_names = core.history_file_names
+_settings = core.history_settings
+_chat = core.history_chat
 
 
 def _chat_projects(user_id: int, files: dict):
     return core.ArchiveProjects(user_id, files)
 
 
-def _pages(table: str, user_id: int):
-    """Строки раздела страницами по PAGE — курсором (created, id) последней строки, без OFFSET: у записей
-    бывает одно время. Пустой раздел — одна пустая страница. Корзина (`trash.TABLES`) — мимо."""
-    live = (LIVE if table in trash.TABLES else "") + _LIVE_MCP_RECORDS.get(table, "")
-    return core.ArchivePages(state.DB, user_id, table, live, PAGE)
-
-
-def _mcp_pages(uid, query):
-    return core.ArchivePages(state.DB, uid, query, None, PAGE)
+# Строки раздела страницами по PAGE — курсором (created, id) последней строки, без OFFSET: у записей
+# бывает одно время. Пустой раздел — одна пустая страница. Корзина (`trash.TABLES`) — мимо.
+_pages = core.history_pages
+_mcp_pages = core.history_gallery_pages
 
 
 #: Чат выгружается по одному диалогу, остальные разделы — страницами из реестра ядра.
@@ -157,25 +141,17 @@ TABLES = core.archive_tables()
 _voices = TABLES["voices"][1]
 
 
-def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
-    registry = TABLES, trash.TABLES, _LIVE_MCP_RECORDS, MCP_GALLERIES
-    return core.archive_summary(state.DB, user_id, selected, registry, trash.storage, SECTIONS, _chat_projects)
+export_summary = core.history_export_summary
 
 
 # ---- запись: JSON и суммы — в потоке ------------------------------------------------
 
-def _json(value) -> bytes:
-    return core.json_bytes(value, ensure_ascii=False, indent=1)
+_json = core.history_json
 
 
-def _pack(value) -> tuple[bytes, int, str]:
-    """Байты записи (JSON или готовые), CRC-32 и sha256 — в потоке: данные — уже словари, базы здесь нет."""
-    return core.archive_pack(value, _json)
-
-
-def _release(user_id: int, mark: object) -> None:
-    if RUNNING.get(user_id) is mark:
-        del RUNNING[user_id]
+# Байты записи (JSON или готовые), CRC-32 и sha256 — в потоке: данные — уже словари, базы здесь нет.
+_pack = core.history_pack
+_release = core.history_release
 
 
 class _Revoked(Exception):

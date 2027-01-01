@@ -146,7 +146,7 @@ fn owui_begin_refresh<'py>(
 }
 
 #[pyfunction]
-fn owui_session_token<'py>(
+pub(super) fn owui_session_token<'py>(
     account: &Obj<'py>,
     fresh: &Obj<'py>,
     relogin: &Obj<'py>,

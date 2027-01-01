@@ -36,34 +36,18 @@ READONLY = "у наблюдателя проекта — только просм
 LIVE = "(m.expires IS NULL OR m.expires > ?)"
 
 
-def expire() -> None:
-    """Истёкшие выдачи — прочь, как отзыв (`drop`, `wake`): при первом обращении к выдачам после срока. Внутри
-    чужой транзакции не снимает — фильтр `LIVE` всё равно их не пропустит."""
-    core.workspace_expire_members(state.DB, clock.NOW, wake, log)
+#: Истёкшие выдачи — прочь, как отзыв (`drop`, `wake`): при первом обращении к выдачам после срока. Внутри
+#: чужой транзакции не снимает — фильтр `LIVE` всё равно их не пропустит.
+expire = core.project_expire_members
+projects = core.project_memberships
 
+#: Роль действующей выдачи участника (`editor`, `viewer`); владелец компьютера и чужой — None.
+role = core.project_current_role
 
-def projects(uid: int, aid: int) -> list[str]:
-    expire()
-    return core.member_projects(state.DB, uid, aid, LIVE, clock.NOW())
-
-
-def role(uid: int, aid: int, pid: str | None) -> str | None:
-    """Роль действующей выдачи участника (`editor`, `viewer`); владелец компьютера и чужой — None."""
-    return core.member_project_role(state.DB, uid, aid, pid, LIVE, clock.NOW)
-
-
-def editable(request: Request, aid: int, pid: str | None) -> None:
-    """Изменяющее действие (ход, ответ на карточку, правка, новый чат, отметка чата) наблюдателю — 403 до моста."""
-    if role(request.state.user.id, aid, pid) == "viewer":
-        raise HTTPException(403, {"code": "readonly", "message": READONLY})
-
-
-def agent(uid: int, aid: int, pid: str | None = None, *, shared: bool = False):
-    return core.workspace_accessible_agent(state.DB, uid, aid, pid, shared, projects, HTTPException)
-
-
-def owner(request: Request, aid: int):
-    return agent(request.state.user.id, aid)
+#: Изменяющее действие (ход, ответ на карточку, правка, новый чат, отметка чата) наблюдателю — 403 до моста.
+editable = core.project_editable
+agent = core.project_accessible
+owner = core.project_owner
 
 
 class Member(BaseModel):
@@ -82,61 +66,36 @@ async def _check(request: Request, aid: int, pid: str):
 
 @router.get("")
 async def members(aid: int, pid: str, request: Request):
-    await _check(request, aid, pid)
-    expire()
-    return core.member_listing(state.DB, aid, pid, LIVE, clock.NOW())
+    return await execute(core.project_member_request(request, aid, pid, None))
 
 
-def _journal(request: Request, row, kind: str) -> None:
-    """Выдача и отзыв — в журнал безопасности владельца и в историю подключений компьютера: украденная сессия не
-    выдаст доступ молча. Только виды и id — ни логинов, ни проектов."""
-    core.workspace_member_event(request, row, kind, (auth.client_ip, security_log.record, bridge))
+#: Выдача и отзыв — в журнал безопасности владельца и в историю подключений компьютера: украденная сессия не
+#: выдаст доступ молча. Только виды и id — ни логинов, ни проектов.
+_journal = core.project_member_event
 
+#: В транзакции зовущего: выдачи `(agent_id, project, user_id)` — прочь вместе с личными вкладками и местом
+#: участника и его ссылками «Поделиться» на этот проект (их создавал прежний код). После COMMIT — `wake(grants)`.
+drop = core.project_remove_grants
 
-def drop(grants) -> None:
-    """В транзакции зовущего: выдачи `(agent_id, project, user_id)` — прочь вместе с личными вкладками и местом
-    участника и его ссылками «Поделиться» на этот проект (их создавал прежний код). После COMMIT — `wake(grants)`."""
-    core.project_drop_grants(state.DB, grants)
+#: После отзыва: память службы участника о проекте — прочь, потоки компьютера — разбудить.
+wake = core.project_wake_revoked
 
+#: Все выдачи на компьютерах учётки, и к проектам, которых уже нет (выдача привязана к имени папки).
+granted = core.project_granted
 
-def wake(grants) -> None:
-    """После отзыва: память службы участника о проекте — прочь, потоки компьютера — разбудить."""
-    import claude_code
-    # Генератор SSE проверяет разрешение до выдачи каждого события. Будим и тихие потоки.
-    core.member_notify_revoked(grants, claude_code.PDFS, claude_code.code_visualizations.VIEWS, bridge.WATCHERS)
+#: Отозвать одну выдачу компьютера владельца без похода к мосту: папку могли удалить или переименовать.
+revoke = core.project_revoke
+notify_revoked = core.project_notify_members
 
-
-def granted(owner_id: int) -> list[tuple[int, str, int]]:
-    """Все выдачи на компьютерах учётки, и к проектам, которых уже нет (выдача привязана к имени папки)."""
-    expire()
-    return core.owner_grants(state.DB, owner_id)
-
-
-def revoke(request: Request, aid: int, pid: str, uid: int) -> bool:
-    """Отозвать одну выдачу компьютера владельца без похода к мосту: папку могли удалить или переименовать."""
-    return core.workspace_withdraw(state.DB, request, (aid, pid, uid), (owner, wake, _journal, log))
-
-
-def notify_revoked(request: Request, grants) -> None:
-    core.workspace_grants_removed(state.DB, request, grants, (wake, _journal, log))
-
-
-def leave(request: Request, aid: int) -> int:
-    """Участник сам покидает совместные проекты чужого компьютера: снимаются его выдачи (и к исчезнувшим папкам).
-    След — в журнале безопасности участника и в истории подключений владельца (`claude_code.MEMBER`, без id и
-    адреса участника, как новый чат участника). Свой компьютер так не «покинуть» — 404."""
-    import claude_code
-    return core.workspace_depart(state.DB, request, aid, (wake, auth.client_ip, security_log.record, bridge),
-                                 claude_code.MEMBER, HTTPException, log)
+#: Участник сам покидает совместные проекты чужого компьютера: снимаются его выдачи (и к исчезнувшим папкам).
+#: След — в журнале безопасности участника и в истории подключений владельца (`claude_code.MEMBER`, без id и
+#: адреса участника, как новый чат участника). Свой компьютер так не «покинуть» — 404.
+leave = core.project_leave
 
 
 @router.post("", status_code=201)
 async def add_member(aid: int, pid: str, body: Member, request: Request):
-    await _check(request, aid, pid)
-    import email_accounts
-    return core.workspace_invite(state.DB, request, (aid, pid), body, (TERMS, bridge.LINKS),
-                                 (email_accounts.limit_recipients, clock.NOW, expire, HTTPException),
-                                 (owner, _journal, log))
+    return await execute(core.project_member_request(request, aid, pid, body))
 
 
 @router.patch("/{uid}")
@@ -150,7 +109,4 @@ async def set_role(aid: int, pid: str, uid: int, body: Role, request: Request):
 
 @router.delete("/{uid}", status_code=204)
 async def remove_member(aid: int, pid: str, uid: int, request: Request):
-    import claude_code
-    owner(request, aid)
-    claude_code.check_pid(pid)
-    revoke(request, aid, pid, uid)
+    core.project_remove_member(request, aid, pid, uid)

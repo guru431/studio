@@ -9,6 +9,37 @@ use std::path::{Path, PathBuf};
 
 type V<'py> = Bound<'py, PyAny>;
 
+fn configured_dir<'py>(py: Python<'py>, key: &str, fallback: V<'py>) -> PyResult<V<'py>> {
+    let app = py.import("media_spool")?;
+    let path = app
+        .getattr("os")?
+        .getattr("environ")?
+        .call_method1("get", (key,))?;
+    if path.is_truthy()? {
+        app.call_method1("Path", (path,))
+    } else {
+        Ok(fallback)
+    }
+}
+
+#[pyfunction]
+fn spool_control_root(py: Python<'_>) -> PyResult<V<'_>> {
+    configured_dir(py, "STUDIO_MEDIA_WORKBENCH", py.None().into_bound(py))
+}
+
+#[pyfunction]
+fn spool_data_root(control: V<'_>) -> PyResult<V<'_>> {
+    configured_dir(control.py(), "STUDIO_MEDIA_DATA", control)
+}
+
+#[pyfunction]
+fn spool_relative<'py>(name: &V<'py>) -> PyResult<V<'py>> {
+    let checked = crate::media_inventory::media_result_name(name)?;
+    name.py()
+        .import("media_spool")?
+        .call_method1("Path", (checked,))
+}
+
 // Веб и воркер могут работать в разных процессах. Временный файл создаётся
 // в той же папке с эксклюзивным доступом, содержимое видимо лишь после rename.
 fn publish(path: &Path, nonce: &str, bytes: &[u8]) -> io::Result<()> {
@@ -127,6 +158,53 @@ fn spool_read<'py>(path: &V<'py>, default: &V<'py>, opener: &V<'py>) -> PyResult
 }
 
 #[pyfunction]
+#[pyo3(signature=(path, default=None))]
+fn spool_read_file<'py>(path: &V<'py>, default: Option<V<'py>>) -> PyResult<V<'py>> {
+    let py = path.py();
+    let value = default.unwrap_or_else(|| py.None().into_bound(py));
+    spool_read(
+        path,
+        &value,
+        &py.import("media_spool")?.getattr("open_regular")?,
+    )
+}
+
+#[pyfunction]
+fn spool_write_file(path: PathBuf, value: &V<'_>) -> PyResult<()> {
+    let nonce = value
+        .py()
+        .import("uuid")?
+        .call_method0("uuid4")?
+        .getattr("hex")?;
+    spool_write(path, value, nonce.extract()?)
+}
+
+#[pyfunction]
+fn spool_job_status<'py>(path: &V<'py>) -> PyResult<V<'py>> {
+    let py = path.py();
+    let file = path.call_method1("joinpath", ("status.json",))?;
+    py.import("media_spool")?
+        .call_method1("read", (file, PyDict::new(py)))
+}
+
+#[pyfunction]
+fn spool_owner_folder<'py>(root: &V<'py>, uid: &V<'py>) -> PyResult<V<'py>> {
+    let number = root.py().get_type::<pyo3::types::PyInt>().call1((uid,))?;
+    root.call_method1("joinpath", ("library", number.str()?))
+}
+
+#[pyfunction]
+fn spool_owner_entries<'py>(root: &V<'py>, uid: &V<'py>) -> PyResult<V<'py>> {
+    let py = root.py();
+    let dir = py
+        .import("media_library")?
+        .call_method1("directory", (root, uid))?;
+    let index = dir.call_method1("joinpath", ("index.json",))?;
+    py.import("media_spool")?
+        .call_method1("read", (index, PyDict::new(py)))
+}
+
+#[pyfunction]
 fn spool_log<'py>(path: &V<'py>, opener: &V<'py>, limit: u64) -> PyResult<V<'py>> {
     let py = path.py();
     let read = || -> PyResult<V<'py>> {
@@ -213,6 +291,14 @@ fn media_file_row<'py>(
     Ok(row)
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(spool_control_root, m)?)?;
+    m.add_function(wrap_pyfunction!(spool_data_root, m)?)?;
+    m.add_function(wrap_pyfunction!(spool_relative, m)?)?;
+    m.add_function(wrap_pyfunction!(spool_read_file, m)?)?;
+    m.add_function(wrap_pyfunction!(spool_write_file, m)?)?;
+    m.add_function(wrap_pyfunction!(spool_job_status, m)?)?;
+    m.add_function(wrap_pyfunction!(spool_owner_folder, m)?)?;
+    m.add_function(wrap_pyfunction!(spool_owner_entries, m)?)?;
     m.add_function(wrap_pyfunction!(spool_write, m)?)?;
     m.add_function(wrap_pyfunction!(spool_open, m)?)?;
     m.add_function(wrap_pyfunction!(spool_read, m)?)?;

@@ -29,7 +29,7 @@ fn reject<T>(py: Python<'_>, status: u16, code: &str, message: &str) -> PyResult
     ))
 }
 
-async fn confirm(
+pub(super) async fn confirm(
     io: &Io,
     request: &Value,
     id: i64,
@@ -474,7 +474,7 @@ fn admin_probe_cli(request: Value, kind: Value) -> Task {
 }
 
 #[pyfunction]
-fn https_exchange(payload: Value) -> Task {
+pub(super) fn https_exchange(payload: Value) -> Task {
     Task::new(move |io| async move {
         let channel = io
             .wait(|py| {

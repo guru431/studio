@@ -1,6 +1,5 @@
 """Anthropic Messages через существующий WebSocket моста. Внешний ключ остаётся на сервере."""
 import asyncio
-import contextlib
 from types import SimpleNamespace
 
 import httpx
@@ -37,50 +36,8 @@ async def probe(uid, kind=None):
     return await execute(core.cli_run_probe(uid, kind))
 
 
-def authorize(link, turn, purpose=None):
-    import project_access
-    return core.cli_authorize_request(state.DB, link, turn, purpose, clock.NOW(), studio_cli, project_access)
+authorize = core.cli_authorize
+_payload = core.cli_parse_request
 
-
-def _payload(chunks, purpose=None):
-    return core.cli_payload(chunks, purpose, MAX_BODY, JSON_VALUES_MAX)
-
-
-class Relay:
-    """Части одного POST упорядочены каналом. Ожидание шлюза не блокирует обычные просьбы моста."""
-
-    def __init__(self, link, background):
-        self.link = link
-        self.background = background
-        self.pending = {}
-        self.discarding = {}
-        self.replies = set()
-        self.size = 0
-
-    def close(self):
-        core.cli_relay_close(self.pending, self.discarding, self.replies)
-
-    async def _busy(self, rid):
-        with contextlib.suppress(Exception):
-            await self.link.send(core.cli_response(rid, {"status": 429, "end": True}))
-
-    def _finished(self, rid):
-        global buffered
-        buffered = core.cli_relay_finish(self, rid, buffered)
-
-    def _start(self, rid, first):
-        queue = asyncio.Queue(PARTS_MAX)
-        task = self.background(self._request(rid, first, queue))
-        task.add_done_callback(lambda _: self._finished(rid))
-        return Incoming(first["turn"], queue, task, first["purpose"])
-
-    def receive(self, frame):
-        global buffered, refusals
-        limits = PART_CHARS, PARTS_MAX, PENDING_MAX, PER_TURN
-        buffered, rejected = core.cli_relay_receive(self, frame, buffered, (LINK_BUDGET, PROCESS_BUDGET), limits)
-        if rejected is not None:
-            refusals += 1
-            core.cli_busy_reply(self, rejected)
-
-    async def _request(self, rid, first, queue):
-        await execute(core.cli_relay_request(self.link, rid, first, queue))
+#: Части одного POST упорядочены каналом, ожидание шлюза не блокирует обычные просьбы моста.
+Relay = core.CliRelay

@@ -6,7 +6,7 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn mail_reserve<'py>(
+pub(super) fn mail_reserve<'py>(
     db: &Obj<'py>,
     now: f64,
     last: f64,
@@ -46,7 +46,7 @@ pub(super) fn mail_token_record<'py>(
 }
 
 #[pyfunction]
-fn mail_bridge_record<'py>(
+pub(super) fn mail_bridge_record<'py>(
     db: &Obj<'py>,
     uid: i64,
     clock: &Obj<'_>,
@@ -59,7 +59,7 @@ fn mail_bridge_record<'py>(
 }
 
 #[pyfunction]
-fn mail_code_attempt<'py>(
+pub(super) fn mail_code_attempt<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     attempts: i64,
@@ -138,20 +138,40 @@ fn mail_notice_due<'py>(
     configured: &Obj<'_>,
     since: &Obj<'py>,
 ) -> PyResult<bool> {
+    notice_due(
+        db,
+        uid,
+        device,
+        browser,
+        ip,
+        || configured.call0()?.is_truthy(),
+        || since.call0(),
+    )
+}
+
+pub(super) fn notice_due<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    device: &Obj<'py>,
+    browser: &Obj<'py>,
+    ip: &Obj<'py>,
+    configured: impl FnOnce() -> PyResult<bool>,
+    since: impl FnOnce() -> PyResult<Obj<'py>>,
+) -> PyResult<bool> {
     let row = db.one("SELECT login_notice, email FROM users WHERE id=?", (uid,))?;
     if row.is_none()
         || !row.get_item("login_notice")?.is_truthy()?
         || !row.get_item("email")?.is_truthy()?
-        || !configured.call0()?.is_truthy()?
+        || !configured()?
     {
         return Ok(false);
     }
-    let (sql, args) = login_notice_query(uid, device, browser, ip, &since.call0()?)?;
+    let (sql, args) = login_notice_query(uid, device, browser, ip, &since()?)?;
     db.one(sql, args)?.get_item(0)?.is_truthy()
 }
 
 #[pyfunction]
-fn authenticator_clear(db: &Obj<'_>, uid: i64) -> PyResult<()> {
+pub(super) fn authenticator_clear(db: &Obj<'_>, uid: i64) -> PyResult<()> {
     db.run(
         "UPDATE users SET totp_secret = NULL, totp_step = 0 WHERE id = ?",
         (uid,),

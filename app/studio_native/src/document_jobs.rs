@@ -72,7 +72,7 @@ pub(super) fn scan_payload<'py>(
 }
 
 #[pyfunction]
-fn document_card<'py>(
+pub(super) fn document_card<'py>(
     row: &Value<'py>,
     jobs: &Dict<'py>,
     detail: &Value<'py>,

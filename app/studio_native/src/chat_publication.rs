@@ -495,6 +495,10 @@ fn chat_save_share(
 
 #[pyfunction]
 fn chat_unlock_share(request: Value, body: Value, limits: Timing) -> Task {
+    unlock_share(request, body, limits, false)
+}
+
+pub(super) fn unlock_share(request: Value, body: Value, limits: Timing, response: bool) -> Task {
     Task::new(move |io| async move {
         let (row, reserved, ip, now) = Python::attach(|py| {
             let db = py.import("state")?.getattr("DB")?;
@@ -528,11 +532,18 @@ fn chat_unlock_share(request: Value, body: Value, limits: Timing) -> Task {
                 ip.into_bound(py),
                 now,
             );
-            Ok(
-                chat_share_verified(&db, request.bind(py), attempt, snapshot.bind(py), limits.0)?
-                    .into_any()
-                    .unbind(),
+            let result =
+                chat_share_verified(&db, request.bind(py), attempt, snapshot.bind(py), limits.0)?;
+            if !response {
+                return Ok(result.into_any().unbind());
+            }
+            let app = py.import("chat_shares")?;
+            app.call_method(
+                "JSONResponse",
+                (result,),
+                Some(&obj!(py,"headers"=>app.getattr("PUBLIC_HEADERS")?)),
             )
+            .map(Bound::unbind)
         })
     })
 }

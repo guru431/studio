@@ -51,11 +51,7 @@ class Features:
     jobs: bool = False                       # `studio/jobs`
 
 
-def features(catalog: mcp_sources.Catalog) -> Features:
-    """Контракты сервера из `capabilities.experimental` каталога. Неизвестная версия, неверное значение или
-    неверная запись — как не объявленные; предел файла пользователя — не больше USER_FILE_MAX."""
-    limits = USER_FILE_MAX, USER_FILES_MAX, TITLE_MAX, ACCEPT_MAX
-    return Features(*core.mcp_features(catalog.capabilities, limits))
+features = core.mcp_source_contracts
 
 
 async def server_features(session) -> Features:
@@ -76,14 +72,10 @@ async def _exchange(session, method, path, headers, content, timeout, reply_max)
         return await execute(core.mcp_read_contract(session, path, headers, timeout, reply_max, (method, content)))
 
 
-def _failed(code, body):
-    """Отказ сервера контракта — тем же кодом для 404 и 413, остальное — 409; слова сервера, если он их дал."""
-    return mcp.refused(*core.mcp_contract_failure(code, body, MESSAGE_MAX))
+_failed = core.mcp_contract_refusal
 
 
-def _session(request, sid):
-    uid = request.state.user.id
-    return mcp.Session(mcp.row(uid, sid), uid=uid)
+_session = core.mcp_contract_session
 
 
 # ---- файлы пользователя (`studio/user-files`) -----------------------------------------------------------
@@ -107,9 +99,7 @@ async def delete_user_file(sid: int, key: str, request: Request):
 
 # ---- состояние источника (`studio/status`) --------------------------------------------------------------
 
-def _user(session):
-    """Чьё состояние: общий сервер различает учётки по `X-Studio-User`, личный принадлежит своей учётке."""
-    return core.mcp_user_scope(session, access.studio_user)
+_user = core.mcp_contract_user
 
 
 async def _status_of(item, uid):

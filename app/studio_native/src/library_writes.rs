@@ -13,17 +13,7 @@ use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
 type Index<'py> = Bound<'py, PyDict>;
 
-fn scope<'py, T>(manager: &Obj<'py>, run: impl FnOnce(Obj<'py>) -> PyResult<T>) -> PyResult<T> {
-    let py = manager.py();
-    let result = run(manager.call_method0("__enter__")?);
-    match &result {
-        Ok(_) => manager.call_method1("__exit__", (py.None(), py.None(), py.None()))?,
-        Err(e) => {
-            manager.call_method1("__exit__", (e.get_type(py), e.value(py), e.traceback(py)))?
-        }
-    };
-    result
-}
+use crate::request_state::scope;
 
 #[pyclass]
 struct RemoveFile {

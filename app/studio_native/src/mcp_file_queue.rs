@@ -18,6 +18,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[path = "mcp_sync.rs"]
 mod sync;
+pub(super) use sync::mcp_sync;
 
 #[pyfunction]
 pub(crate) fn mcp_publish_copy<'py>(

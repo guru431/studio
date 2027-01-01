@@ -38,57 +38,19 @@ class Settings(BaseModel):
     admin_password: str = Field(default="", max_length=1024)
 
 
-def _environment():
-    return core.smtp_env_fields(os.environ, SMTPMode.STARTTLS)
+_environment = core.smtp_current_environment
 
-
-def settings():
-    """База читается до to_thread; прежняя конфигурация окружения действует до первого сохранения.
-    Сохранённые настройки, зашифрованные прежним STUDIO_DATA_KEY, тоже уступают окружению — с признаком
-    `reenter`: панель просит ввести их заново, письма и вход с кодом отвечают 503, а не 500."""
-    config, reenter = core.smtp_read_settings(state.DB, _environment, security.decrypt, InvalidToken)
-    if reenter:
-        log.warning("smtp settings: not decryptable with the current data key")
-    return config
-
-
-def public_settings():
-    config = settings()
-    return core.smtp_public(config, bool(config.get("password")), delivery_status(config))
-
-
-def delivery_status(config):
-    return core.smtp_delivery_status(state.DB, config, configured)
-
-
-def _record_delivery(config, code: str) -> None:
-    try:
-        core.smtp_record_delivery(state.DB, config, code, settings, clock.NOW)
-    except sqlite3.Error:
-        log.warning("account email: could not record delivery status")
-
-
-def prepare_settings(body: Settings) -> dict:
-    try:
-        return core.smtp_prepare_settings(body)
-    except ValueError as err:
-        message = ("Поля SMTP не должны содержать управляющие символы" if str(err) == "control"
-                   else "Проверьте сервер SMTP, IP и адрес отправителя")
-        raise HTTPException(422, {"code": "smtp", "message": message}) from None
-
-
+#: База читается до to_thread; прежняя конфигурация окружения действует до первого сохранения.
+#: Сохранённые настройки, зашифрованные прежним STUDIO_DATA_KEY, тоже уступают окружению — с признаком
+#: `reenter`: панель просит ввести их заново, письма и вход с кодом отвечают 503, а не 500.
+settings = core.smtp_current_settings
+public_settings = core.smtp_public_settings
+delivery_status = core.smtp_status_for
+_record_delivery = core.smtp_note_delivery
+prepare_settings = core.smtp_candidate
 destination = core.smtp_destination
-
-
-def _seal(config):
-    return security.encrypt(core.json_encode(config))
-
-
-def save_settings(config: dict, previous: dict):
-    if not core.smtp_save_settings(state.DB, config, previous, _seal):
-        raise HTTPException(422, {"code": "smtp_password", "message":
-                                  "Для другого адреса или режима TLS введите пароль SMTP заново или удалите его"})
-    return public_settings()
+_seal = core.seal_service_settings
+save_settings = core.smtp_update_settings
 
 
 def _routed(transport, connect_ip):
@@ -108,19 +70,14 @@ def _connection(config):
         yield smtp
 
 
-def _send(recipient: str, subject: str, body: str, config=None) -> None:
-    config = config if config is not None else _environment()
-    message = core.smtp_message(config, SMTPMode, EmailMessage, recipient, subject, body)
-    with _connection(config) as smtp:
-        smtp.send_message(message)
+_send = core.smtp_send_message
 
 
 FAILED_MESSAGE = "Не удалось отправить письмо. Попробуйте позже."
 UNSET_MESSAGE = "Почта не настроена — Настройки → SMTP"
 
 
-def configured(config) -> bool:
-    return core.smtp_configured(config, SMTPMode)
+configured = core.smtp_is_configured
 
 
 def unset() -> HTTPException:
@@ -137,9 +94,7 @@ async def send_admin(recipient: str, subject: str, body: str) -> None:
     await execute(core.mail_send_admin(recipient, subject, body))
 
 
-def _probe(config):
-    with _connection(config):
-        pass
+_probe = core.smtp_probe_connection
 
 
 async def check():

@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 #[pyfunction]
-fn account_session_list<'py>(
+pub(super) fn account_session_list<'py>(
     db: &Obj<'py>,
     uid: i64,
     now: f64,

@@ -8,8 +8,24 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet};
 use sha2::{Digest, Sha256};
 
+/// Синхронный контекст, который освобождает ресурс и не подавляет ошибки.
+pub(super) fn scope<'py, T>(
+    manager: &Obj<'py>,
+    run: impl FnOnce(Obj<'py>) -> PyResult<T>,
+) -> PyResult<T> {
+    let py = manager.py();
+    let result = run(manager.call_method0("__enter__")?);
+    match &result {
+        Ok(_) => manager.call_method1("__exit__", (py.None(), py.None(), py.None()))?,
+        Err(e) => {
+            manager.call_method1("__exit__", (e.get_type(py), e.value(py), e.traceback(py)))?
+        }
+    };
+    result
+}
+
 #[pyfunction]
-fn creation_epoch<'py>(
+pub(super) fn creation_epoch<'py>(
     registry: &Obj<'py>,
     database: &Obj<'py>,
     uid: i64,
@@ -28,7 +44,7 @@ fn creation_epoch<'py>(
 }
 
 #[pyfunction]
-fn creation_capture<'py>(
+pub(super) fn creation_capture<'py>(
     registry: &Obj<'py>,
     database: &Obj<'py>,
     uid: i64,
@@ -42,7 +58,7 @@ fn creation_capture<'py>(
 }
 
 #[pyfunction]
-fn creation_check<'py>(
+pub(super) fn creation_check<'py>(
     registry: &Obj<'py>,
     database: &Obj<'py>,
     uid: i64,
@@ -131,18 +147,38 @@ fn pinned_client<'py>(
     running: &Obj<'py>,
     retire: &Obj<'py>,
 ) -> PyResult<Option<Obj<'py>>> {
+    cached_client(
+        pem,
+        clients,
+        retired,
+        maximum,
+        || create.call1((pem,)),
+        || running.call0(),
+        retire,
+    )
+}
+
+fn cached_client<'py>(
+    pem: &str,
+    clients: &Bound<'py, PyDict>,
+    retired: &Bound<'py, PySet>,
+    maximum: usize,
+    create: impl FnOnce() -> PyResult<Obj<'py>>,
+    running: impl FnOnce() -> PyResult<Obj<'py>>,
+    retire: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
     let key = crate::digests::hex(Sha256::digest(pem.as_bytes()).into());
     let evict = if !clients.contains(&key)? && clients.len() >= maximum {
         if retired.len() >= maximum.saturating_mul(2) {
             return Ok(None);
         }
-        Some(running.call0()?)
+        Some(running()?)
     } else {
         None
     };
     let mut client = clients.call_method1("pop", (&key, clients.py().None()))?;
     if !client.is_truthy()? {
-        client = create.call1((pem,))?;
+        client = create()?;
     }
     clients.set_item(key, &client)?;
     if let Some(event_loop) = evict {
@@ -160,7 +196,53 @@ fn pinned_client<'py>(
     Ok(Some(client))
 }
 
+#[pyfunction]
+fn service_pinned_client<'py>(py: Python<'py>, pem: &str) -> PyResult<Obj<'py>> {
+    let state = py.import("state")?;
+    let upstream = py.import("upstream")?;
+    let refused = |message: &str| -> PyResult<Obj<'py>> {
+        Err(PyErr::from_value(
+            upstream.call_method1("UpstreamRefused", (message,))?,
+        ))
+    };
+    let client = cached_client(
+        pem,
+        state.getattr("PINNED")?.cast()?,
+        state.getattr("RETIRED")?.cast()?,
+        state.getattr("PINNED_MAX")?.extract()?,
+        || state.call_method1("_http", (upstream.call_method1("pinned_context", (pem,))?,)),
+        || match py.import("asyncio")?.call_method0("get_running_loop") {
+            Err(e) if e.is_instance_of::<PyRuntimeError>(py) => {
+                refused("для смены сертификата нужен цикл событий")
+            }
+            result => result,
+        },
+        &state.getattr("_retire")?,
+    )?;
+    match client {
+        Some(client) => Ok(client),
+        None => refused("слишком много одновременных смен сертификата"),
+    }
+}
+
+#[pyfunction]
+fn service_retire_client(client: Py<PyAny>) -> crate::async_task::Task {
+    crate::async_task::Task::new(move |io| async move {
+        let delay = io
+            .wait(|py| {
+                py.import("clock")?
+                    .call_method1("SLEEP", (py.import("state")?.getattr("PINNED_GRACE_SEC")?,))
+            })
+            .await;
+        io.wait(|py| client.bind(py).call_method0("aclose")).await?;
+        delay?;
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(service_pinned_client, m)?)?;
+    m.add_function(wrap_pyfunction!(service_retire_client, m)?)?;
     m.add_function(wrap_pyfunction!(creation_epoch, m)?)?;
     m.add_function(wrap_pyfunction!(creation_capture, m)?)?;
     m.add_function(wrap_pyfunction!(creation_check, m)?)?;

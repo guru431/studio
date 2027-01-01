@@ -67,8 +67,7 @@ SPEECH_PARTS_MAX = 256
 TRANSCRIBE_PART_MAX = 45 * 60  # 32 kbit/s fits the inline file budget even without chunked upload.
 
 
-def section_tools(section: str) -> set[str]:
-    return core.mcp_section_names(section, TOOLS, mcp.refused)
+section_tools = core.mcp_section_choices
 
 
 def clean_text(value, limit=60_000):
@@ -79,29 +78,13 @@ def supported(section, tools, *, uid=None, sid=None, item=None):
     """Section tools of one server; with `sid` — only those the account may call (`access.tool_allowed`). With the
     server row `item` and the admin flag "web only through Cleaner" (`cleaner_route.web_only`) — no web tools (the
     "internet" mark with the admin policy, `mcp_sources.effective`): sections have no path through Cleaner."""
-    options = TOOLS[section], FILE_FIELDS.get(section, {}), PHOTO_EDIT_TOOLS
-    checks = cleaner_route.web_only, mcp_sources.policy, access.tool_allowed, mcp_sources.effective
-    yield from core.mcp_catalog_offers(section, tools, (uid, sid, item), options, TRANSCRIBE_PART_MAX, checks)
+    yield from core.mcp_supported_tools(section, tools, uid, sid, item)
 
 
-def model_catalog(payload):
-    """Models from the OpenAI-style listing returned by an MCP catalog tool, by valid ID."""
-    return core.model_catalog(payload, MODEL_ID_MAX, MODEL_CHOICES_MAX)
-
-
-def model_selection(sid, section):
-    return core.mcp_model_selection(state.DB, sid, section)
-
-
-def restrict_tools(tools, chosen):
-    return core.restrict_tools(tools, chosen, MODEL_ID_MAX, MODEL_CHOICES_MAX)
-
-
-def selected_model_argument(tool, args):
-    try:
-        core.select_model(tool, args)
-    except ValueError as exc:
-        raise mcp.refused(str(exc), "invalid", 422) from None
+model_catalog = core.mcp_available_models
+model_selection = core.mcp_section_model_filter
+restrict_tools = core.mcp_restrict_tools
+selected_model_argument = core.mcp_require_model_argument
 
 
 async def service_declarations(session):
@@ -114,9 +97,7 @@ async def section_models(section, session, tools, listed, uid):
     await execute(core.mcp_complete_models(section, session, tools, listed, uid))
 
 
-def require_chat_policy():
-    if cleaner_route.forced():
-        raise mcp.refused("Ответы через MCP недоступны при обязательном Cleaner", "cleaner_forced")
+require_chat_policy = core.mcp_require_chat_policy
 
 
 async def chat_models(session, uid, *, managing=False, load_services=None):
@@ -148,12 +129,7 @@ def chat_text_layout(tool):
     return core.chat_text_layout(tool, CHAT_MAX_MESSAGES)
 
 
-def fit_chat_text(messages, layout):
-    """Preserve text and roles; use multipart only when a user string exceeds its declared field limit."""
-    fitted = core.fit_chat_text(messages, layout)
-    if fitted is None:
-        raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
-    return fitted
+fit_chat_text = core.mcp_fit_messages
 
 
 chat_controls = core.chat_controls
@@ -228,44 +204,20 @@ class MediaSource(BaseModel):
     voice_id: str | None = Field(default=None, pattern=forms.MEDIA_ID_RE.pattern)
 
 
-def media_source_header(request):
-    return core.mcp_media_header(request.headers.get("x-studio-mcp"), PARAMS_MAX, unquote,
-                                 MediaSource.model_validate_json, ValidationError, mcp.refused)
-
-
-def media_source_item(uid, section, source, *, tool=None, args=None):
-    checks = section_tools, access.tool_allowed, mcp_sources.stamp, mcp.has_url
-    return core.mcp_media_target(uid, section, source, mcp, checks, (tool, args, selected_model_argument))
+media_source_header = core.mcp_read_media_source
+media_source_item = core.mcp_checked_media_source
 
 
 def pin_media_source(uid, section, selection: MediaSource):
     return core.mcp_pin_media(uid, section, selection)
 
 
-def public_media_source(raw):
-    if not raw:
-        return None
-    return core.media_source(raw, protected_policy.source(raw))
-
-
-def require_media_share(row):
-    if protected_policy.source(row["mcp_source"]):
-        raise mcp.refused("Защищённый источник MCP", "protected")
-
-
-def require_repeat_target(uid, table, record_id, target, *media_ids):
-    """Повтор защищённого источника допустим, только если результат сохранит защиту."""
-    if not core.mcp_repeat_target(uid, table, record_id, target, media_ids, protected_policy, mcp.row):
-        raise mcp.refused("Защищённый источник MCP", "protected")
-
-
-def ticket(session: mcp.Session, section: str, kind: str, *payload) -> str:
-    return core.mcp_create_ticket(session, section, kind, payload, (security.encrypt, security.digest), clock.NOW)
-
-
-def redeem(request, section, encoded, kind):
-    codecs = security.decrypt, security.digest, InvalidToken
-    return core.mcp_redeem_ticket(request, section, encoded, kind, (clock.NOW, TICKET_AGE), codecs, mcp)
+# Повтор защищённого источника допустим, только если результат сохранит защиту.
+public_media_source = core.mcp_public_media_source
+require_media_share = core.mcp_require_media_share
+require_repeat_target = core.mcp_require_repeat_target
+ticket = core.mcp_issue_ticket
+redeem = core.mcp_use_ticket
 
 
 async def call(session, name, args, *, timeout=mcp.TIMEOUT, section_tool=False, allow=None):
@@ -290,10 +242,7 @@ def artifacts(data):
     yield from core.mcp_artifacts(data)
 
 
-def present(session, section, result):
-    text, files, downloads = core.present_files(result, section == "jobs", INLINE_MIME, TICKET_MIME)
-    return core.mcp_present_files(text, files, downloads, section,
-                                  lambda aid, mime, plain: ticket(session, section, "file", aid, mime, plain))
+present = core.mcp_result_card
 
 
 async def _srt_file(session, data) -> str:
@@ -329,11 +278,7 @@ async def media_tool(uid, section, source):
 asr_model_options = core.asr_options
 
 
-def media_arguments(section, tool, values, supplied):
-    try:
-        return core.media_arguments(section, tool, values, supplied, (LIMIT_MAX, ENUM_MAX, ENUM_TEXT))
-    except ValueError as exc:
-        raise mcp.refused(str(exc), "invalid", 422) from None
+media_arguments = core.mcp_media_parameters
 
 
 async def run_media(uid, section, source, session, tool, listed, data, mime, name, values=None):
@@ -373,10 +318,7 @@ async def upload_artifact(session, data, mime, name=None, *, transfer=None, allo
     return await execute(core.mcp_send_artifact(session, data, mime, name, checks))
 
 
-def uploaded_artifact(reply):
-    if item := core.uploaded_artifact(reply):
-        return item
-    raise mcp.refused("MCP не вернул идентификатор файла")
+uploaded_artifact = core.mcp_require_artifact
 
 
 def accepts_name(tools, tool_name="artifact_upload") -> bool:
@@ -390,8 +332,7 @@ async def prepare_upload(session, kind, file, *, named=False, original_size=Fals
 
 
 async def upload(session, kind, file, *, named=False, original_size=False, transfer=None):
-    data, mime, name = await prepare_upload(session, kind, file, named=named, original_size=original_size)
-    return (await upload_artifact(session, data, mime, name, transfer=transfer))["id"]
+    return await execute(core.mcp_upload_file(session, kind, file, named, original_size, transfer))
 
 
 async def prepare_photo_mask(uid, file, image, item):
@@ -407,22 +348,9 @@ ENUM_MAX = 64
 ENUM_TEXT = 80
 
 
-def field_limits(prop) -> dict | None:
-    """Пределы поля схемы по тем же правилам, что `limits(key)` страницы (mcp-sections.js): {min, max, enum} или None —
-    поле с бессмысленными пределами (не числа, min > max, больше LIMIT_MAX, enum длиннее ENUM_MAX или со значением
-    длиннее ENUM_TEXT) не проверяет ни страница, ни сервер: решает сам инструмент."""
-    return core.field_limits(prop, LIMIT_MAX, ENUM_MAX, ENUM_TEXT)
-
-
-def check_bounds(tool: dict, args: dict) -> None:
-    """Refuse values outside the limits the tool schema declares (`minimum`/`maximum`, `enum`) — the same limits the
-    page form enforces (`field_limits`); a field with nonsense limits is left to the tool. Also the field types the page
-    renders as extra fields (mcp-sections.js `extraFields`): `boolean` — only true/false, `integer` — a whole number,
-    `string` with `maxLength` — a string that fits."""
-    try:
-        core.check_bounds(tool, args, (LIMIT_MAX, ENUM_MAX, ENUM_TEXT))
-    except ValueError as exc:
-        raise mcp.refused(str(exc), "invalid", 422) from None
+# Проверяем те же пределы полей, что и форма раздела в mcp-sections.js.
+field_limits = core.mcp_field_limits
+check_bounds = core.mcp_check_bounds
 
 
 @router.post("/{section}/servers/{sid}/run")
@@ -430,10 +358,7 @@ async def run(section: str, sid: int, request: Request):
     return await execute(core.mcp_section_start(section, sid, request, UPLOAD_MAX * 4 // 3 + PARAMS_MAX))
 
 
-def _check_read_source(uid: int, origin: speeches.Origin, url: str) -> None:
-    issue = core.mcp_read_restriction(uid, origin, url, speeches.read_restriction, cleaner_route.is_external_url)
-    if issue is not None:
-        raise HTTPException(409, issue)
+_check_read_source = core.mcp_check_read_source
 
 
 async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None):
@@ -455,9 +380,7 @@ class JobIn(BaseModel):
 
 @router.post("/{section}/status")
 async def status(section: str, body: JobIn, request: Request):
-    section_tools(section)
-    session, (jid,) = redeem(request, section, body.ticket, "job")
-    return await execute(core.mcp_section_status(session, section, jid))
+    return await execute(core.mcp_view_job_status(section, body, request))
 
 
 HISTORY_PAGE = 30
@@ -525,9 +448,7 @@ async def watch_history():
 
 @router.get("/{section}/history")
 async def history(section: str, request: Request, before: str = "", without_clips: bool = False):
-    options = VIDEO_TOOLS, images.MCP_PHOTO_RESULT, HISTORY_PAGE
-    return core.mcp_history_listing(state.DB, request.state.user.id, section, before, without_clips, options,
-                                    (section_tools, mcp.refused))
+    return core.mcp_view_history(request.state.user.id, section, before, without_clips)
 
 
 def history_row(uid, section, rid):
@@ -555,9 +476,7 @@ async def delete_history(section: str, rid: str, request: Request):
     return await execute(core.mcp_remove_history(request, request.state.user.id, section, rid))
 
 
-def trash_gallery(row, section, *, source_id=None):
-    if not core.mcp_trash_gallery(state.DB, row, section, source_id, GALLERY_ACTIVE, clock.NOW):
-        raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
+trash_gallery = core.mcp_recycle_gallery
 
 
 async def purge_gallery(uid, item_id):
@@ -589,12 +508,8 @@ async def download(section: str, encoded: str, request: Request):
 GONE_FILE = "Файла больше нет на сервере MCP"
 
 
-def endpoint(session: mcp.Session, path: str) -> httpx.URL:
-    """Адрес маршрута контракта на хосте сервера MCP: тот же хост и порт, путь — из кода Studio (`/artifacts/…`,
-    `/status`, `/user-files/…`), никогда не из ответа сервера или инструмента."""
-    raw = core.contract_path(path)
-    mcp.require_destination(session.url)
-    return httpx.URL(session.url).copy_with(raw_path=raw)
+# Путь контракта задаёт Studio, хост и порт берутся из проверенной сессии.
+endpoint = core.mcp_contract_endpoint
 
 
 async def relay(session, aid, mime, request, *, name=""):

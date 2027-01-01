@@ -39,8 +39,7 @@ async def _recognize(conn, model: str, data: bytes, mime: str, name: str, langua
 
 @router.post("")
 async def dictate(request: Request):
-    form = await execute(core.speech_receive_form(request, MAX_AUDIO, FORM_SLACK))
-    return await execute(core.dictation_submit(request.state.user.id, form))
+    return await execute(core.speech_dictation_form(request))
 
 
 async def recognize(uid: int, data: bytes, mime: str, name: str, language: "str | None" = None, *,

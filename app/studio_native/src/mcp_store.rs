@@ -298,7 +298,7 @@ pub(crate) fn mcp_active_records<'py>(
 }
 
 #[pyfunction]
-fn mcp_history_listing<'py>(
+pub(super) fn mcp_history_listing<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &str,

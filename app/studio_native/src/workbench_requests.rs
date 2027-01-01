@@ -1,7 +1,7 @@
 //! Планирование заданий медиатеки. Повторный запрос продолжения возвращает
 //! уже созданное задание, даже если его создали во время проверки хранилища.
 use crate::{
-    async_task::{Task, Value},
+    async_task::{Io, Task, Value},
     media_requests::{
         workbench_check_job, workbench_continuation, workbench_release_check,
         workbench_release_reply,
@@ -12,6 +12,7 @@ use crate::{
     worker_operations::{workbench_manifest, workbench_retry_check},
 };
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -154,7 +155,7 @@ fn workbench_resume_request(uid: i64, id: Value, body: Value, request: Value) ->
 
 #[pyfunction]
 fn workbench_updates(kind: String) -> Task {
-    Task::new(move |io| async move {
+    let run = move |io: Io| async move {
         let (tool, url, cached, worker) = Python::attach(|py| -> PyResult<_> {
             let app = py.import("media_workbench")?;
             let worker = app.call_method0("root")?.get_item(1)?;
@@ -191,6 +192,22 @@ fn workbench_updates(kind: String) -> Task {
             )?
             .into_py_any(py)
         })
+    };
+    crate::processing_api::request(run, |py, error| {
+        let app = py.import("media_workbench")?;
+        if error.is_instance_of::<PyKeyError>(py)
+            || error.is_instance_of::<PyTypeError>(py)
+            || error.is_instance_of::<PyValueError>(py)
+            || error.is_instance(py, &app.getattr("httpx")?.getattr("HTTPError")?)
+        {
+            return crate::translation_intake::fail(
+                &app.getattr("HTTPException")?,
+                502,
+                "media_updates",
+                "Не удалось проверить обновления",
+            );
+        }
+        Err(error)
     })
 }
 

@@ -61,7 +61,7 @@ pub(super) fn bridge_hello_record<'py>(
 }
 
 #[pyfunction]
-fn bridge_announce(watchers: &Dict<'_>, aid: i64, kind: &str) -> PyResult<()> {
+pub(super) fn bridge_announce(watchers: &Dict<'_>, aid: i64, kind: &str) -> PyResult<()> {
     for q in bridge_watchers(watchers, aid)?.iter() {
         q.call_method1("put_nowait", ((kind, watchers.py().None()),))?;
     }
@@ -108,7 +108,7 @@ fn bridge_forget_session<'py>(
 }
 
 #[pyfunction]
-fn bridge_forget<'py>(
+pub(super) fn bridge_forget<'py>(
     uid: i64,
     session: &Obj<'py>,
     computers: bool,
@@ -313,7 +313,7 @@ pub(super) fn bridge_recover_batch<'py>(
 }
 
 #[pyfunction]
-fn bridge_reminder_pass<'py>(
+pub(super) fn bridge_reminder_pass<'py>(
     cards: &Dict<'py>,
     links: &Dict<'py>,
     now: f64,

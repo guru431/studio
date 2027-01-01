@@ -51,7 +51,10 @@ pub(super) fn connection_reachable(
 }
 
 #[pyfunction]
-fn linked_sections<'py>(rows: &Value<'py>, sections: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn linked_sections<'py>(
+    rows: &Value<'py>,
+    sections: &Value<'py>,
+) -> PyResult<List<'py>> {
     let linked = pyo3::types::PySet::empty(rows.py())?;
     for row in rows.try_iter()? {
         linked.add(row?.get_item("section")?)?;

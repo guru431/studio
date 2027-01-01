@@ -75,10 +75,7 @@ ROLLBACK_66 = core.CLEANER_ROLLBACK_66
 FORWARD_66 = core.CLEANER_FORWARD_66
 
 
-def forward() -> None:
-    """Восстановить ключи после отката 66 и сохранить флажки сохранившихся настроек при старте службы."""
-    core.cleaner_restore_settings(state.DB, (SETTINGS_KEY, POLICY_KEY), settings,
-                                  (core.cleaner_saved_policy, core.cleaner_policy_value), log)
+forward = core.cleaner_recover_settings
 
 
 class SettingsIn(BaseModel):
@@ -95,58 +92,23 @@ _WARNED: list = []
 _policy_value = core.cleaner_policy_value  # Также используется при восстановлении резервной копии.
 
 
-def settings() -> dict:
-    """При смене ключа сохраняем флажки, а адрес и служебный ключ запрашиваем заново."""
-    return _replies.settings(state.DB, (SETTINGS_KEY, POLICY_KEY), security.decrypt,
-                             (InvalidToken, TypeError, ValueError), _WARNED)
-
-
-def public_settings() -> dict:
-    return core.cleaner_public(settings())
-
-
-def configured() -> bool:
-    return core.cleaner_ready(settings())
-
-
-def forced() -> bool:
-    """Политика действует и в ожидании повторного ввода адреса и ключа."""
-    return bool(settings()["forced"])
-
-
-def web_only() -> bool:
-    """Флажок «Веб и внешние MCP — только через Cleaner»."""
-    return bool(settings()["web"])
+# Флаги защиты продолжают действовать при потере ключа шифрования.
+settings = core.cleaner_current_settings
+public_settings = core.cleaner_visible_settings
+configured = core.cleaner_configured
+forced = core.cleaner_forced
+web_only = core.cleaner_web_only
 
 
 #: флажок `web_only`: «Интернет» и веб-инструменты MCP — только в диалогах через Cleaner (PATCH {web: true} — 409)
 WEB_ONLY = "администратор разрешает «Интернет» и веб-инструменты MCP только в диалогах через Cleaner"
 
 
-def web_allowed(conn: "connections.Connection | None") -> bool:
-    """«Интернет» (`web.tools_for`) и веб-инструменты MCP (пометка «интернет», `mcp_client.Tools`) хода подключения
-    `conn`: при флажке `web_only` — только если ход идёт через Cleaner (`Connection.routed`); вне чата пути через
-    Cleaner нет (`conn` None) — нет и веба."""
-    return core.cleaner_web_access(web_only(), conn)
-
-
-def is_external(conn: "connections.Connection") -> bool:
-    """Подключение, чьи данные могут уйти в облако. Внутреннее — прежний Cleaner (это сам Cleaner, 6.4) и любое
-    другое подключение (`openai`, шлюз s06, шлюз srvllm), чей адрес записан в списке администратора и чей узел —
-    IP-литерал не из публичных. Всё прочее — внешнее: любое имя, публичный IP, `localhost` и частный адрес не из
-    списка. Частный адрес не доказывает, что за ним нет прокси в облако: внутренним его делает только запись в
-    списке. Флажок s06 и вид srvllm выбирает пользователь — они внутренним не делают."""
-    return not conn.cleaner and is_external_url(conn.base_url)
-
-
-def is_external_url(url: str) -> bool:
-    """Адрес внутреннего сервиса — непубличный IP-литерал из списка администратора."""
-    return core.cleaner_public_endpoint(url, upstream.is_allowed, httpx.URL, ipaddress.ip_address)
-
-
-def routes(conn: "connections.Connection") -> bool:
-    """Ход подключения идёт через Cleaner: внешний `openai`, у которого включён переключатель или принудительный режим."""
-    return core.cleaner_should_route(conn, is_external, forced)
+# Имя хоста, публичный IP и любой адрес вне списка считаются внешними.
+web_allowed = core.cleaner_web_allowed
+is_external = core.cleaner_external
+is_external_url = core.cleaner_external_url
+routes = core.cleaner_routes
 
 
 #: принудительный режим: внешнее подключение в разделе, где Cleaner не работает (звук, картинки)
@@ -158,16 +120,7 @@ FORCED_GATEWAY = ("администратор требует Cleaner для вн
                   " из списка через Cleaner не работает")
 
 
-def forced_refusal(conn: "connections.Connection", section: str, model: str) -> "str | None":
-    """Слова отказа принудительного режима или None. Внешнее подключение вне чата и перевода (`sections.CLEANER`) —
-    отказ: звук и картинки Cleaner не очищает. Шлюз srvllm в чате и переводе — отказ облачной роли (не `local-*`,
-    `sections.is_local`): Cleaner ходит только на публичные адреса, а srvllm — частный. Внешнее подключение в чате и
-    переводе идёт через Cleaner (`routes`); внешний шлюз s06 или srvllm через Cleaner не провести — отказ при любой
-    модели; внутреннее — как обычно."""
-    import sections                           # цикл: sections → connections → cleaner_route
-    return core.cleaner_forced_message(
-        conn, section, model, forced(), sections.CLEANER, (is_external, routes, sections.is_local),
-        {"section": FORCED_SECTION, "gateway": FORCED_GATEWAY, "srvllm": FORCED_SRVLLM})
+forced_refusal = core.cleaner_forced_refusal
 
 
 #: диалог через Cleaner: «Прочитать», голосовой ввод и «Разговор» внешней моделью речи отдали бы ей восстановленный
@@ -181,15 +134,8 @@ def chat_connection(user_id: int, chat_id: str) -> "int | None":
     return core.cleaner_dialog_connection(user_id, chat_id)
 
 
-def dialog_routed(user_id: int, connection_id: "int | None") -> bool:
-    import connections
-
-    return core.cleaner_dialog_route(user_id, connection_id, connections.get, HTTPException)
-
-
-def attachment_routed(attachment_id: str) -> bool:
-    """Маршрут вложения учитывает сохранённую отметку и действующее подключение его диалога."""
-    return core.cleaner_private_upload(state.DB, attachment_id, dialog_routed)
+dialog_routed = core.cleaner_dialog_routed
+attachment_routed = core.cleaner_attachment_routed
 
 
 def refuse_dialog_speech(user_id: int, dialog_conn_id: "int | None", conn: "connections.Connection", *,
@@ -201,17 +147,9 @@ def refuse_dialog_speech(user_id: int, dialog_conn_id: "int | None", conn: "conn
 OCR_PRIVATE = "для распознавания файла с Cleaner выберите внутреннюю модель «Сканов»"
 
 
-def refuse_ocr(conn: "connections.Connection", protected: bool) -> None:
-    core.cleaner_check_delivery(conn, "ocr", "", protected, (forced_refusal, is_external), OCR_PRIVATE, HTTPException)
-
-
-def refuse_forced(conn: "connections.Connection", section: str, model: str) -> None:
-    """409 `cleaner_forced` словами `forced_refusal`, если принудительный режим этот запрос не пускает."""
-    core.cleaner_check_delivery(conn, section, model, False, (forced_refusal, is_external), OCR_PRIVATE, HTTPException)
-
-
-def save_settings(body: SettingsIn) -> dict:
-    return _replies.save_settings(state.DB, body, (SETTINGS_KEY, POLICY_KEY), settings, security.encrypt)
+refuse_ocr = core.cleaner_check_ocr
+refuse_forced = core.cleaner_check_forced
+save_settings = core.cleaner_write_settings
 
 
 def _unset() -> HTTPException:
@@ -239,22 +177,10 @@ KEY_REFUSED = "Cleaner не принял служебный ключ — обр�
 LOCKS: dict[tuple, tuple[asyncio.Lock, int]] = {}
 
 
-def _gateway(base_url: str) -> "connections.Connection":
-    """Синтетическое подключение к самому Cleaner: список адресов, сертификат `STUDIO_CLEANER_CA` и проверка имени —
-    как у прежнего вида; оно не `routed`, поэтому предохранитель `upstream._cleaner_only` его не держит, а настоящее
-    подключение провайдера в `upstream` не попадает вовсе."""
-    from connections import Connection
-
-    return core.cleaner_connection(Connection, None, base_url, True)
-
-
-def _config() -> dict:
-    """Адрес и служебный ключ для запроса пользователя; не заданы (или не расшифровались) — отказ, данные не уходят."""
-    return _replies.config(settings(), UNSET)
-
-
-def _headers(config: dict, conn: "connections.Connection", remote: "str | None", hold: Iterable[str]) -> dict[str, str]:
-    return core.cleaner_gateway_headers(config, conn, remote, hold)
+# Проверяем получателя и ключ перед каждым запросом к шлюзу.
+_gateway = core.cleaner_gateway_connection
+_config = core.cleaner_service_config
+_headers = core.cleaner_gateway_headers
 
 
 def headers(conn: "connections.Connection", remote: str, hold: Iterable[str] = ()) -> dict[str, str]:
@@ -264,8 +190,7 @@ def headers(conn: "connections.Connection", remote: str, hold: Iterable[str] = (
     return _headers(_config(), conn, remote, hold)
 
 
-def _target(conn, path: str, remote: "str | None", hold: Iterable[str]) -> tuple:
-    return core.cleaner_request_target(_config(), conn, AGENT_PATH, path, remote, hold, (_gateway, _headers))
+_target = core.cleaner_service_target
 
 
 @asynccontextmanager
@@ -283,32 +208,11 @@ async def request(conn: "connections.Connection", method: str, path: str, *, rem
     return await upstream.request(gateway, method, url, keyless=True, headers=sent, **kw)
 
 
-def refusal(response: httpx.Response) -> "tuple[str, str] | None":
-    """Отказ самого Cleaner (`{"error": {"message": "Cleaner: …", "code"}}`) — (код, сообщение без «Cleaner: »);
-    ответ провайдера, который шлюз передал как есть, — None."""
-    return core.cleaner_refusal(upstream.json_body(response))
-
-
-def words(response: httpx.Response) -> str:
-    """Слова отказа Cleaner по коду ответа и `error.code` (контракт шлюза); ключей и адресов в них нет."""
-    return core.cleaner_words(response.status_code, upstream.json_body(response), ROLE, KEY_REFUSED)
-
-
-def failure(response: httpx.Response, conn: "connections.Connection") -> str:
-    """Отказ ответа шлюза словами: сам Cleaner — `words`, ошибка провайдера, которую шлюз передал как есть, — как у
-    обычного подключения (`upstream.gateway_error`)."""
-    return core.cleaner_failure_words(response, conn, upstream, ROLE, KEY_REFUSED)
-
-
-def down(e: httpx.HTTPError, seconds: "int | float") -> str:
-    """Нет связи с Cleaner словами: данные не отправлены."""
-    return core.cleaner_network_error(e, seconds, httpx, DOWN)
-
-
-def unreachable(e: upstream.UpstreamRefused, conn: "connections.Connection") -> str:
-    """Отказ до отправки словами: подключение сменили после снимка или ключ не расшифровался — как обычно; прочее —
-    адрес самого Cleaner убран из списка."""
-    return upstream.refused_words(e, conn) if e.reason in ("changed", "token") else UNLISTED
+refusal = core.cleaner_response_refusal
+words = core.cleaner_response_words
+failure = core.cleaner_provider_failure
+down = core.cleaner_request_failed
+unreachable = core.cleaner_unreachable
 
 
 async def models(conn: "connections.Connection") -> list[dict]:
@@ -317,8 +221,7 @@ async def models(conn: "connections.Connection") -> list[dict]:
     return await execute(core.cleaner_fetch_models(conn))
 
 
-def _owner(resource: str, item_id: str) -> "int | None":
-    return core.cleaner_route_owner(state.DB, resource, item_id)
+_owner = core.cleaner_context_owner
 
 
 async def context(conn: "connections.Connection", resource: str, item_id: str) -> str:
@@ -339,9 +242,7 @@ SENT_PATH = AGENT_PATH + "/cleaner/chats/{chat}/requests/{request}"
 SHARED_MARK = "shared"
 
 
-def request_value(remote: str, rid: str, conn: "connections.Connection") -> str:
-    """Значение `messages.cleaner_request`: «<чат>/<запрос>», у общего подключения — ещё «/shared»."""
-    return f"{remote}/{rid}" + (f"/{SHARED_MARK}" if conn.shared else "")
+request_value = core.cleaner_request_value
 
 
 async def sent(value: str, *, admin: bool = False) -> dict:
@@ -352,7 +253,4 @@ async def sent(value: str, *, admin: bool = False) -> dict:
     return await execute(core.cleaner_sent_request(value, admin))
 
 
-def forget(conn: "connections.Connection", resource: str, item_id: str) -> None:
-    """Cleaner не знает контекста (404 `chat`: его удалили в Cleaner) — строка уходит в очередь удаления, следующий
-    запрос создаст новый."""
-    core.cleaner_forget_route(state.DB, resource, item_id, conn.id)
+forget = core.cleaner_remove_context

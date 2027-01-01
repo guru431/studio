@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
 #[pyfunction]
-fn chat_estimate(user: Value, row: Value, body: Value) -> Task {
+pub(crate) fn chat_estimate(user: Value, row: Value, body: Value) -> Task {
     Task::new(move |io| async move {
         let (conn, model, atts) = Python::attach(|py| -> PyResult<_> {
             let item = row.bind(py);
@@ -132,7 +132,7 @@ fn chat_check_history(tool: &Obj<'_>, history: &Bound<'_, PyDict>) -> PyResult<(
 }
 
 #[pyfunction]
-fn chat_check_web<'py>(
+pub(crate) fn chat_check_web<'py>(
     chat: &Obj<'py>,
     row: &Obj<'py>,
     confirmed: bool,
@@ -163,7 +163,7 @@ fn chat_check_web<'py>(
 }
 
 #[pyfunction]
-fn chat_admit_target<'py>(
+pub(crate) fn chat_admit_target<'py>(
     user: &Obj<'py>,
     conn: &Obj<'py>,
     model: &Obj<'py>,

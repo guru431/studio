@@ -23,12 +23,8 @@ log = logging.getLogger("studio")
 ODD = "мост ответил непонятно"
 
 
-def _encode(content: Any) -> bytes:
-    """JSON только ASCII и без NaN/Infinity (Python их читает, в JSON их нет); не закодировать — 502 `bridge`."""
-    try:
-        return core.bridge_json_bytes(content)
-    except (ValueError, RecursionError):
-        raise _refuse(502, "bridge", ODD) from None
+#: JSON только ASCII и без NaN/Infinity (Python их читает, в JSON их нет); не закодировать — 502 `bridge`.
+_encode = core.workspace_encode
 
 
 class _BridgeJSON(JSONResponse):
@@ -61,10 +57,7 @@ MEMBER = "участник"              # устройство строки и�
 SEARCH_WAIT = 20                 # с ожидания ответа `chat_search_all`: мост ищет до 16 с (`discovery.SEARCH_SECONDS` + 1)
 
 ACCESS = core.BRIDGE_ACCESS
-
-
-def require_engine_feature(aid, engine, feature):
-    core.workspace_require_feature(bridge.LINKS.get(aid), engine, feature, _refuse)
+require_engine_feature = core.workspace_engine_feature
 
 
 class DiscoveryQuery(BaseModel):
@@ -72,7 +65,6 @@ class DiscoveryQuery(BaseModel):
 
 
 _Receipt = core.BridgeReceipt
-
 
 #: (учётка, компьютер, проект, чат, движок, request_id) → _Receipt — память процесса: повтор отправки после обрыва связи
 #: не просит мост второй раз. Принятая живёт RECEIPT_SEC; отказ квитанцию снимает — повтор разрешён.
@@ -118,29 +110,13 @@ def _refuse(status: int, code: str, message: str, **extra) -> HTTPException:
 REMOTE = core.WorkspaceRemote(_refuse, ODD)
 
 
-def own_agent(request: Request, aid: int, *, shared: bool = False, pid: str | None = None) -> sqlite3.Row:
-    """Компьютер учётки запроса, иначе 404 с `computer: true` — страница отличает его от `not_found` моста (нет
-    файла, сессии). Его зовёт каждый маршрут раздела — заодно уходит память PDF по сроку."""
-    _expire_pdfs()
-    code_visualizations.expire()
-    return project_access.agent(request.state.user.id, aid, pid or request.path_params.get("pid"), shared=shared)
-
-
-def project_request(request, aid, pid, chat=None, *, edit=False, owner=False, capability=None):
-    checks = project_access.owner if owner else own_agent, project_access.editable, require_capability, _refuse
-    return core.workspace_project(request, aid, pid, chat, edit, capability, checks)
-
-
-def response_ready(request, aid):
-    core.workspace_response_ready(request, aid, (own_agent, _session_open, _refuse))
-
-
-def check_pid(pid: str) -> str:
-    return core.workspace_identifier(pid, True, _refuse)
-
-
-def check_chat(chat: str) -> str:
-    return core.workspace_identifier(chat, False, _refuse)
+#: Компьютер учётки запроса, иначе 404 с `computer: true` — страница отличает его от `not_found` моста (нет
+#: файла, сессии). Его зовёт каждый маршрут раздела — заодно уходит память PDF по сроку.
+own_agent = core.workspace_own_agent
+project_request = core.workspace_project_request
+response_ready = core.workspace_check_result
+check_pid = core.workspace_project_id
+check_chat = core.workspace_chat_id
 
 
 def _warn(request: Request, aid: int, op: str, error: HTTPException) -> None:
@@ -160,12 +136,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
                                             (quiet, passive, reply_timeout, while_locked)))
 
 
-def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
-    return core.workspace_engine(state.DB, request, aid, chat, ACCESS, (own_agent, studio_cli.require, _refuse))
-
-
-def require_engine(aid: int, engine: str) -> None:
-    core.workspace_require_engine(bridge.LINKS.get(aid), engine, _refuse)
+chat_engine = core.workspace_chat_engine
+require_engine = core.workspace_enabled_engine
 
 
 def _event(request: Request, agent: sqlite3.Row, kind: str) -> None:
@@ -186,33 +158,21 @@ async def open_without_pin(request: Request, agent, call, *, while_locked: bool 
 
 async def agent_access(aid: int, request: Request):
     """Свежая проверка PIN перед показом снимка; не читает каталоги сессий или файлы."""
-    op, options = core.bridge_metadata_access(request, aid, bridge.LINKS, check_pid, own_agent)
-    await ask(request, aid, op, quiet=True, **options)
+    await execute(core.workspace_metadata_request(request, aid))
     return Response(status_code=204)
 
 
 _time = core.event_time
-
-
-def require_capability(aid: int, capability: str):
-    core.workspace_require_feature(bridge.LINKS.get(aid), None, capability, _refuse)
+require_capability = core.workspace_capability
 
 SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
-def _session_open(digest: str, while_locked: bool = False) -> bool:
-    """Сессия студии жива и не заперта — как её видит `auth.guard` (без продления). `while_locked` — фоновое
-    задание, начатое незапертой сессией (передача зеркала): блокировка экрана его не обрывает, выход, истёкшая
-    сессия и отключённая учётка — обрывают."""
-    return core.bridge_session_user(state.DB, digest, clock.NOW, while_locked, lock_policy.locked) is not None
-
-
-def _stream_open(digest: str, access: tuple[int, str] | None, *, studio=False) -> bool:
-    try:
-        return core.workspace_stream_user(state.DB, digest, access, studio, clock.NOW,
-                                          (lock_policy.locked, project_access.agent, studio_cli.available))
-    except HTTPException:
-        return False
+#: Сессия студии жива и не заперта — как её видит `auth.guard` (без продления). `while_locked` — фоновое
+#: задание, начатое незапертой сессией (передача зеркала): блокировка экрана его не обрывает, выход, истёкшая
+#: сессия и отключённая учётка — обрывают.
+_session_open = core.workspace_session_open
+_stream_open = core.workspace_stream_open
 
 
 def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, digest: str,

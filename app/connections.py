@@ -81,11 +81,7 @@ class Connection:
         return None if self.shared else self.user_id
 
 
-def _few_sections(wanted: list[str] | None) -> list[str] | None:
-    # Модуль разделов использует Connection. Его реестр нужен только при работе с данными.
-    import sections
-
-    return core.provider_requested_count(wanted, sections.SECTIONS)
+_few_sections = core.connection_section_count
 
 
 class ConnIn(BaseModel):
@@ -118,128 +114,38 @@ def _gone() -> HTTPException:
     return HTTPException(404, {"code": "gone", "message": "такого подключения нет"})
 
 
-def admin_controls(user_id: int | None) -> bool:
-    return user_id is None or core.provider_admin(state.DB, user_id)
-
-
-def _from_row(row, user_id: int | None) -> Connection:
-    import sections
-
-    return core.provider_route_record(row, user_id, sections.SECTIONS, Connection, upstream.is_allowed,
-                                      cleaner_route.routes, replace)
-
-
+# Для фоновой работы по уже принятому заданию list_for/get допускают gate=False.
+# В обычном запросе общее подключение, закрытое группами, выглядит отсутствующим.
 _COLS = core.PROVIDER_COLUMNS
-
-
-def _gate(user_id: int | None, gate: bool) -> tuple[str, tuple]:
-    """Общее подключение, закрытое учётке группами доступа (access.py), — как отсутствующее. Без фильтра
-    (`gate=False`) — только фоновые пути работы, принятой до смены правил (снимок задания, release карты)."""
-    return core.provider_filter(user_id, gate, access.shared_filter)
-
-
-def list_for(user_id: int | None, *, gate: bool = True) -> list[Connection]:
-    return core.provider_list(state.DB, _COLS, user_id, _gate(user_id, gate), _from_row)
-
-
-def get(user_id: int | None, conn_id: int, *, own: bool = False, gate: bool = True) -> Connection:
-    conn = core.provider_get(state.DB, _COLS, user_id, conn_id, own, _gate(user_id, gate), _from_row)
-    if conn is None:
-        raise _gone()
-    return conn
-
-
-def model_endpoint(conn: Connection) -> tuple:
-    """Параметры получателя запросов. Имя карточки и список разделов модель не меняют."""
-    return core.connection_recipient(conn, None)
-
-
-# Remapping an alias changes the recipient of a transcript.
+admin_controls = core.connection_admin_controls
+_from_row = core.connection_from_row
+_gate = core.connection_gate
+list_for = core.connection_list
+get = core.connection_get
+model_endpoint = core.connection_model_endpoint
 chat_recipient = core.connection_recipient
+current_model_endpoint = core.connection_still_current
 
-
-def current_model_endpoint(conn: Connection) -> bool:
-    """Снимок всё ещё на месте после ожидания ответа шлюза."""
-    return core.provider_destination_current(conn, get, HTTPException)
-
-
-def token(conn: Connection, *, route: bool = True) -> str:
-    """Токен — только той строке, что в снимке `conn`: задание держит снимок, а ключ читается свежим.
-    Строку удалили (или id занят чужой) — ConnectionChanged(deleted); сменились вид или адрес —
-    ConnectionChanged: новый ключ не уходит прежнему адресу. Новый ключ тому же адресу — можно. Маршрут через
-    Cleaner (`cleaner_route.routes`) сейчас не тот, что в снимке (`routed`), или флажок администратора включён, а
-    подключение внешнее и не через Cleaner (внешний шлюз s06 или srvllm), — ConnectionChanged(route): работа,
-    начатая до флажка, дальше не идёт. `route=False` — только подсказка ключа карточки (`out`), запроса нет."""
-    return core.provider_secret_for_request(state.DB, conn, _address, route, cleaner_route,
-                                            (security.decrypt, InvalidToken), upstream)
-
-
+# Свежий ключ выдаётся только получателю сохранённого снимка.
+# route=False используется для подсказки на карточке без отправки запроса.
+token = core.connection_current_token
 _api = core.api_root
-
-
-def chat_url(conn: Connection) -> str:
-    return _api(conn) + "/chat/completions"
-
-
-def models_url(conn: Connection) -> str:
-    return _api(conn) + "/models"
-
+chat_url = core.connection_chat_url
+models_url = core.connection_models_url
 
 #: поля предела контекста в записи `GET …/models` по порядку: OpenRouter и подобные, vLLM, LiteLLM
 CONTEXT_FIELDS = ("context_length", "max_model_len", "max_input_tokens")
 
 
-def context_size(raw: dict) -> int | None:
-    """Предел контекста модели из записи списка моделей: первое из CONTEXT_FIELDS — целое больше нуля."""
-    return core.context_size(raw, CONTEXT_FIELDS)
-
-
-def slot_url(conn: Connection, path: str) -> str:
-    return f"{conn.base_url}/slot{path}"
-
-
-def _direct_ok(base_url: str) -> bool:
-    """Прямое подключение браузер откроет: https или петля."""
-    return core.provider_browser_allowed(base_url, httpx.URL, LOCAL_HOSTS)
-
-
-def dropped(conn: Connection) -> bool:
-    """Не через сервер, но и не прямое: адрес убрали из списка, а токен вводили для сервера (или это
-    srvllm, или адрес без https) — браузеру его не выдать, серверу туда нельзя."""
-    return core.provider_dropped(conn, _direct_ok)
-
-
-def passport_of(conn: Connection) -> dict | None:
-    return core.provider_passport(state.DB, conn.id, conn.owner_id)
-
-
-def snapshot(conn: Connection) -> tuple:
-    """Снимок для паспорта: проверка ждёт ответа до десятков секунд, а за это время токен могли сменить
-    (паспорт обнулён), подключение — удалить, а его id — отдать новому подключению другого пользователя."""
-    return core.provider_snapshot(state.DB, conn)
-
-
-def passport_at(snap: tuple) -> dict | None:
-    """Паспорт строки, если она всё ещё та, что в снимке; иначе None."""
-    return core.provider_passport_at(state.DB, snap)
-
-
-def save_passport(snap: tuple, passport: dict) -> bool:
-    """Записать паспорт только той же строке, что в снимке; False — подключение изменили или удалили."""
-    return core.provider_set_passport(state.DB, snap, passport)
-
-
-def out(conn: Connection, passport: bool = True) -> dict:
-    """passport=False — зеркала панели администратора: паспорт чужого подключения туда не идёт."""
-    import sections
-
-    import profiles
-
-    return core.provider_card(
-        conn, passport, (sections.SECTIONS, sections.accepts, dropped, token, upstream.UpstreamRefused),
-        (profiles.is_set, admin_controls, profiles.suggestions_of, profiles.effort_ok, passport_of),
-        (cleaner_route.is_external, cleaner_route.forced, cleaner_route.configured),
-    )
+context_size = core.connection_context_size
+slot_url = core.connection_slot_url
+_direct_ok = core.connection_direct_ok
+dropped = core.connection_dropped
+passport_of = core.connection_passport
+snapshot = core.connection_passport_snapshot
+passport_at = core.connection_passport_at
+save_passport = core.connection_save_passport
+out = core.connection_card
 
 
 # ---- проверка при сохранении ---------------------------------------------------
@@ -254,59 +160,12 @@ check_token = _rules.token
 _check_cleaner = _rules.personal
 
 
-def check_base_url(kind: str, text: str) -> str:
-    """Адрес без хвостового `/`; отказ 422, если подключение такого вида туда нельзя."""
-    try:
-        return core.provider_endpoint(kind, text, upstream, PROXIED_PATHS, LOCAL_HOSTS)
-    except ValueError as exc:
-        raise _bad(*exc.args) from None
-
-
-def check_sections(kind: str, wanted: list[str], s06: bool = False) -> list[str]:
-    import sections
-
-    try:
-        return core.provider_section_request(kind, wanted, s06, KINDS, NATIVE_SECTIONS, sections.SECTIONS)
-    except ValueError as exc:
-        raise _bad(*exc.args) from None
-
-
-# ---- общие действия (профиль и панель администратора) ------------------------
-
-def _checks():
-    return check_name, check_token, check_sections, check_base_url, admin_controls, _bad
-
-
-def _routes():
-    return _rules.shared, _rules.gateway, _check_cleaner, _rules.routed
-
-
-def create(user_id: int | None, body: ConnIn) -> dict:
-    import sections
-
-    return core.provider_create_connection(
-        state.DB, user_id, body, _checks(), _routes(),
-        (security.encrypt, upstream.is_allowed, clock.NOW, sections.set_sections), (log, get, out))
-
-
-def _address(base_url: str) -> tuple:
-    """Куда на самом деле идёт запрос: схема, хост, порт (с умолчанием) и путь."""
-    return core.provider_address(base_url, httpx.URL, upstream.DEFAULT_PORTS)
-
-
-def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
-    import sections
-
-    return core.provider_change_connection(
-        state.DB, (user_id, conn_id), body, (_checks(), _routes()), (sections, Connection),
-        (upstream.is_allowed, cleaner_route, _address, lambda token: security.encrypt(check_token(token))),
-        (log, get, out))
-
-
-def delete(user_id: int | None, conn_id: int) -> None:
-    import sections
-
-    core.provider_delete_connection(state.DB, user_id, conn_id, get, sections.settle_all, log)
+check_base_url = core.connection_validate_url
+check_sections = core.connection_validate_sections
+create = core.connection_create
+_address = core.connection_address
+patch = core.connection_update
+delete = core.connection_delete
 
 
 # ---- API профиля -------------------------------------------------------------
@@ -317,7 +176,7 @@ def _uid(request: Request) -> int:
 
 @router.get("")
 async def list_connections(request: Request):
-    return {"items": [out(c) for c in list_for(_uid(request))]}
+    return core.connection_cards(_uid(request))
 
 
 @router.post("", status_code=201)
@@ -340,9 +199,7 @@ def refused(conn: Connection, e: upstream.UpstreamRefused) -> HTTPException:
     return HTTPException(409, {"code": "refused", "message": upstream.refused_words(e, conn)})
 
 
-def check_reachable(conn: Connection) -> None:
-    """Подключение, убранное из списка, — 409 `refused` этими словами; прямое — 409 `direct`."""
-    core.provider_model_access(conn, dropped, refused, upstream.UpstreamRefused, HTTPException)
+check_reachable = core.connection_require_access
 
 
 async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
@@ -352,9 +209,7 @@ async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
     return await execute(core.provider_fetch_models(conn, slot))
 
 
-def model_items(data) -> list[dict]:
-    """Записи `data` списка моделей — `{"id"[, "context_length"]}`; прочее пропускается."""
-    return core.model_items(data, CONTEXT_FIELDS, chat_sampling.catalogue)
+model_items = core.connection_model_items
 
 
 async def _metadata(conn: Connection, model: str | None, items: list[dict] | None, timeout: int):
@@ -377,13 +232,4 @@ async def models(conn_id: int, request: Request):
 
 @router.get("/{conn_id}/token")
 async def get_token(conn_id: int, request: Request):
-    conn = get(_uid(request), conn_id)
-    # server_only, srvllm и адрес, который браузер сам не откроет, — тоже отказ: такое подключение
-    # было через сервер, пока адрес не убрали из списка, и его токен браузеру не предназначался
-    try:
-        result = core.provider_direct_token(conn, _direct_ok, token, (chat_url, models_url))
-    except upstream.UpstreamRefused as e:
-        raise refused(conn, e) from None
-    if result is None:
-        raise HTTPException(403, {"code": "proxied", "message": "токен подключения через сервер не выдаётся"})
-    return result
+    return core.connection_browser_token(_uid(request), conn_id)

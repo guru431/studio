@@ -67,7 +67,7 @@ type Call<'py> = (Option<Dict<'py>>, Option<Value<'py>>);
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn web_call_plan<'py>(
+pub(super) fn web_call_plan<'py>(
     name: &Value<'py>,
     arguments: &Value<'py>,
     kinds: &Value<'py>,
@@ -112,7 +112,7 @@ fn web_call_plan<'py>(
 }
 
 #[pyfunction]
-fn web_call_arguments<'py>(
+pub(super) fn web_call_arguments<'py>(
     kind: &Value<'py>,
     arguments: &Value<'py>,
     specs: &Dict<'py>,
@@ -137,7 +137,7 @@ fn web_call_arguments<'py>(
 }
 
 #[pyfunction]
-fn web_call_label(
+pub(super) fn web_call_label(
     kind: &Value<'_>,
     args: &Value<'_>,
     specs: &Dict<'_>,
@@ -199,7 +199,11 @@ pub(super) fn web_page_headers<'py>(
 }
 
 #[pyfunction]
-fn catalogue_setting(source: &str, books: &Value<'_>, env: &Value<'_>) -> PyResult<String> {
+pub(super) fn catalogue_setting(
+    source: &str,
+    books: &Value<'_>,
+    env: &Value<'_>,
+) -> PyResult<String> {
     if source != "jackett" && !books.contains(source)? {
         return Err(PyValueError::new_err(()));
     }
@@ -266,7 +270,7 @@ pub(crate) fn catalogue_items<'py>(source: &str, data: &Value<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn catalogue_store<'py>(
+pub(super) fn catalogue_store<'py>(
     searches: &Value<'py>,
     uid: &Value<'py>,
     rows: &Value<'py>,

@@ -43,41 +43,11 @@ class Entry:
     since: float
 
 
-def _entries() -> list[Entry]:
-    return core.card_collect()
-
-
-def _recent(table, column, model):
-    return core.card_samples(state.DB, table, column, model, RECENT)
-
-
-def typical(kind: str, model: "str | None") -> "float | None":
-    """Медиана длительности RECENT недавних готовых вида (и модели, где она в истории); нет истории — None."""
-    return core.card_median(kind, model, HISTORY, TYPICAL, clock.NOW, TYPICAL_SEC, _recent)
-
-
-def _minutes(entry: Entry) -> "int | None":
-    usual = typical(entry.kind, entry.model)
-    return core.activity_minutes(usual, clock.NOW(), entry.since) if usual is not None else None
-
-
-def status() -> dict:
-    """Один снимок на все задания. Медиана нужна только при наличии очереди."""
-    return core.card_status(_entries(), _minutes)
-
-
-def info(section: str, job_id: str) -> "dict | None":
-    """Очередь карты задания (`status`); не ждёт её — None. В цикле событий снимок один на шаг задачи: строки одного
-    запроса не пересчитывают очередь, следующий шаг (`call_soon`) — заново."""
-    return core.card_job_info(section, job_id)
-
-
-def _forget(tick: tuple) -> None:
-    global _TICK
-    if _TICK is tick:
-        _TICK = None
-
-
-def mark(item: dict, section: str, row) -> dict:
-    """Идущей записи раздела, что ждёт карту, — поле `card` (`info`); прочим — как есть."""
-    return core.card_mark(item, section, row, info)
+_entries = core.card_collect
+_recent = core.card_recent_rows
+typical = core.card_typical_time
+_minutes = core.card_minutes_left
+status = core.card_queue_status
+info = core.card_job_info
+_forget = core.card_forget_tick
+mark = core.card_mark_job

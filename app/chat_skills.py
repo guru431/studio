@@ -26,14 +26,12 @@ _mark = core.skill_mark
 apply = core.chat_apply_skill
 
 
-def view(row) -> "dict | None":
-    """Навык сообщения для страницы: {name, chars, parts} или None."""
-    return _mark(row["skill"])
+# Навык сообщения для страницы: {name, chars, parts} или None.
+view = core.chat_skill_view
 
 
 human = core.human_text
 
 
-def preview(uid: int, text: str, skill_id: "str | None") -> str:
-    """Текст сообщения для оценки заполнения контекста: с текстом навыка `skill_id`; незнакомый навык — `text`."""
-    return core.dialog_skill_preview(uid, text, skill_id, skills, HTTPException)
+# Текст сообщения для оценки заполнения контекста: с текстом навыка `skill_id`; незнакомый навык — `text`.
+preview = core.chat_skill_preview

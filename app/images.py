@@ -50,7 +50,6 @@
    остановки нет — срок считается от создания строки (`created`).
 """
 import asyncio
-import json
 import logging
 import os
 import secrets
@@ -231,11 +230,7 @@ def _photo_gateways(user_id: int):
     return iter(core.photo_gateways(sections.links(user_id, "photo")))
 
 
-def _photo_operation(user_id: int, format_: str, capability: str = "") -> tuple[Connection, str]:
-    choices = ((conn, model_options.for_section(conn, "photo")) for conn in _photo_gateways(user_id))
-    if choice := core.photo_choice(choices, format_, capability):
-        return choice
-    raise HTTPException(409, {"code": "no_gateway", "message": "настройте модель для этого действия в разделе «Фото»"})
+_photo_operation = core.photo_operation
 
 
 def _mask_allowed(conn: Connection, model: str) -> bool:
@@ -252,8 +247,7 @@ def _upscale_mode(conn: Connection, model: str) -> str | None:
 
 def _store(job: Job) -> None:
     """Состояние задания — в его строку истории (описаний и переводов в истории нет)."""
-    if core.photo_store(state.DB, job, TEXT_KINDS, RESTARTING):
-        push.job_finished("images", job.id)
+    core.photo_store_job(job)
 
 
 def _row(user_id: int, image_id: str):
@@ -264,8 +258,7 @@ def _row(user_id: int, image_id: str):
 def _out(row, with_chain=True) -> dict:
     """Запись ленты; цепочка промптов — только у одной записи (просмотр): в ленте — число шагов,
     иначе длинные цепочки раздули бы страницу и добавили запросов к базе на каждый шаг."""
-    out = core.photo_history_entry(row, JOBS, with_chain, clock.NOW, chains.of_image, chains.annotate)
-    return card.mark(out, "photo", row)
+    return core.photo_card(row, with_chain)
 
 
 def _status(job: Job) -> dict:
@@ -275,9 +268,7 @@ def _status(job: Job) -> dict:
 def recover() -> None:
     """После перезапуска идущих заданий нет (п. 10 шапки): картинка, прерванная впервые, — снова в очередь
     (`queued`, RESUMED), её поведёт resume; прочие прерванные — ошибка INTERRUPTED."""
-    count, again = core.photo_recover(state.DB, clock.NOW(), RESUME_SEC, INTERRUPTED, RESTARTING, RESUMED)
-    if count or again:
-        log.warning("картинки: прервано перезапуском — %d, повторю — %d", count, again)
+    core.photo_restart()
 
 
 def _route(conn, model):
@@ -289,10 +280,7 @@ def resume() -> None:
     """Старт службы (после recover и state.HTTP): строки, поставленные в повтор, — в память сразу (слот учётки
     занят, «Отменить» работает) и задачей на учётку по порядку ленты, как серия (п. 10 шапки). Модели больше нет
     среди отмеченных в разделе — ошибка INTERRUPTED."""
-    queues = core.photo_restore_queue(state.DB, JOBS, (RESUMED, ROUTE_CHANGED),
-                                      (chains.of_image, _photo_gateways, _upscale_mode, sections.resolve),
-                                      (_route, _mask_allowed, HTTPException), Job, clock.NOW)
-    core.photo_start_queues(queues)
+    core.photo_resume()
 
 
 def _cancel(job: Job) -> None:
@@ -338,12 +326,7 @@ def prepare_brush_mask(mask: bytes, image: bytes) -> bytes:
 
 @router.post("", status_code=202)
 async def create_job(request: Request):
-    try:
-        return await execute(core.photo_submit_series(request.state.user.id, request))
-    except UploadError as e:
-        raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    except (ValidationError, json.JSONDecodeError):
-        raise HTTPException(422, {"code": "input", "message": "проверьте промпт, модель, размер, seed и силу изменения"}) from None
+    return await execute(core.photo_submit_series(request.state.user.id, request))
 
 
 def _insert(job: Job, before: list[dict], strength: float | None, label, seed_supported: bool) -> None:
@@ -356,14 +339,7 @@ def _upscale_source(image: bytes, body: UpscaleIn) -> tuple[str, str]:
 
 @router.post("/upscales", status_code=202)
 async def create_upscale(request: Request):
-    try:
-        return await execute(core.photo_submit_upscale(request.state.user.id, request))
-    except ValidationError:
-        raise HTTPException(422, {"code": "input", "message": "Выберите режим и масштаб от 1 до 4"}) from None
-    except UploadError as e:
-        raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    except JobError:
-        raise HTTPException(400, {"code": "image", "message": "Нужен PNG, JPEG или WebP до 16 Мп"}) from None
+    return await execute(core.photo_submit_upscale(request.state.user.id, request))
 
 
 # MCP files already belong to section history. Project them into the photo feed without copying them.
@@ -403,18 +379,13 @@ async def list_images(request: Request, before: "float | None" = None,
 
 @router.post("/descriptions", status_code=202)
 async def create_description(request: Request):
-    try:
-        return await execute(core.photo_submit_description(request.state.user.id, request))
-    except UploadError as e:
-        raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
+    return await execute(core.photo_submit_description(request.state.user.id, request))
 
 
 def _text_status(job_id: str, request: Request, kind: str):
     """Статус описания или перевода; готовый текст — в этом же ответе и в повторах, пока страница не
     подтвердит получение (_text_received) или не пройдёт TEXT_KEEP_SEC от первой выдачи."""
-    _prune()
-    return core.gallery_text_status(JOBS.get(job_id), request.state.user.id, kind, clock.NOW, TEXT_WORDS,
-                                    (HTTPException, _status, JSONResponse))
+    return core.photo_prompt_status(job_id, request, kind)
 
 
 def _text_received(job_id: str, request: Request, kind: str) -> Response:
@@ -460,8 +431,7 @@ async def current_text(request: Request):
     """Раздел «Фото» при открытии (перезагрузка, PWA выгружена, «Открыть» в «В работе») — своё идущее или готовое
     текстовое задание, чтобы показать его окно; сам текст — обычным опросом …/descriptions|translations/<id>.
     Нет — `{}`."""
-    job = text_job(request.state.user.id)
-    return {} if job is None else _status(job) | {"source_media_id": job.source_media_id}
+    return core.photo_active_prompt(request.state.user.id)
 
 
 @router.post("/release")
@@ -471,27 +441,19 @@ async def release_card(request: Request):
 
 
 async def _release_before(deadline, operation, *args):
-    if asyncio.get_running_loop().time() >= deadline:
-        raise TimeoutError
-    async with asyncio.timeout_at(deadline):
-        return await operation(*args)
+    return await execute(core.photo_release_before(deadline, operation, args))
 
 
 @router.get("/{image_id}")
 async def image_status(image_id: str, request: Request):
-    uid = request.state.user.id
-    remote = _mcp_photo_row(uid, image_id, status=True)
-    return _mcp_photo_out(remote) if remote else _out(_row(uid, image_id))
+    return core.gallery_item_status(request.state.user.id, image_id, False)
 
 
 @router.get("/{image_id}/variants")
 async def variants(image_id: str, request: Request):
     """«Варианты» просмотра (п. 9 шапки): свои готовые с файлом — из того же исходника (кроме этой) и
     сделанные из этой; новые сверху, не больше VARIANTS_MAX в каждом ряду."""
-    uid = request.state.user.id
-    remote = _mcp_photo_row(uid, image_id)
-    row = remote if remote else _row(uid, image_id)
-    return core.gallery_variants(state.DB, uid, image_id, row, bool(remote), VARIANTS_MAX, _out)
+    return core.photo_variants_request(request.state.user.id, image_id)
 
 
 @router.post("/{job_id}/cancel")
@@ -504,10 +466,7 @@ async def cancel_job(job_id: str, request: Request):
 @router.delete("/{image_id}", status_code=204)
 async def delete_image(image_id: str, request: Request):
     """Кончившаяся картинка — в корзину (`deleted`, trash.py); строка и файлы — до `purge`."""
-    uid = request.state.user.id
-    if core.photo_delete_record(state.DB, uid, image_id, JOBS, TERMINAL,
-                                (_mcp_photo_row, _mcp_photo_out, _row, clock.NOW), HTTPException):
-        log.info("картинка %s: в корзине", image_id[:8])
+    core.photo_trash_request(request.state.user.id, image_id)
     return Response(status_code=204)
 
 

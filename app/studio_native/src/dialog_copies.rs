@@ -129,7 +129,7 @@ fn check_cleaner(app: &Obj<'_>, uid: &Obj<'_>, row: &Obj<'_>) -> PyResult<()> {
 /// Проверки источника и копирование выполняются без ожидания между чтением и записью.
 /// При вставке нужна незапертая история, при ветвлении наследуется её защита.
 #[pyfunction]
-fn dialog_branch<'py>(
+pub(super) fn dialog_branch<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat_id: &Obj<'py>,

@@ -92,7 +92,7 @@ fn desktop_package_info(py: Python<'_>, path: PathBuf, size: u64) -> PyResult<Di
 }
 
 #[pyfunction]
-fn desktop_package<'py>(
+pub(super) fn desktop_package<'py>(
     path: &Obj<'py>,
     limit: u64,
     read: &Obj<'py>,
@@ -122,7 +122,10 @@ fn desktop_package<'py>(
 }
 
 #[pyfunction]
-fn android_package<'py>(apk: &Obj<'py>, read: &Obj<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
+pub(super) fn android_package<'py>(
+    apk: &Obj<'py>,
+    read: &Obj<'py>,
+) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
     let py = apk.py();
     let result = (|| -> PyResult<_> {
         let path = apk.call_method("resolve", (), Some(&obj!(py,"strict"=>true)))?;

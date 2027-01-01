@@ -24,7 +24,7 @@ type Upload<'py> = (String, String, Option<u64>, Obj<'py>);
 type Source<'py> = (Upload<'py>, Triple<'py>, Obj<'py>);
 type Part<'py> = (Bound<'py, PyBytes>, u16, Option<&'static str>, D<'py>);
 
-fn service(py: Python<'_>, recording: bool) -> PyResult<Obj<'_>> {
+pub(super) fn service(py: Python<'_>, recording: bool) -> PyResult<Obj<'_>> {
     Ok(py
         .import(if recording { "transcripts" } else { "speeches" })?
         .into_any())
@@ -213,7 +213,7 @@ pub(super) fn audio_cancel_item<'py>(
 }
 
 #[pyfunction]
-fn media_trash_item(db: &Obj<'_>, uid: i64, id: &Obj<'_>, module: &str) -> PyResult<()> {
+pub(super) fn media_trash_item(db: &Obj<'_>, uid: i64, id: &Obj<'_>, module: &str) -> PyResult<()> {
     let app = match module {
         "transcripts" | "speeches" | "ocr" => db.py().import(module)?,
         _ => return Err(PyValueError::new_err("media section")),
@@ -231,7 +231,7 @@ fn media_trash_item(db: &Obj<'_>, uid: i64, id: &Obj<'_>, module: &str) -> PyRes
 }
 
 #[pyfunction]
-fn recording_request<'py>(uid: i64, request: &Obj<'py>) -> PyResult<Source<'py>> {
+pub(super) fn recording_request<'py>(uid: i64, request: &Obj<'py>) -> PyResult<Source<'py>> {
     let app = service(request.py(), true)?;
     let selection = app
         .getattr("mcp_sections")?
@@ -351,7 +351,7 @@ pub(super) fn recording_length(job: &Obj<'_>, seconds: &Obj<'_>) -> PyResult<()>
 }
 
 #[pyfunction]
-fn recording_read_source<'py>(
+pub(super) fn recording_read_source<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,
@@ -394,7 +394,11 @@ fn recording_read_result<'py>(file: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn speech_read_part<'py>(job: &Obj<'py>, index: &Obj<'py>, error: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn speech_read_part<'py>(
+    job: &Obj<'py>,
+    index: &Obj<'py>,
+    error: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     let Some(part) = speech_current_part(job, index)? else {
         return Err(PyErr::from_value(error.call1((
             404,

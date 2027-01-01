@@ -41,27 +41,11 @@ RETIRED: set[asyncio.Task] = set()
 
 
 async def _retire(client: httpx.AsyncClient) -> None:
-    try:
-        await clock.SLEEP(PINNED_GRACE_SEC)
-    finally:
-        await client.aclose()
+    await execute(core.service_retire_client(client))
 
 
-def pinned_http(pem: str) -> httpx.AsyncClient:
-    """Клиент, доверяющий ровно этому сертификату (`upstream.pinned_context`); тот же PEM — тот же клиент."""
-    import upstream                      # upstream импортирует state
-
-    def running():
-        try:
-            return asyncio.get_running_loop()
-        except RuntimeError:
-            raise upstream.UpstreamRefused("для смены сертификата нужен цикл событий") from None
-
-    client = core.pinned_client(pem, PINNED, RETIRED, PINNED_MAX,
-                                lambda value: _http(upstream.pinned_context(value)), running, _retire)
-    if client is None:
-        raise upstream.UpstreamRefused("слишком много одновременных смен сертификата")
-    return client
+#: Клиент, доверяющий ровно этому сертификату (`upstream.pinned_context`), тот же PEM — тот же клиент.
+pinned_http = core.service_pinned_client
 
 
 async def close_pinned() -> None:

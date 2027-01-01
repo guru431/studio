@@ -113,11 +113,7 @@ class HistoryQuery(BaseModel):
 
 async def history(uid, hidden, limit, offset=0, ident="", queues=None):
     """Read only task metadata. Finished rows are not restricted to the notification window."""
-    by_section = core.board_queues(state.DB, uid, hidden, ident, HISTORY_TABLES, queues, offset + limit)
-    media_items = []
-    if "media" not in hidden:
-        media_items = await asyncio.to_thread(_workbench_items, uid, 0, ident, queues)
-    return core.job_history(by_section, media_items, offset, limit)
+    return await execute(core.board_history_entries(uid, hidden, limit, offset, ident, queues))
 
 
 def _history_result(uid, item):

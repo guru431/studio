@@ -36,47 +36,19 @@ class Settings(BaseModel):
     lang: Lang | None = None             # язык интерфейса устройства; нет — прежний язык сессии (`session_lang`)
 
 
-def pick(text: str | dict[str, str], lang: str) -> str:
-    """Текст уведомления на языке устройства: строка — одна на все языки, словарь — по языку (нет — русский).
-    Пользовательские имена (компьютер, проект) входят в текст как есть, без перевода."""
-    return core.notice_text(text, lang, LANGS[0])
+#: Текст уведомления на языке устройства: строка — одна на все языки, словарь — по языку (нет — русский).
+#: Пользовательские имена (компьютер, проект) входят в текст как есть, без перевода.
+pick = core.ntfy_pick
 
+#: Язык, когда страница его не прислала (служебный работник, вкладка прежней выкладки): уже сохранённый у ntfy
+#: или push этой сессии, иначе русский.
+session_lang = core.ntfy_session_lang
 
-def session_lang(digest: str) -> str:
-    """Язык, когда страница его не прислала (служебный работник, вкладка прежней выкладки): уже сохранённый у ntfy
-    или push этой сессии, иначе русский."""
-    return core.notify_language(state.DB, digest, LANGS[0])
-
-
-def set_session_lang(digest: str, lang: str) -> None:
-    """Язык интерфейса устройства сменился — уведомления сессии на нём (`PATCH /api/me` `notify_lang`)."""
-    core.notify_set_language(state.DB, digest, lang)
-
-
-def check_server(value: str) -> str:
-    # push загружается раньше connections: upstream нужен только при обращении, не при импорте.
-    import upstream
-
-    try:
-        url = core.ntfy_server(value, httpx.URL, upstream.is_allowed)
-    except (httpx.InvalidURL, UnicodeError, ValueError):
-        url = None
-    if url is None:
-        raise HTTPException(422, {"code": "ntfy_server", "message": "укажите HTTPS-сервер ntfy из списка администратора, без пути"})
-    return url
-
-
-def settings(user_id: int, digest: str) -> dict:
-    return core.notify_device(state.DB, user_id, digest, DEFAULT_SERVER)
-
-
-def save(user_id: int, digest: str, body: Settings) -> dict:
-    updated = core.ntfy_save_device(state.DB, user_id, digest, body, clock.NOW(), DEFAULT_SERVER,
-                                    (check_server, security.encrypt, session_lang))
-    if updated is None:
-        raise HTTPException(401, {"code": "login", "message": "сессия завершена"})
-    log.info("пользователь %d: настройки ntfy сохранены", user_id)
-    return updated
+#: Язык интерфейса устройства сменился — уведомления сессии на нём (`PATCH /api/me` `notify_lang`).
+set_session_lang = core.ntfy_set_session_lang
+check_server = core.ntfy_checked_server
+settings = core.ntfy_device_settings
+save = core.ntfy_apply
 
 
 async def _send(row, body: str | dict[str, str], href: str, title: str | dict[str, str]) -> None:

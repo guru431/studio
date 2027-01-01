@@ -1,6 +1,5 @@
 """Run the pinned video tools in the Studio media container, which has no external network interface."""
 import asyncio
-import secrets
 import os
 import shutil
 import signal
@@ -53,21 +52,11 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
 
 def partial_files(source, dest, control, limit):
     """Retain only resumable pieces until the original job expires, never as library entries."""
-    def copy(file, target, remaining):
-        return core.worker_resume_file(file, target, remaining, dest.parent, control, spool, shutil.disk_usage)
-
-    core.worker_copy_parts(source, dest, spool.files(source), limit, copy)
+    core.worker_partial_files(source, dest, control, limit)
 
 
 def download_archives(path, job, entries):
-    def partial(folder):
-        partial_files(spool.work(folder) / "partial", spool.work(path) / "output", path, spool.OUTPUT_MAX)
-
-    completed = core.worker_history(path, job, spool.jobs(path.parent), spool.read, spool.status,
-                                    lambda folder: (folder / "purge").exists(), partial)
-    contents = core.worker_download_records(
-        completed, entries, lambda asset: library.file_path(path.parent, job["owner"], asset).is_file())
-    return core.worker_archive_files(path, contents)
+    return core.worker_download_archives(path, job, entries, spool, library)
 
 
 def archive_limits():
@@ -85,16 +74,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
 
 
 async def proxy_socket(path):
-    clients = set()
-    service_key = secrets.token_urlsafe(32)
-
-    async def accept(reader, writer):
-        await execute(core.worker_forward_client(clients, path, service_key, reader, writer))
-
-    server = await asyncio.start_server(accept, "127.0.0.1", 0)
-    server.tunnels = clients
-    server.service_key = service_key
-    return server
+    return await execute(core.worker_proxy_socket(path))
 
 
 async def job_services(path, proxy, service_key):
@@ -103,22 +83,14 @@ async def job_services(path, proxy, service_key):
 
 async def job_allowed(path):
     """True for an active owner, False for a revoked job, None while Studio is offline."""
-    try:
-        async with asyncio.timeout(3):
-            return await execute(core.worker_broker_request(path, None)) == b"1"
-    except (OSError, EOFError, TimeoutError):
-        return None
+    return await execute(core.worker_job_allowed(path))
 
 
 def output_paths(path):
     return core.worker_outputs(path, spool)
 
 
-def prepare_sources(path, job):
-    def copy(source, target):
-        return core.worker_input_file(source, target, path / "cancel", shutil.disk_usage, spool.DISK_FLOOR)
-
-    core.worker_stage_sources(path, job, spool, library, copy)
+prepare_sources = core.worker_prepare_sources
 
 
 class Job:
@@ -140,11 +112,7 @@ class Job:
                                                      (index, count), sandbox))
 
     async def process(self):
-        try:
-            data = spool.read(self.path / "job.json")
-            await self._process(data)
-        except Exception as error:  # contain a broken job without stopping the worker's other services
-            core.worker_failed_job(self, error, spool, time.time())
+        await execute(core.worker_process_request(sys.modules[__name__], self))
 
     async def _process(self, data):
         await execute(core.worker_run_job(
@@ -160,11 +128,7 @@ def reap(root, *, startup=False):
 
 
 async def main():
-    root = spool.root()
-    queue = core.WorkerSupervisor(root, environment(root), spool, time, reap)
-    stop = asyncio.Event()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-    await execute(core.worker_run_services(sys.modules[__name__], root, queue, stop))
+    await execute(core.worker_startup(sys.modules[__name__]))
 
 
 if __name__ == "__main__":

@@ -21,7 +21,6 @@ import chat_projects
 import clock
 import forms
 import media
-import lock_policy
 from starlette.concurrency import iterate_in_threadpool
 import media_broker
 import media_library as library
@@ -96,10 +95,7 @@ def stop_user(uid, *, purge=False):
     core.media_signal_stop(uid, purge, spool, BROKER, library.purge)
 
 
-def relative(name):
-    if not core.library_path(name):
-        fail(422, "name", "Недопустимое имя файла или папки")
-    return PurePosixPath(name)
+relative = core.workbench_relative
 
 
 def continuation(path):
@@ -122,12 +118,7 @@ async def list_presets(request: Request):
 
 @router.post("/presets", status_code=201)
 async def save_preset(request: Request):
-    try:
-        body = EditPreset.model_validate_json(await forms.read_body(request, 8192))
-    except ValidationError:
-        fail(422, "input", "Проверьте имя и параметры пресета")
-    return presets.save(request.state.user.id, PRESET_SECTION,
-                        body.name, body.model_dump(exclude={"name"}, mode="json"))
+    return await execute(core.workbench_settings_form(request, True))
 
 
 @router.delete("/presets/{preset_id}", status_code=204)
@@ -141,16 +132,12 @@ async def capabilities():
 
 @router.get("")
 async def get_capabilities(request: Request):
-    personal = media_proxy.unseal(media_proxy.personal_sealed(request.state.user.id))
-    return {**await capabilities(), "personal_proxy": media_proxy.address(personal)}
+    return await execute(core.workbench_owner_settings(request.state.user.id))
 
 
 @router.put("/youtube-cookies", status_code=204)
 async def save_youtube_cookies(request: Request):
-    data = await forms.read_body(request, spool.COOKIE_MAX)
-    auth.recheck(request)
-    operations.check(request.state.user.id)
-    media_proxy.save_youtube_cookies(request.state.user.id, data)
+    await execute(core.workbench_store_settings(request, True))
 
 
 @router.delete("/youtube-cookies", status_code=204)
@@ -160,8 +147,7 @@ async def delete_youtube_cookies(request: Request):
 
 @router.put("/proxy")
 async def save_proxy(request: Request):
-    url = await media_proxy.read_url(request)
-    return {"personal_proxy": media_proxy.save_personal(request.state.user.id, url)}
+    return await execute(core.workbench_store_settings(request, False))
 
 
 class BudgetIn(BaseModel):
@@ -182,11 +168,7 @@ class LibraryChange(BaseModel):
     ids: list[str] = Field(default_factory=list, max_length=100)
 
 
-def library_root():
-    path = spool.root()
-    if path is None:
-        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
-    return path
+library_root = core.workbench_library_root
 
 
 @router.get("/library")
@@ -201,18 +183,12 @@ async def change_library(request: Request, body: LibraryChange):
 
 @router.get("/library/zip")
 async def download_selection(request: Request, item: list[str] = Query(min_length=1, max_length=100)):
-    root, uid = library_root(), request.state.user.id
-    files = await asyncio.to_thread(core.library_zip_request, root, uid, item)
-    return StreamingResponse(_archive(request, files), media_type="application/zip",
-                             headers={"Cache-Control": "private, no-store",
-                                      "Content-Disposition": media.disposition("media.zip")})
+    return await execute(core.workbench_library_response(request, item, None))
 
 
 @router.get("/library/{ident}")
 async def download_asset(ident: str, request: Request, preview: bool = False):
-    target, fields = await asyncio.to_thread(core.library_asset_request, library_root(), request.state.user.id,
-                                            ident, preview)
-    return FileResponse(target, **fields)
+    return await execute(core.workbench_library_response(request, ident, preview))
 
 
 @router.get("/jobs")
@@ -222,10 +198,7 @@ async def list_jobs(request: Request):
 
 @router.get("/updates/{kind}")
 async def updates(kind: Literal["download", "edit"]):
-    try:
-        return await execute(core.workbench_updates(kind))
-    except (httpx.HTTPError, KeyError, TypeError, ValueError):
-        fail(502, "media_updates", "Не удалось проверить обновления")
+    return await execute(core.workbench_updates(kind))
 
 
 async def check_library(request, path, sources=()):
@@ -236,14 +209,10 @@ def check_queue(path, uid, inputs=0):
     core.workbench_queue(path, uid, inputs)
 
 
-def stage(folder, job, *, phase="uploading"):
-    core.worker_stage(folder, job, phase, spool, media_proxy.youtube_cookies, fail, _job_metadata)
-    return describe(folder, job)
+stage = core.workbench_stage_request
 
 
-def limits(download, confirmed):
-    if error := core.media_confirm(download, confirmed, os.environ):
-        fail(*error)
+limits = core.workbench_check_limits
 
 
 @router.post("/jobs", status_code=201)
@@ -262,46 +231,29 @@ def uploading(path):
 
 @router.put("/jobs/{ident}/input", status_code=204)
 async def upload(ident: str, request: Request):
-    def filename():
-        return relative(unquote(request.headers.get("x-studio-filename", "")))
-
-    await execute(core.workbench_upload_input(request, ident, filename))
+    await execute(core.workbench_receive_file(request, ident))
     return Response(status_code=204)
 
 
 @router.post("/jobs/{ident}/start")
 async def start(ident: str, request: Request):
-    operations.check(request.state.user.id)
-    path, job = owned(request, ident)
-    core.media_start_job(path, job, spool, uploading, lambda: any(spool.files(spool.work(path) / "inputs")),
-                         HTTPException)
-    return describe(path, job)
+    return core.workbench_start_job(request, ident)
 
 
 @router.get("/jobs/{ident}")
 async def get_job(ident: str, request: Request, offset: int = 0):
-    path, job = owned(request, ident)
-    return await asyncio.to_thread(describe, path, job, details=True, offset=max(0, offset))
+    return await execute(core.workbench_status_request(request, ident, offset))
 
 
 @router.delete("/jobs/{ident}", status_code=204)
 async def stop(ident: str, request: Request, uploading_only: bool = False):
-    path, _ = owned(request, ident)
-    core.media_stop_job(path, uploading_only, STAGED, spool, BROKER)
+    core.workbench_stop_job(request, ident, uploading_only)
     return Response(status_code=204)
 
 
 @router.get("/jobs/{ident}/result")
 async def result(ident: str, request: Request, file: int | None = None, changed: bool = False):
-    job, archive, contents = await execute(core.workbench_download_result(request, ident, file, changed))
-    if archive:
-        return StreamingResponse(_archive(request, contents),
-                                 media_type="application/zip",
-                                 headers=core.media_result_headers("media.zip", True))
-    target, size, headers = contents
-    return media.ranged_file(target, size, "application/octet-stream", request, headers,
-                             lambda: lock_policy.stream_live(request.state.digest, job["owner"], {"media"}),
-                             opener=spool.open_regular)
+    return await execute(core.workbench_result_response(request, ident, file, changed))
 
 
 def result_asset(path, names, file):
@@ -320,9 +272,7 @@ def result_bytes(path):
     return stream(core.workbench_result_bytes(path))
 
 
-def finished_file(request, ident, file):
-    path, _ = owned(request, ident)
-    return result_asset(path, core.workbench_results(path, spool, True, fail), file)
+finished_file = core.workbench_finished_file
 
 
 @router.post("/jobs/{ident}/result/{file}/send", status_code=201)
@@ -335,7 +285,4 @@ async def transcribe(ident: str, file: int, request: Request):
     return await execute(core.workbench_transcribe_result(request, ident, file))
 
 
-def _archive(request, entries):
-    uid = request.state.user.id
-    chunks = media._zip(entries, media.user_zone(uid), strict=True, opener=spool.open_regular)
-    return stream(core.media_archive_chunks(chunks, iterate_in_threadpool, request, uid, None))
+_archive = core.workbench_archive_chunks

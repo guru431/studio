@@ -7,7 +7,6 @@ import warnings
 
 from PIL import Image, ImageOps
 
-import upload_parts
 from studio_native import core, execute
 
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -28,18 +27,12 @@ class UploadError(ValueError):
 
 
 def decode_form(raw, content_type, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD):
-    _, parts = upload_parts.parse(raw, content_type, f"файлом {file_fields[0]}", UploadError)
-    try:
-        return core.image_fields(parts, extra_files, file_fields, max_upload, MAX_UPLOAD)
-    except ValueError as exc:
-        raise UploadError(*exc.args) from None
+    return core.form_image_parts(raw, content_type, extra_files, file_fields, max_upload)
 
 
 def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
     """Decode before queueing; strip metadata and apply EXIF orientation."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", Image.DecompressionBombWarning)
-        return core.image_normalized(raw, max_pixels, fit, MAX_PIXELS, ImageOps.exif_transpose, UploadError)
+    return core.image_upload_normalize(raw, max_pixels, fit)
 
 
 image_size = core.image_dimensions
@@ -47,9 +40,7 @@ image_size = core.image_dimensions
 
 def prepare_mask(raw, source):
     """A nonempty grayscale PNG matching the normalized source, without resizing."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", Image.DecompressionBombWarning)
-        return core.image_mask_input(raw, source, image_size, UploadError)
+    return core.image_upload_mask(raw, source)
 
 
 restrict_edit = core.photo_merge_mask

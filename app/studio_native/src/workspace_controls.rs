@@ -9,7 +9,11 @@ use pyo3::types::{PyBool, PyDict, PyTuple};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn workspace_require_engine(link: &Obj<'_>, engine: &str, refuse: &Obj<'_>) -> PyResult<()> {
+pub(super) fn workspace_require_engine(
+    link: &Obj<'_>,
+    engine: &str,
+    refuse: &Obj<'_>,
+) -> PyResult<()> {
     let hello = if link.is_none() {
         link.clone()
     } else {
@@ -22,7 +26,7 @@ fn workspace_require_engine(link: &Obj<'_>, engine: &str, refuse: &Obj<'_>) -> P
 }
 
 #[pyfunction]
-fn workspace_require_feature(
+pub(super) fn workspace_require_feature(
     link: &Obj<'_>,
     engine: Option<&str>,
     feature: &str,
@@ -59,7 +63,7 @@ fn workspace_require_feature(
 }
 
 #[pyfunction]
-fn workspace_identifier<'py>(
+pub(super) fn workspace_identifier<'py>(
     value: &Obj<'py>,
     project: bool,
     refuse: &Obj<'py>,
@@ -100,7 +104,11 @@ pub(super) fn workspace_check_turn(
 }
 
 #[pyfunction]
-fn workspace_mirror_support(link: &Obj<'_>, capability: &str, discovery: bool) -> PyResult<bool> {
+pub(super) fn workspace_mirror_support(
+    link: &Obj<'_>,
+    capability: &str,
+    discovery: bool,
+) -> PyResult<bool> {
     if !link.is_truthy()? {
         return Ok(false);
     }

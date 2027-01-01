@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn dialog_share_owner(
+pub(super) fn dialog_share_owner(
     request: &Obj<'_>,
     section: &Obj<'_>,
     auth: &Obj<'_>,
@@ -34,7 +34,7 @@ fn dialog_share_owner(
 }
 
 #[pyfunction]
-fn dialog_agent_owner(
+pub(super) fn dialog_agent_owner(
     request: &Obj<'_>,
     aid: &Obj<'_>,
     own: &Obj<'_>,
@@ -52,7 +52,7 @@ fn dialog_agent_owner(
 }
 
 #[pyfunction]
-fn dialog_share_detail<'py>(
+pub(super) fn dialog_share_detail<'py>(
     agent: &Obj<'py>,
     kind: &Obj<'py>,
     sections: &Obj<'py>,
@@ -65,7 +65,7 @@ fn dialog_share_detail<'py>(
 }
 
 #[pyfunction]
-fn dialog_share_notice<'py>(
+pub(super) fn dialog_share_notice<'py>(
     data: &Obj<'py>,
     other: &Obj<'py>,
     unavailable: &Obj<'py>,
@@ -95,7 +95,7 @@ fn dialog_share_days<'py>(days: &Obj<'py>, choices: &Obj<'py>) -> PyResult<Obj<'
 }
 
 #[pyfunction]
-fn dialog_share_open<'py>(
+pub(super) fn dialog_share_open<'py>(
     row: &Obj<'py>,
     pin: &Obj<'py>,
     verify: &Obj<'py>,
@@ -124,7 +124,7 @@ fn dialog_share_open<'py>(
 }
 
 #[pyfunction]
-fn dialog_visible_connection<'py>(
+pub(super) fn dialog_visible_connection<'py>(
     uid: &Obj<'py>,
     ident: &Obj<'py>,
     get: &Obj<'py>,
@@ -218,7 +218,11 @@ pub(super) fn dialog_project_deletable(
 }
 
 #[pyfunction]
-fn knowledge_disabled_source(src: &Obj<'_>, shared: &Obj<'_>, blocked: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn knowledge_disabled_source(
+    src: &Obj<'_>,
+    shared: &Obj<'_>,
+    blocked: &Obj<'_>,
+) -> PyResult<bool> {
     if src.is_none() {
         return Ok(false);
     }

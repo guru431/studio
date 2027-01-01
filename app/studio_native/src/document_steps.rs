@@ -5,7 +5,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn office_request(
+pub(super) fn office_request(
     suffix: &str,
     target: &str,
     size: usize,

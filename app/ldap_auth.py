@@ -49,42 +49,19 @@ class SettingsIn(BaseModel):
     admin_password: str = Field(max_length=1024, repr=False)
 
 
-def configuration() -> tuple[dict, bool]:
-    return core.directory_config(state.DB, os.environ, security.decrypt, InvalidToken)
-
-
-def public_settings() -> dict:
-    return core.directory_view(*configuration())
-
-
+configuration = core.ldap_configuration
+public_settings = core.ldap_public_settings
 prepare = core.directory_prepare
-
-
-def _connection_settings(config: dict) -> Settings:
-    return core.ldap_connection(config, Settings)
-
-
-def settings() -> Settings:
-    return core.directory_settings_active(configuration(), _connection_settings, Unavailable)
-
-
-def configured() -> bool:
-    try:
-        settings()
-    except Unavailable:
-        return False
-    return True
+_connection_settings = core.ldap_client_settings
+settings = core.ldap_active_settings
+configured = core.ldap_configured
 
 
 async def query(action, *args):
     return await execute(core.directory_query(action, args))
 
 
-def check(config: dict) -> None:
-    cfg = _connection_settings(config)
-    with _service(cfg) as conn:
-        if not core.directory_locations(conn, cfg, NETWORK_SEC, BASE, NO_ATTRIBUTES, (build_control, DOMAIN_SCOPE)):
-            raise Unavailable()
+check = core.ldap_check_service
 
 
 @contextmanager
@@ -109,40 +86,15 @@ def _service(cfg: Settings):
         raise Unavailable() from None
 
 
-def _search(conn: Connection, cfg: Settings, selector: str, limit: int) -> set[str]:
-    found = core.directory_find(conn, cfg, selector, limit, NETWORK_SEC, (build_control, DOMAIN_SCOPE))
-    if found is None:
-        raise Unavailable()
-    return found
+_search = core.ldap_search
 
-
-def find_user(cfg: Settings, login: str) -> str | None:
-    """Resolve one eligible directory identity for an administrator's explicit binding."""
-    with _service(cfg) as conn:
-        return core.directory_identity_lookup(conn, cfg, login, _search)
-
-
-def _find_guid(cfg: Settings, guid: str):
-    with _service(cfg) as conn:
-        return _search(conn, cfg, core.ldap_guid_filter(guid), 1)
-
-
-def _verify_bind(cfg: Settings, identity: str, password: str):
-    with _connection(cfg, identity, password):
-        pass
-
-
-def verify(cfg: Settings, guid: str, password: str) -> bool:
-    return core.directory_verify(cfg, guid, password)
-
-
-def eligible(cfg: Settings, guids: list[str]) -> set[str]:
-    with _service(cfg) as conn:
-        return core.directory_eligible(conn, cfg, guids, _search)
-
-
-def linked_active():
-    return core.directory_enabled_accounts(state.DB)
+#: Resolve one eligible directory identity for an administrator's explicit binding.
+find_user = core.ldap_find_user
+_find_guid = core.ldap_find_guid
+_verify_bind = core.ldap_verify_bind
+verify = core.directory_verify
+eligible = core.ldap_eligible
+linked_active = core.ldap_linked_accounts
 
 async def _apply_revocation(rows, saved: bytes | None = None) -> None:
     with ExitStack() as barriers:
@@ -154,9 +106,7 @@ async def sync_access() -> None:
 
 
 async def save(config: dict) -> dict:
-    revoked = [] if config["enabled"] else linked_active()
-    await _apply_revocation(revoked, security.encrypt(core.json_encode(config)))
-    return public_settings()
+    return await execute(core.ldap_save_config(config))
 
 
 async def watch() -> None:

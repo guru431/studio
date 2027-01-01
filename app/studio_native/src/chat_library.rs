@@ -135,7 +135,7 @@ pub(super) fn shared_dialog<'py>(title: &Value<'py>, messages: &Value<'py>) -> P
 }
 
 #[pyfunction]
-fn library_text<'py>(text: &Value<'py>, required: bool) -> PyResult<Value<'py>> {
+pub(super) fn library_text<'py>(text: &Value<'py>, required: bool) -> PyResult<Value<'py>> {
     let raw = text
         .extract::<&str>()
         .map_err(|_| PyValueError::new_err("bad character"))?;

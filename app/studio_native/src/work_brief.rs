@@ -389,7 +389,7 @@ fn work_collect_package(
 }
 
 #[pyfunction]
-fn work_lookup(
+pub(super) fn work_lookup(
     conn: &Obj<'_>,
     uid: i64,
     bases: &Obj<'_>,

@@ -74,7 +74,7 @@ pub(super) fn dispatch_frame(
 }
 
 #[pyfunction]
-fn stop_pending(pending: &Dict<'_>, offline: &Value<'_>) -> PyResult<()> {
+pub(super) fn stop_pending(pending: &Dict<'_>, offline: &Value<'_>) -> PyResult<()> {
     for fut in pending.values() {
         if !fut.call_method0("done")?.is_truthy()? {
             fut.call_method1("set_exception", (offline.call0()?,))?;
@@ -85,7 +85,12 @@ fn stop_pending(pending: &Dict<'_>, offline: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn watch_queue(watchers: &Dict<'_>, key: &Value<'_>, queue: &Value<'_>, add: bool) -> PyResult<()> {
+pub(super) fn watch_queue(
+    watchers: &Dict<'_>,
+    key: &Value<'_>,
+    queue: &Value<'_>,
+    add: bool,
+) -> PyResult<()> {
     if let Some(queues) = watchers.get_item(key)? {
         let queues = queues.cast::<PySet>()?;
         if add {
@@ -103,7 +108,7 @@ fn watch_queue(watchers: &Dict<'_>, key: &Value<'_>, queue: &Value<'_>, add: boo
 }
 
 #[pyfunction]
-fn queue_event(
+pub(super) fn queue_event(
     watchers: &Dict<'_>,
     key: &Value<'_>,
     queue: &Value<'_>,

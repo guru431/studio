@@ -3,7 +3,7 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn screen_session<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn screen_session<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT u.screen_lock, u.screen_lock_sections, u.screen_lock_timeout, u.disabled, s.seen, \
         s.expires, s.user_id FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.digest = \
@@ -73,7 +73,7 @@ pub(super) fn account_timezone<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<O
 }
 
 #[pyfunction]
-fn screen_seen<'py>(db: &Obj<'py>, value: &Obj<'py>, digest: &Obj<'py>) -> PyResult<()> {
+pub(super) fn screen_seen<'py>(db: &Obj<'py>, value: &Obj<'py>, digest: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE sessions SET seen = ?, active = COALESCE(?, active) WHERE digest = \
         ?",

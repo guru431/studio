@@ -12,6 +12,5 @@ PARSER = MarkdownIt("commonmark").disable(["emphasis", "balance_pairs", "fragmen
 WEB_FILENAME = re.compile(r"\.(?:html?|svg)(?=$|[)\s`])", re.IGNORECASE)
 
 
-def collect(answer, requested=""):
-    """Only completed, named file blocks or complete web documents are materialized. Ordinary snippets stay in chat."""
-    return core.chat_answer_files(answer, requested)
+# Only completed, named file blocks or complete web documents are materialized. Ordinary snippets stay in chat.
+collect = core.chat_collect_files

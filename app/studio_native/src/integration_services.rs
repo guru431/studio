@@ -14,6 +14,7 @@ mod rpc;
 mod sections;
 mod sockets;
 mod sources;
+pub(super) use file_rpc::file_rpc_handle;
 
 type Reply = PyResult<Value>;
 

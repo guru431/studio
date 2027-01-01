@@ -373,7 +373,7 @@ impl Archive {
 }
 
 #[pyfunction]
-fn chat_archive_stream(
+pub(crate) fn chat_archive_stream(
     uid: Value,
     chat: Value,
     text: Value,

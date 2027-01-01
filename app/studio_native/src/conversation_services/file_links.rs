@@ -191,7 +191,7 @@ fn personal_link_content(
 }
 
 #[pyfunction]
-fn personal_inspect_link(body: Value, request: Value, digest: Option<Value>) -> Task {
+pub(crate) fn personal_inspect_link(body: Value, request: Value, digest: Option<Value>) -> Task {
     Task::new(move |io| async move {
         let verified = io
             .wait(|py| {

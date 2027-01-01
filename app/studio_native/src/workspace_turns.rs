@@ -25,7 +25,7 @@ type Five<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Planned<'py> = (Tuple<'py>, Obj<'py>, Dict<'py>);
 
 #[pyfunction]
-fn workspace_engine<'py>(
+pub(super) fn workspace_engine<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     aid: i64,

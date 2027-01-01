@@ -45,7 +45,6 @@ import auth
 import chat as studio_chat
 import claude_code
 import clock
-import cleaner_route
 import documents
 import lock_policy
 import operations
@@ -231,8 +230,7 @@ def _who(row) -> dict:
     return core.owui_read_identity(row, security.decrypt, (InvalidToken, TypeError, ValueError))
 
 
-def _fingerprint(der: bytes) -> str:
-    return core.sha256_bytes(der).hex(":").upper()
+_fingerprint = core.owui_cert_digest
 
 
 def _out(row) -> dict:
@@ -267,15 +265,11 @@ async def _errors(acc):
     """Отказы связи — словами Студии: `relogin`, `unlisted`, `certificate`, `owui_offline`."""
     try:
         yield
-    except owui_tokens.Relogin:
-        raise HTTPException(409, RELOGIN) from None
-    except upstream.UpstreamRefused as e:
-        raise HTTPException(422, {"code": "unlisted", "message": upstream.refused_words(e, acc)}) from None
-    except (httpx.HTTPError, owui_tokens.Unavailable, OSError, TimeoutError) as e:
-        if _untrusted(e):
-            await _confirm(acc, None, acc.cert_pem)    # без отпечатка — всегда отказ: 409 с отпечатком нынешнего
-        log.info("owui %s: Open WebUI недоступен (%s)", acc.id, type(e).__name__)
-        raise HTTPException(503, OFFLINE) from None
+    except Exception as error:
+        issue = await execute(core.owui_transport_failure(acc, error))
+        if issue is not None:
+            raise issue from None
+        raise
 
 
 # ---- запросы к Open WebUI ------------------------------------------------------------------------------------------
@@ -294,24 +288,19 @@ async def call(acc, method: str, path: str, *, timeout: float = TIMEOUT_SEC, **k
 
 async def _config(acc) -> str:
     """Версия Open WebUI; ниже 0.13 или без постоянных сессий — 422 `unsupported`."""
-    response = await upstream.request(acc, "GET", f"{acc.base_url}/api/config", keyless=True, timeout=TIMEOUT_SEC)
-    return _replies.version(acc, response, upstream.json_body, MIN_VERSION)
+    return await execute(core.owui_server_version(acc))
 
 
 async def _signin(acc, email: str, password: str) -> dict:
     """Вход паролем: ответ с `token`, `id`, `name`, `email`. Open WebUI 0.13.4 отвечает 200 и без токена: учётка
     `pending` при включённой MFA — `{next_step: "pending"}`, нужен второй код — `{next_step: "verify" | "enroll" |
     "recover", challenge_token}`; без MFA учётка `pending` входит с `role: "pending"`."""
-    response = await upstream.request(acc, "POST", f"{acc.base_url}/api/v1/auths/signin", keyless=True,
-                                      timeout=TIMEOUT_SEC, json={"email": email, "password": password})
-    return _replies.signin(acc, response, _refused, upstream.json_body, (LOGIN, PENDING, MFA))
+    return await execute(core.owui_login_password(acc, email, password))
 
 
 async def _session(acc, login_token: str) -> dict:
     """Постоянная сессия `SESSION_NAME` по JWT входа: `session_id`, `token`, `refresh_token`."""
-    response = await upstream.request(acc, "POST", f"{acc.base_url}/api/v1/auths/sessions",
-                                      auth=f"Bearer {login_token}", timeout=TIMEOUT_SEC, json={"name": SESSION_NAME})
-    return _replies.session(acc, response, upstream.json_body)
+    return await execute(core.owui_login_session(acc, login_token))
 
 
 async def _config_trusting(acc, sha256: str | None) -> Account:
@@ -374,9 +363,7 @@ async def models(aid: int, request: Request, suggestions_lang: Literal["ru-RU", 
 
 async def read_chat(acc, chat: str) -> dict:
     """Текущая ветка чата в виде Студии (`owui_view.branch`); чужой и несуществующий — 404 `not_found`."""
-    chat = _owui_id(chat, NO_CHAT)
-    response = await call(acc, "GET", f"/api/v1/chats/{chat}")
-    return _replies.chat(acc, response)
+    return await execute(core.owui_read_chat(acc, chat))
 
 
 @router.get("/accounts/{aid}/chats/{chat}", response_model=dict[str, Any])
@@ -390,26 +377,17 @@ def chat_lock(aid: int, chat: str) -> asyncio.Lock:
 
 @router.patch("/accounts/{aid}/chats/{chat}")
 async def rename_chat(aid: int, chat: str, body: ChatTitleIn, request: Request):
-    acc = load(request.state.user.id, aid)
-    chat = _owui_id(chat, NO_CHAT)
-    response = await call(acc, "POST", f"/api/v1/chats/{chat}", json=_replies.title(body.title, EMPTY))
-    return _replies.renamed(acc, response)
+    return await execute(core.owui_change_title(load(request.state.user.id, aid), chat, body))
 
 
 @router.put("/accounts/{aid}/chats/{chat}/pin")
 async def pin_chat(aid: int, chat: str, body: ChatPinIn, request: Request):
-    acc = load(request.state.user.id, aid)
-    chat = _owui_id(chat, NO_CHAT)
-    async with chat_lock(aid, chat):
-        return await execute(core.owui_set_pin(acc, chat, body.pinned, request, _replies))
+    return await execute(core.owui_manage_chat(request, aid, chat, body.pinned))
 
 
 @router.delete("/accounts/{aid}/chats/{chat}", status_code=204)
 async def delete_chat(aid: int, chat: str, request: Request):
-    acc = load(request.state.user.id, aid)
-    chat = _owui_id(chat, NO_CHAT)
-    async with chat_lock(aid, chat):
-        await execute(core.owui_remove_chat(acc, chat, request))
+    await execute(core.owui_manage_chat(request, aid, chat, None))
 
 
 class _Relay(StreamingResponse):
@@ -445,27 +423,20 @@ async def file_content(aid: int, fid: str, request: Request):
 async def _attachment(acc, file_id: str) -> dict:
     """Вложение сообщения в форме страницы Open WebUI 0.13 (`MessageInput.svelte`): `type: file`, `id`, `url` — id,
     имя, тип, размер, `collection_name`. Файла нет или он чужой — 404."""
-    response = await call(acc, "GET", f"/api/v1/files/{_owui_id(file_id, NO_FILE)}")
-    return _replies.attachment(acc, response, file_id)
+    return await execute(core.owui_read_attachment(acc, file_id))
 
 
 async def _chat_files(acc, chat: str | None, parent: str | None) -> list[dict]:
     """Прежние документы чата для `files` продолжения (`owui_view.chat_files`); новый чат — `[]`. Open WebUI
     перезаписывает `chat.files` присланным `files` и ищет по документам только в них (`main.py`, `middleware.py`)."""
-    if chat is None or parent is None:
-        return []
-    response = await call(acc, "GET", f"/api/v1/chats/{chat}")
-    return _replies.previous_files(acc, response, parent)
+    return await execute(core.owui_previous_files(acc, chat, parent))
 
 
 def _file_lock(aid: int) -> asyncio.Lock:
     return FILE_LOCKS.setdefault(aid, asyncio.Lock())
 
 
-def require_delivery():
-    if cleaner_route.forced():
-        raise HTTPException(409, {"code": "cleaner_forced",
-                                  "message": "Отправка в Open WebUI отключена при обязательном Cleaner"})
+require_delivery = core.owui_require_delivery
 
 
 async def _send(acc, body: SendIn, chat: str | None, parent: str | None, request: Request) -> tuple[str | None, str, bool]:
@@ -493,9 +464,7 @@ async def send_message(aid: int, chat: str, body: ContinueIn, request: Request):
 
 @router.post("/accounts/{aid}/chats/{chat}/stop", status_code=204)
 async def stop(aid: int, chat: str, request: Request):
-    acc = load(request.state.user.id, aid)
-    response = await call(acc, "POST", f"/api/tasks/chat/{_owui_id(chat, NO_CHAT)}/stop")
-    _replies.stopped(acc, response)
+    await execute(core.owui_stop_answer(load(request.state.user.id, aid), chat))
     return Response(status_code=204)
 
 
@@ -504,31 +473,21 @@ async def resolve(aid: int, chat: str, body: ResolveIn, request: Request):
     """Решение паузы — `resolve` Open WebUI 0.13 (`utils/tool_approval.py`): `approve` и `reject` — подтверждение
     инструмента, `answer` — ответы на вопросы `ask_user` (`{id вопроса: option | other}`, как `AskUserCard.svelte`).
     Open WebUI сам продолжает ответ — Студия снова держит соединение до его итога. Уже решено — 409 `resolved`."""
-    acc = load(request.state.user.id, aid)
-    await execute(core.owui_resolve_turn(acc, chat, body))
-    log.info("owui %d: пауза решена (%s)", acc.id, body.action)
+    await execute(core.owui_resolve_request(request, aid, chat, body))
     return Response(status_code=204)
 
 
 async def _delete_remote_file(acc, file_id: str, *, draft=False) -> None:
-    path = _replies.delete_path(file_id, (state.DB, acc.id) if draft else None)
-    response = await call(acc, "DELETE", path)
-    _replies.deleted_file(acc, response)
+    await execute(core.owui_remove_file(acc, file_id, draft))
 
 
 async def _cleanup_upload(acc, file_id: str) -> None:
-    try:
-        await _delete_remote_file(acc, file_id)
-    except HTTPException as error:
-        log.info("owui %d: не удалось убрать незавершённую загрузку (код %d)", acc.id, error.status_code)
+    await execute(core.owui_cleanup_upload(acc, file_id))
 
 
 @router.delete("/accounts/{aid}/files/{fid}", status_code=204)
 async def discard_file(aid: int, fid: str, request: Request):
-    acc = load(request.state.user.id, aid)
-    fid = _owui_id(fid, NO_FILE)
-    async with _file_lock(aid):
-        await execute(core.owui_remove_draft(acc, aid, fid, request))
+    await execute(core.owui_discard_request(request, aid, fid))
     return Response(status_code=204)
 
 
@@ -589,9 +548,7 @@ class _Watch(StreamingResponse):
 
 @router.get("/accounts/{aid}/events")
 async def events(aid: int, request: Request):
-    uid = request.state.user.id
-    acc = load(uid, aid)
-    return _Watch(aid, await owui_link.watch(acc), request.state.digest, uid)
+    return await execute(core.owui_event_request(request, aid))
 
 
 # ---- маршруты ------------------------------------------------------------------------------------------------------

@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet};
 
 #[pyfunction]
-fn recycle_reactivate(db: &Obj<'_>, key: &str, ids: &Obj<'_>) -> PyResult<usize> {
+pub(super) fn recycle_reactivate(db: &Obj<'_>, key: &str, ids: &Obj<'_>) -> PyResult<usize> {
     let rows = db.run(
         "UPDATE mcp_servers SET enabled = 1 WHERE protected = 1 AND enabled = 0 \
         AND id IN (SELECT value FROM json_each(?))",

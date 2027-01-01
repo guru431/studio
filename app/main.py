@@ -246,20 +246,17 @@ async def invalid_request(_request: Request, exc: RequestValidationError):
     """Отказ в общем формате и без разбора полей: разбор FastAPI повторяет присланное, в том числе пароль.
     Исключения — неверный адрес почты (`email_accounts.BadEmail`) и лишние вложения хода (`chat.ATTACHMENTS`): их
     слова свои, присланного в них нет."""
-    detail = core.invalid_request(exc.errors(), email_accounts.BadEmail, email_accounts.BAD_EMAIL, chat.ATTACHMENTS)
-    return JSONResponse(detail, status_code=422)
+    return core.studio_validation_error(sys.modules[__name__], exc)
 
 
 @app.api_route("/health", methods=PAGE, response_class=JSONResponse)
 async def health():
-    # static — хеш снимка статики: страница прежней выкладки по нему предлагает «Обновить» (stale.js)
-    return {"status": "ok", "version": release.VERSION, "static": STATIC_VERSION, "revision": release.REVISION,
-            "instance": release.instance(state.CFG.origin)}
+    return core.studio_health(sys.modules[__name__])
 
 
 @app.api_route("/robots.txt", methods=PAGE)
 async def robots():
-    return Response(ROBOTS, media_type="text/plain", headers={"Cache-Control": "no-cache"})
+    return core.studio_public_asset(sys.modules[__name__], "robots.txt")
 
 
 @app.api_route("/", methods=PAGE)
@@ -270,32 +267,28 @@ async def index(request: Request):
 @app.api_route("/sw.js", methods=PAGE)
 async def service_worker():
     """Из корня: область работника — весь сайт (`Service-Worker-Allowed: /`)."""
-    return Response(SW_BODY, media_type="text/javascript",
-                    headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+    return core.studio_public_asset(sys.modules[__name__], "sw.js")
 
 
 @app.api_route("/manifest.webmanifest", methods=PAGE)
 @app.api_route("/manifest.en.webmanifest", methods=PAGE)
 async def manifest(request: Request):
     """Английский — для английского интерфейса: ранний static/i18n.js меняет `<link rel="manifest">` до установки."""
-    return FileResponse(auth.STATIC / request.url.path.removeprefix("/"), media_type="application/manifest+json",
-                        headers={"Cache-Control": "no-cache"})
+    return core.studio_public_asset(sys.modules[__name__], request.url.path.removeprefix("/"))
 
 
 @app.api_route("/apple-touch-icon.png", methods=PAGE)
 @app.api_route("/apple-touch-icon-precomposed.png", methods=PAGE)
 async def apple_touch_icon():
     """iOS спрашивает значок из корня сам, если не нашёл подходящий в странице."""
-    return FileResponse(auth.STATIC / "icons" / "apple-touch-icon.png", media_type="image/png",
-                        headers={"Cache-Control": "no-cache"})
+    return core.studio_public_asset(sys.modules[__name__], "apple-touch-icon.png")
 
 
 @app.api_route("/favicon.ico", methods=PAGE)
 async def favicon():
-    return FileResponse(auth.STATIC / "icons" / "favicon.ico", media_type="image/x-icon",
-                        headers={"Cache-Control": "no-cache"})
+    return core.studio_public_asset(sys.modules[__name__], "favicon.ico")
 
 
 @app.api_route("/offline.html", methods=PAGE)
 async def offline():
-    return HTMLResponse(auth.page("offline.html"), headers={"Cache-Control": "no-cache"})
+    return core.studio_public_asset(sys.modules[__name__], "offline.html")

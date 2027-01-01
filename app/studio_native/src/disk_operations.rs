@@ -66,7 +66,7 @@ fn disk_next_folder<'py>(plan: &V<'py>, children: &V<'py>, fail: &V<'py>) -> PyR
 }
 
 #[pyfunction]
-fn disk_archive_plan(
+pub(super) fn disk_archive_plan(
     access: (Value, Value, Value),
     parent: Value,
     items: Py<PyList>,
@@ -252,7 +252,7 @@ fn stage_chunk(
 }
 
 #[pyfunction]
-fn disk_stage(
+pub(super) fn disk_stage(
     input: Value,
     output: Value,
     limits: (i128, i128),
@@ -311,7 +311,11 @@ fn disk_stream_chunk(
 }
 
 #[pyfunction]
-fn disk_begin_upload(uploads: &Bound<'_, PySet>, uid: i64, fail: &V<'_>) -> PyResult<()> {
+pub(super) fn disk_begin_upload(
+    uploads: &Bound<'_, PySet>,
+    uid: i64,
+    fail: &V<'_>,
+) -> PyResult<()> {
     if !disk_upload_slot(uploads, uid)? {
         fail.call1((
             429,
@@ -468,7 +472,7 @@ fn existing_path(py: Python<'_>, body: &Value) -> PyResult<Value> {
 }
 
 #[pyfunction]
-fn disk_do_action(request: Value, body: Value) -> Task {
+pub(super) fn disk_do_action(request: Value, body: Value) -> Task {
     Task::new(move |io| async move {
         let (conn, parts, folder, headers) = Python::attach(|py| -> PyResult<_> {
             let app = py.import("yandex_disk")?;
@@ -508,7 +512,7 @@ fn disk_do_action(request: Value, body: Value) -> Task {
 }
 
 #[pyfunction]
-fn disk_add_folder(request: Value, body: Value) -> Task {
+pub(super) fn disk_add_folder(request: Value, body: Value) -> Task {
     Task::new(move |io| async move {
         let (parts, conn) = Python::attach(|py| -> PyResult<_> {
             let app = py.import("yandex_disk")?;
@@ -551,7 +555,7 @@ fn disk_add_folder(request: Value, body: Value) -> Task {
 }
 
 #[pyfunction]
-fn disk_rename_folder(request: Value, body: Value) -> Task {
+pub(super) fn disk_rename_folder(request: Value, body: Value) -> Task {
     Task::new(move |io| async move {
         let (parts, target, conn) = Python::attach(|py| -> PyResult<_> {
             let parts = existing_path(py, &body)?;
@@ -585,7 +589,7 @@ fn disk_rename_folder(request: Value, body: Value) -> Task {
 }
 
 #[pyfunction]
-fn disk_publish_item(request: Value, body: Value) -> Task {
+pub(super) fn disk_publish_item(request: Value, body: Value) -> Task {
     Task::new(move |io| async move {
         let (parts, conn) = Python::attach(|py| -> PyResult<_> {
             Ok((existing_path(py, &body)?, Connection::select(py, request)?))
@@ -627,7 +631,7 @@ fn disk_publish_item(request: Value, body: Value) -> Task {
 }
 
 #[pyfunction]
-fn disk_list_media(request: Value, body: Value) -> Task {
+pub(super) fn disk_list_media(request: Value, body: Value) -> Task {
     Task::new(move |io| async move {
         let conn = Python::attach(|py| Connection::select(py, request))?;
         let entries = io
@@ -659,7 +663,7 @@ fn disk_list_media(request: Value, body: Value) -> Task {
 }
 
 #[pyfunction]
-fn disk_issue_download(request: Value, body: Value) -> Task {
+pub(super) fn disk_issue_download(request: Value, body: Value) -> Task {
     Task::new(move |io| async move {
         let (conn, parent, mut items, archive) = Python::attach(|py| -> PyResult<_> {
             let app = py.import("yandex_disk")?;

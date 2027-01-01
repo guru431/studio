@@ -13,7 +13,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn studio_revision(value: &str) -> &str {
+pub(super) fn studio_revision(value: &str) -> &str {
     if value.len() == 40
         && value
             .bytes()
@@ -26,7 +26,7 @@ fn studio_revision(value: &str) -> &str {
 }
 
 #[pyfunction]
-fn studio_instance(origin: &str) -> String {
+pub(super) fn studio_instance(origin: &str) -> String {
     let base = origin.trim_end_matches('/').to_lowercase();
     hex(Sha256::digest(base.as_bytes()).into())[..16].to_owned()
 }
@@ -115,7 +115,7 @@ pub(super) fn quoted(text: &str, label: bool) -> String {
 }
 
 #[pyfunction]
-fn authenticator_uri(
+pub(super) fn authenticator_uri(
     secret: &str,
     login: &str,
     host: &str,

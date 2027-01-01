@@ -181,7 +181,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn provider_create_connection<'py>(
+pub(super) fn provider_create_connection<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,
@@ -211,7 +211,7 @@ fn provider_create_connection<'py>(
 }
 
 #[pyfunction]
-fn provider_change_connection<'py>(
+pub(super) fn provider_change_connection<'py>(
     db: &Obj<'py>,
     identity: (Obj<'py>, Obj<'py>),
     body: &Obj<'py>,
@@ -249,7 +249,7 @@ fn provider_change_connection<'py>(
 }
 
 #[pyfunction]
-fn provider_delete_connection<'py>(
+pub(super) fn provider_delete_connection<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     cid: &Obj<'py>,

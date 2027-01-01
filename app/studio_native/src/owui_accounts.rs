@@ -115,7 +115,7 @@ fn owui_store_secret<'py>(
 }
 
 #[pyfunction]
-fn owui_load_secret<'py>(
+pub(super) fn owui_load_secret<'py>(
     db: &Obj<'py>,
     aid: i64,
     decrypt: &Obj<'py>,
@@ -134,7 +134,11 @@ fn owui_load_secret<'py>(
 }
 
 #[pyfunction]
-fn owui_require_login<'py>(db: &Obj<'py>, aid: &Obj<'py>, tokens: &Dict<'py>) -> PyResult<()> {
+pub(super) fn owui_require_login<'py>(
+    db: &Obj<'py>,
+    aid: &Obj<'py>,
+    tokens: &Dict<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE owui_accounts SET state = 'relogin' WHERE id = ?",
         (aid,),

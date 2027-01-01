@@ -321,7 +321,11 @@ impl TranslationRequest {
 }
 
 #[pyfunction]
-fn translation_save_preferences(db: &Obj<'_>, uid: i64, body: &Obj<'_>) -> PyResult<usize> {
+pub(super) fn translation_save_preferences(
+    db: &Obj<'_>,
+    uid: i64,
+    body: &Obj<'_>,
+) -> PyResult<usize> {
     let py = db.py();
     match write(db, false, || translation_preferences_write(db, uid, body)) {
         Err(e) if e.is_instance_of::<PyValueError>(py) => fail(
@@ -335,7 +339,7 @@ fn translation_save_preferences(db: &Obj<'_>, uid: i64, body: &Obj<'_>) -> PyRes
 }
 
 #[pyfunction]
-fn translation_trash_record(db: &Obj<'_>, uid: i64, tid: &Obj<'_>) -> PyResult<()> {
+pub(super) fn translation_trash_record(db: &Obj<'_>, uid: i64, tid: &Obj<'_>) -> PyResult<()> {
     let app = db.py().import("translate")?;
     let row = app.call_method1("_row", (uid, tid))?;
     if !app.getattr("TERMINAL")?.contains(row.get_item("state")?)? {

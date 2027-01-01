@@ -38,7 +38,7 @@ const TOUCH: &str =
     "UPDATE chat_project_files SET mtime = ? WHERE id = ? AND project_id = ? AND media_id IS NULL";
 
 #[pyfunction]
-fn project_preserve_members<'py>(
+pub(super) fn project_preserve_members<'py>(
     db: &Value<'py>,
     uid: i64,
     inbox: &Value<'py>,

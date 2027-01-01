@@ -24,14 +24,7 @@ async def disconnect(uid, *, disabled=False):
     await execute(core.service_disconnect(uid, disabled))
 
 
-def forget_sessions(user_id, digests):
-    if not digests:
-        return
-    import bridge
-    import owui
-    import screenlock
-
-    core.session_forget(user_id, digests, bridge.forget, owui.forget_session, screenlock.CHALLENGES)
+forget_sessions = core.login_forget_sessions
 
 
 def lock_screen(uid, digest):

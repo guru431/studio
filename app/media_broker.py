@@ -27,17 +27,14 @@ async def relay(left, right):
 
 
 async def exchange(left, left_writer, right, right_writer):
-    upload = asyncio.create_task(relay(left, right_writer))
-    download = asyncio.create_task(relay(right, left_writer))
-    await execute(core.broker_exchange(upload, download))
+    await execute(core.broker_exchange_channels(left, left_writer, right, right_writer))
 
 
 target = core.broker_target
 
 
 async def addresses(host, port, *, public):
-    result = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return core.broker_ips(result, public, public_ip)
+    return await execute(core.broker_lookup_host(host, port, public))
 
 
 async def connect(host, port, *, public, tls=False):
@@ -83,9 +80,7 @@ class Broker:
         self.job_allowed = job_allowed
 
     async def start(self):
-        self.loop = asyncio.get_running_loop()
-        self.server = await asyncio.start_unix_server(self.accept, path=self.socket, limit=HEADERS)
-        self.socket.chmod(0o600)
+        await execute(core.broker_start_server(self))
 
     async def close(self):
         await execute(core.broker_shutdown(self))
@@ -94,8 +89,7 @@ class Broker:
         self.loop.call_soon_threadsafe(self._cancel_tunnels, token)
 
     def _cancel_tunnels(self, token):
-        for task in core.broker_tunnel_tasks(self.tunnels, token):
-            task.cancel()
+        core.broker_cancel_tunnels(self.tunnels, token)
 
     async def accept(self, reader, writer):
         await execute(core.broker_admit_client(self, reader, writer))

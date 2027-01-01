@@ -101,7 +101,7 @@ fn owner_password(request: Value, uid: i64, body: Value) -> Task {
 }
 
 #[pyfunction]
-fn owner_remove_data(uid: i64) -> Task {
+pub(super) fn owner_remove_data(uid: i64) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
             owner_deactivate(

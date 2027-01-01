@@ -14,16 +14,9 @@ CATALOG = SimpleNamespace(id="catalogue")
 FORMATS = {"epub", "pdf", "djvu", "fb2", "mobi", "azw3", "doc", "docx", "txt", "rtf"}
 
 
-def origin(source):
-    return core.catalogue_setting(source, BOOKS, os.environ)
-
-
-def zlib_user(uid):
-    return core.catalogue_account(os.getenv("STUDIO_BOOK_ZLIB_ACCOUNTS", "{}"), uid)
-
-
-def file_route(source, link):
-    return core.catalogue_file_route(origin(source), link, os.getenv("STUDIO_BOOK_" + source.upper() + "_FILES", ""))
+origin = core.catalogue_book_origin
+zlib_user = core.catalogue_user_cookie
+file_route = core.catalogue_download_route
 
 
 async def request(source, route, *, params=None, form=None, limit=4 << 20, cookie="", download=False, redirects=3):
@@ -34,20 +27,15 @@ async def books(source, query, fmt, uid):
     return await execute(core.catalogue_books_query(source, query, fmt, uid))
 
 
-def allowed_categories():
-    return core.catalogue_categories(os.getenv("STUDIO_TORRENT_CATEGORIES"))
+allowed_categories = core.catalogue_allowed_categories
 
 
 async def torrents(name, query, category):
     return await execute(core.catalogue_tracker(name, query, category))
 
 
-def remember(uid, rows):
-    return core.catalogue_store(SEARCHES, uid, rows, clock.NOW(), secrets.token_hex(6))
-
-
-def recall(uid, code, torrent=None):
-    return core.catalogue_recall(SEARCHES, uid, code, clock.NOW(), torrent)
+remember = core.catalogue_remember
+recall = core.catalogue_recall_rows
 
 
 async def lookup(uid, q, torrent):

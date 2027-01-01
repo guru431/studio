@@ -24,7 +24,7 @@ fn prefix(job: &Obj<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn photo_start_queues(queues: &Bound<'_, PyDict>) -> PyResult<()> {
+pub(super) fn photo_start_queues(queues: &Bound<'_, PyDict>) -> PyResult<()> {
     let py = queues.py();
     let app = py.import("images")?;
     let operations = app.getattr("operations")?;

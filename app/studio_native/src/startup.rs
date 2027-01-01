@@ -181,7 +181,7 @@ fn service_open(app: Value, cleanup: Value) -> Task {
 }
 
 #[pyfunction]
-fn service_cancel(tasks: Value) -> Task {
+pub(super) fn service_cancel(tasks: Value) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
             let batch = py

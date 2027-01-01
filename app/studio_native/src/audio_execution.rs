@@ -143,7 +143,7 @@ pub(super) fn audio_finish_unstarted(
 }
 
 #[pyfunction]
-fn audio_cancel_tasks<'py>(jobs: &V<'py>, runners: Option<&L<'py>>) -> PyResult<L<'py>> {
+pub(super) fn audio_cancel_tasks<'py>(jobs: &V<'py>, runners: Option<&L<'py>>) -> PyResult<L<'py>> {
     let (cancel, wait) = audio_stop_plan(jobs, runners.is_none())?;
     let result = PyList::empty(jobs.py());
     if let Some(runners) = runners {
@@ -369,7 +369,7 @@ fn transcript_new_job<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn transcript_repeat_job<'py>(
+pub(super) fn transcript_repeat_job<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     tid: &V<'py>,

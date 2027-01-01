@@ -111,7 +111,7 @@ pub(super) fn owui_drop_waiting(waiting: &Dict<'_>, aid: &Value<'_>) -> PyResult
 }
 
 #[pyfunction]
-fn owui_cached_token<'py>(
+pub(super) fn owui_cached_token<'py>(
     current: &Value<'py>,
     now: &Value<'py>,
     ahead: f64,

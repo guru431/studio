@@ -16,7 +16,7 @@ type Creation<'py> = (i64, i64, Obj<'py>, Obj<'py>);
 type Received<'py> = (i64, Option<(Obj<'py>, &'static str)>);
 
 #[pyfunction]
-fn cli_admin_view<'py>(
+pub(super) fn cli_admin_view<'py>(
     db: &Obj<'py>,
     defaults: &Obj<'py>,
     decrypt: &Obj<'py>,
@@ -53,7 +53,7 @@ fn cli_admin_view<'py>(
 }
 
 #[pyfunction]
-fn cli_save_profile<'py>(
+pub(super) fn cli_save_profile<'py>(
     db: &Obj<'py>,
     config: &Obj<'py>,
     encrypted: &Obj<'py>,
@@ -97,7 +97,12 @@ fn cli_save_profile<'py>(
 }
 
 #[pyfunction]
-fn cli_access(db: &Obj<'_>, uid: i64, owner: i64, group_key: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn cli_access(
+    db: &Obj<'_>,
+    uid: i64,
+    owner: i64,
+    group_key: &Obj<'_>,
+) -> PyResult<bool> {
     let count = db.one(
         "SELECT count(*) FROM users u WHERE u.id IN (?,?) AND NOT u.disabled \
          AND EXISTS (SELECT 1 FROM studio_cli WHERE enabled=1) \
@@ -126,7 +131,7 @@ pub(super) fn cli_configure_turn<'py>(
 }
 
 #[pyfunction]
-fn cli_close_turn<'py>(
+pub(super) fn cli_close_turn<'py>(
     db: &Obj<'py>,
     aid: i64,
     turn: &Obj<'py>,
@@ -245,7 +250,7 @@ pub(super) fn cli_check_probe<'py>(
 }
 
 #[pyfunction]
-fn cli_relay_close(
+pub(super) fn cli_relay_close(
     pending: &Dict<'_>,
     discarding: &Dict<'_>,
     replies: &Bound<'_, PySet>,
@@ -261,7 +266,11 @@ fn cli_relay_close(
 }
 
 #[pyfunction]
-fn cli_relay_finish<'py>(relay: &Obj<'py>, rid: &Obj<'py>, buffered: i64) -> PyResult<i64> {
+pub(super) fn cli_relay_finish<'py>(
+    relay: &Obj<'py>,
+    rid: &Obj<'py>,
+    buffered: i64,
+) -> PyResult<i64> {
     let request = relay.getattr("pending")?.call_method1("pop", (rid,))?;
     let size = request.getattr("size")?.extract::<i64>()?;
     relay.setattr("size", relay.getattr("size")?.extract::<i64>()? - size)?;
@@ -269,7 +278,7 @@ fn cli_relay_finish<'py>(relay: &Obj<'py>, rid: &Obj<'py>, buffered: i64) -> PyR
 }
 
 #[pyfunction]
-fn cli_relay_receive<'py>(
+pub(super) fn cli_relay_receive<'py>(
     relay: &Obj<'py>,
     frame: &Dict<'py>,
     buffered: i64,

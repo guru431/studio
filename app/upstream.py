@@ -49,35 +49,18 @@ class ConnectionChanged(UpstreamRefused):
         self.route = route
 
 
-def refused_words(e: UpstreamRefused, conn) -> str:
-    """Отказ до отправки — словами для пользователя; каждая причина — своими."""
-    return core.gateway_refusal(e, conn, ConnectionChanged)
+refused_words = core.upstream_refused_words
 
 
 # `host:port` в нижнем регистре; порт 1–65535 обязателен; иначе ValueError.
 parse_entry = core.endpoint_entry
 
 
-def allowlist() -> list[str]:
-    return core.gateway_allowlist(state.DB)
-
-
-def _entry(url: httpx.URL) -> str | None:
-    """Запись списка, к которой ведёт адрес, или None — адрес вне правил."""
-    return core.endpoint_key(url, DEFAULT_PORTS)
-
-
-def _parse(url) -> httpx.URL | None:
-    return core.gateway_parse_url(url, httpx.URL, httpx.InvalidURL)
-
-
-def named(url: httpx.URL) -> bool:
-    """Хост адреса — имя, а не IP."""
-    return core.endpoint_named(url.host)
-
-
-def is_allowed(url) -> bool:
-    return core.gateway_allowed(_parse(url), DEFAULT_PORTS, allowlist)
+allowlist = core.upstream_allowlist
+_entry = core.upstream_entry
+_parse = core.upstream_parse
+named = core.upstream_named
+is_allowed = core.upstream_allowed
 
 
 async def _resolve(host: str, port: int) -> list[str]:
@@ -87,44 +70,30 @@ async def _resolve(host: str, port: int) -> list[str]:
 #: разрешение имени (хост, порт) → адреса; тесты подменяют
 RESOLVE = _resolve
 
-def _listed(conn, url) -> httpx.URL:
-    return core.gateway_listed_url(conn, url, _parse, is_allowed, UpstreamRefused)
-
-
-def _host_header(url: httpx.URL) -> str:
-    return core.host_header(url, DEFAULT_PORTS)
-
-
-def _cleaner_only(conn, url) -> None:
-    """Предохранитель последней линии: подключение через Cleaner (`routed`) — только на адрес Cleaner из настроек
-    (схема, хост, порт). Любой путь кода, что по ошибке понесёт ему адрес провайдера, получает отказ до ввода-вывода."""
-    import cleaner_route                       # цикл: cleaner_route → connections → upstream
-    core.gateway_cleaner_guard(conn, url, cleaner_route.settings, _parse, DEFAULT_PORTS, UpstreamRefused)
+_listed = core.upstream_listed
+_host_header = core.upstream_host_header
+# Для routed разрешены только схема, хост и порт Cleaner из настроек.
+_cleaner_only = core.upstream_cleaner_only
 
 
 async def _prepare(conn, url, kw: dict, keyless: bool = False, auth: str | None = None) -> tuple[httpx.URL, dict]:
-    import connections
-    hooks = _cleaner_only, _listed, connections.token
-    return await execute(core.gateway_prepare(conn, url, kw, keyless, auth, hooks, public_ip))
+    return await execute(core.upstream_prepare(conn, url, kw, keyless, auth))
 
 
-def _client(conn) -> httpx.AsyncClient:
-    """Клиент запроса: доверенный сертификат учётки — свой клиент, иначе Cleaner или общий."""
-    return core.gateway_select_client(conn, state)
+_client = core.upstream_client
 
 
 async def request(conn, method: str, url: str, *, keyless: bool = False, auth: str | None = None,
                   **kw) -> httpx.Response:
     """keyless — без заголовка `Authorization` (проверка: отдаёт ли сервис список без ключа); auth — готовое
     значение `Authorization` вызывающего (`connections.token` не зовётся); правила списка и имени — те же."""
-    parsed, kw = await _prepare(conn, url, kw, keyless, auth)
-    return await _client(conn).request(method, parsed, **kw)
+    return await execute(core.upstream_dispatch(conn, method, url, kw, keyless, auth, False))
 
 
 @asynccontextmanager
 async def stream(conn, method: str, url: str, *, keyless: bool = False, auth: str | None = None, **kw):
-    parsed, kw = await _prepare(conn, url, kw, keyless, auth)
-    async with _client(conn).stream(method, parsed, **kw) as response:
+    context = await execute(core.upstream_dispatch(conn, method, url, kw, keyless, auth, True))
+    async with context as response:
         yield response
 
 
@@ -134,19 +103,14 @@ async def stream(conn, method: str, url: str, *, keyless: bool = False, auth: st
 CERT_FETCH_SEC = 10
 
 
-def pinned_context(pem: str) -> ssl.SSLContext:
-    """Якорь доверия — ровно этот сертификат (системные корни не грузятся), без проверки имени: сертификат
-    по IP часто без нужного SAN; частичная цепочка — сертификат сервера сам себе якорь. Без `VERIFY_X509_STRICT`:
-    когда якорь — ровно этот сертификат, строгость RFC 5280 ничего не добавляет, а иной самоподписанный сертификат
-    (`keyCertSign` без `CA:TRUE`) отвергался бы при совпавшем отпечатке."""
-    return core.gateway_pinned_context(pem, ssl)
+# Доверяем ровно указанному сертификату, без системных корней.
+pinned_context = core.upstream_pinned_context
 
 
 async def fetch_certificate(conn, url: str) -> bytes:
     """DER сертификата https-сервера рукопожатием без проверки — показать отпечаток владельцу. Адрес — по тем
     же правилам списка и имени (отказ до всякого ввода-вывода); данные по соединению не идут."""
-    hooks = _cleaner_only, _listed, named, _host_header
-    return await execute(core.gateway_socket(conn, url, True, hooks, public_ip))
+    return await execute(core.upstream_socket(conn, url, True))
 
 
 WsTarget = core.WsTarget
@@ -155,8 +119,7 @@ WsTarget = core.WsTarget
 async def ws_target(conn, url: str) -> WsTarget:
     """Цель `ws://`/`wss://` для `http://`/`https://` адреса — по тем же правилам списка и имени, что у
     запросов; `wss` — с доверенным сертификатом учётки или системными корнями."""
-    hooks = _cleaner_only, _listed, named, _host_header
-    return await execute(core.gateway_socket(conn, url, False, hooks, public_ip))
+    return await execute(core.upstream_socket(conn, url, False))
 
 
 # ---- отказы шлюза ------------------------------------------------------------
@@ -164,14 +127,8 @@ async def ws_target(conn, url: str) -> WsTarget:
 json_body = core.gateway_response_object
 
 
-def message(response: httpx.Response, *, body: dict | None = None) -> str | None:
-    """Сообщение отказа шлюза: OpenAI `error.message`, LiteLLM `detail` или None."""
-    return core.gateway_message(json_body(response) if body is None else body)
-
-
-def deployment_failure(response: httpx.Response) -> bool:
-    """Distinguish an explicit backend failure from the slot gate's retryable 503."""
-    return core.deployment_failure(json_body(response))
+message = core.upstream_message
+deployment_failure = core.upstream_deployment_failure
 
 
 #: где правят ключ подключения (раздела «Профиль» больше нет)
@@ -179,7 +136,4 @@ KEY_PLACE = "«Настройки» → раздел → «⋯» у подклю
 DEPLOYMENT_DOWN = "служба модели временно недоступна"
 
 
-def gateway_error(response: httpx.Response, conn) -> str:
-    """Отказ сервиса словами. Шлюз студии (srvllm, s06) — словами шлюза и карты; облако и прочие
-    OpenAI-совместимые (и Cleaner) — «сервис «имя» …»: карты у них нет."""
-    return core.gateway_response_words(response, conn, KEY_PLACE, DEPLOYMENT_DOWN)
+gateway_error = core.upstream_error

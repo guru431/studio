@@ -347,7 +347,7 @@ fn owui_send_turn(
 }
 
 #[pyfunction]
-fn owui_resolve_turn(account: Handle, chat: Handle, body: Handle) -> Task {
+pub(crate) fn owui_resolve_turn(account: Handle, chat: Handle, body: Handle) -> Task {
     Task::new(move |io| async move {
         let (message, path, payload, answers) = Python::attach(|py| {
             let app = py.import("owui")?;

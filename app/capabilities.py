@@ -21,22 +21,8 @@ NAME_RULES = (
 )
 
 
-def profile(conn) -> str:
-    return core.provider_profile(conn.s06, getattr(conn, "kind", None), getattr(conn, "base_url", None), PROFILES)
-
-
-def by_name(model_id: str) -> tuple[str, ...]:
-    return core.named_capabilities(model_id, NAME_RULES)
-
-
-def model_entry(raw) -> "dict | None":
-    """Модель из ответа `/models`: id, context_length (`connections.context_size`), возможности по метаданным или по имени."""
-    return core.model_entry(raw, ID_MAX, connections.CONTEXT_FIELDS, NAME_RULES)
-
-
-def models(conn, listed: list[dict], slot_ids: "list[str] | None", limit: int) -> list[dict]:
-    """Combine advertised model metadata with explicitly configured connection options."""
-    return core.configured_models(conn.model_options, listed, slot_ids, limit)
-
-
+profile = core.model_provider_profile
+by_name = core.model_capabilities_by_name
+model_entry = core.model_catalog_entry
+models = core.model_capability_list
 with_probes = core.with_probes

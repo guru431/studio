@@ -180,7 +180,13 @@ fn knowledge_reveal_field<'py>(
 }
 
 #[pyfunction]
-fn knowledge_sheet(uid: i64, id: Value, body: Value, request: Value, table: Value) -> Task {
+pub(crate) fn knowledge_sheet(
+    uid: i64,
+    id: Value,
+    body: Value,
+    request: Value,
+    table: Value,
+) -> Task {
     Task::new(move |io| async move {
         let check = |py: Python<'_>| {
             py.import("auth")?.call_method1("recheck", (&request,))?;

@@ -164,7 +164,7 @@ fn pdf_document<'py>(
 }
 
 #[pyfunction]
-fn pdf_table_rows<'py>(
+pub(super) fn pdf_table_rows<'py>(
     reader: &Value<'py>,
     picks: Vec<usize>,
     limit: usize,

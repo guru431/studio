@@ -47,14 +47,18 @@ impl WsTarget {
 }
 
 #[pyfunction]
-fn gateway_allowlist<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn gateway_allowlist<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
     let key = pyo3::types::PyString::new(db.py(), "allowlist");
     let row = crate::service_records::service_setting(db, &key)?;
     crate::agent_json::json_decode(&row.get_item("value")?)
 }
 
 #[pyfunction]
-fn gateway_refusal(error: &Obj<'_>, conn: &Obj<'_>, changed_type: &Obj<'_>) -> PyResult<String> {
+pub(super) fn gateway_refusal(
+    error: &Obj<'_>,
+    conn: &Obj<'_>,
+    changed_type: &Obj<'_>,
+) -> PyResult<String> {
     let changed = error.is_instance(changed_type)?;
     Ok(crate::endpoints::upstream_words(
         conn.getattr("name")?.extract()?,
@@ -95,7 +99,7 @@ fn translated(ip: Ipv6Addr) -> bool {
 }
 
 #[pyfunction]
-fn gateway_public_ip(address: &Obj<'_>, parse: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn gateway_public_ip(address: &Obj<'_>, parse: &Obj<'_>) -> PyResult<bool> {
     let ip = match parse.call1((address,)) {
         Ok(ip) => ip,
         Err(err) if err.is_instance_of::<PyValueError>(address.py()) => return Ok(false),
@@ -116,7 +120,7 @@ fn gateway_public_ip(address: &Obj<'_>, parse: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn gateway_parse_url<'py>(
+pub(super) fn gateway_parse_url<'py>(
     url: &Obj<'py>,
     parse: &Obj<'py>,
     invalid: &Obj<'py>,
@@ -141,7 +145,7 @@ fn gateway_parse_url<'py>(
 }
 
 #[pyfunction]
-fn gateway_listed_url<'py>(
+pub(super) fn gateway_listed_url<'py>(
     conn: &Obj<'py>,
     url: &Obj<'py>,
     parse: &Obj<'py>,
@@ -160,7 +164,7 @@ fn gateway_listed_url<'py>(
 }
 
 #[pyfunction]
-fn gateway_cleaner_guard<'py>(
+pub(super) fn gateway_cleaner_guard<'py>(
     conn: &Obj<'py>,
     url: &Obj<'py>,
     settings: &Obj<'py>,
@@ -264,7 +268,7 @@ pub(crate) fn gateway_http_plan<'py>(
 }
 
 #[pyfunction]
-fn gateway_select_client<'py>(conn: &Obj<'py>, state: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn gateway_select_client<'py>(conn: &Obj<'py>, state: &Obj<'py>) -> PyResult<Obj<'py>> {
     if conn.hasattr("cert_pem")? {
         let pem = conn.getattr("cert_pem")?;
         if pem.is_truthy()? {
@@ -340,7 +344,7 @@ pub(crate) fn gateway_ws_target<'py>(
 }
 
 #[pyfunction]
-fn gateway_pinned_context<'py>(pem: &Obj<'py>, ssl: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn gateway_pinned_context<'py>(pem: &Obj<'py>, ssl: &Obj<'py>) -> PyResult<Obj<'py>> {
     let context = ssl.call_method(
         "create_default_context",
         (),

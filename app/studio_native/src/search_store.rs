@@ -54,14 +54,18 @@ fn search_definitions<'py>(
 }
 
 #[pyfunction]
-fn search_rebuild(db: &Obj<'_>, titles: &Bound<'_, PyDict>, normalized: &str) -> PyResult<()> {
+pub(super) fn search_rebuild(
+    db: &Obj<'_>,
+    titles: &Bound<'_, PyDict>,
+    normalized: &str,
+) -> PyResult<()> {
     write(db, false, || {
         apply(db, search_index_writes(titles, normalized)?)
     })
 }
 
 #[pyfunction]
-fn search_restore<'py>(
+pub(super) fn search_restore<'py>(
     db: &Obj<'py>,
     section: &str,
     item: &Obj<'py>,
@@ -79,7 +83,7 @@ fn search_restore<'py>(
 }
 
 #[pyfunction]
-fn search_compose(db: &Obj<'_>, flag: &str) -> PyResult<usize> {
+pub(super) fn search_compose(db: &Obj<'_>, flag: &str) -> PyResult<usize> {
     write(db, false, || compose(db, flag))
 }
 

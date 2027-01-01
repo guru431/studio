@@ -27,7 +27,7 @@ pub(super) fn provider_section_rows<'py>(
 }
 
 #[pyfunction]
-fn provider_choice<'py>(
+pub(super) fn provider_choice<'py>(
     available: &Obj<'py>,
     row: &Obj<'py>,
     dropped: &Obj<'py>,
@@ -36,7 +36,7 @@ fn provider_choice<'py>(
 }
 
 #[pyfunction]
-fn provider_overview_rows<'py>(
+pub(super) fn provider_overview_rows<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     sections: Vec<String>,
@@ -99,7 +99,7 @@ fn provider_overview_rows<'py>(
 }
 
 #[pyfunction]
-fn provider_link_card<'py>(
+pub(super) fn provider_link_card<'py>(
     uid: &Obj<'py>,
     section: &str,
     link: &Obj<'py>,

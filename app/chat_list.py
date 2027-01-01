@@ -12,20 +12,15 @@ from fastapi.responses import Response
 
 import chat
 import clock
-import state
 from studio_native import core
 
 router = APIRouter(prefix="/api")
 
 
-def marks(row) -> dict:
-    """Метки по последнему выбранному сообщению, прочитанному вместе с диалогом."""
-    return core.dialog_marks(row, chat._alive)
+# Метки по последнему выбранному сообщению, прочитанному вместе с диалогом.
+marks = core.chat_mapped_marks
 
 
 @router.post("/chats/{chat_id}/seen", status_code=204)
 async def seen(chat_id: str, request: Request):
-    uid = request.state.user.id
-    chat._chat_row(uid, chat_id)
-    core.dialog_seen(state.DB, clock.NOW(), chat_id, uid)
-    return Response(status_code=204)
+    return core.chat_mark_seen(request, chat_id)

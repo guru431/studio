@@ -34,10 +34,7 @@ def merge(template, source, sheet, pattern=""):
     return core.file_merge_documents(template, source, sheet, pattern, documents, office, document_layout.fill)
 
 
-def operation(action, files, opts):
-    readers = documents, office, office_read, table_analysis
-    writers = merge, document_layout.fill, minutes.build, exports.text_docx
-    return core.file_operation(action, files, opts, office_preview.PAIRS, readers, writers, collection, download)
+operation = core.file_tool_operation
 
 
 @router.post("/files/{action}")

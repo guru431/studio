@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 #[pyfunction]
-fn login_paused<'py>(
+pub(super) fn login_paused<'py>(
     db: &Obj<'py>,
     key: &Obj<'py>,
     now: f64,
@@ -80,7 +80,11 @@ pub(super) fn login_refund<'py>(db: &Obj<'py>, attempts: &Obj<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn login_current<'py>(db: &Obj<'py>, uid: &Obj<'py>, stored: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn login_current<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    stored: &Obj<'py>,
+) -> PyResult<bool> {
     Ok(!db
         .one(
             "SELECT 1 FROM users WHERE id = ? AND pw_hash = ? AND disabled = 0",

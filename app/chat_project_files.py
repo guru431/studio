@@ -76,57 +76,26 @@ class SourceIn(BaseModel):
     parent: str | None = Field(None, max_length=64)
 
 
-def _error(status, code, message):
-    return HTTPException(status, {"code": code, "message": message})
+_error = core.chat_folder_error
 
 
-def _name(raw: str) -> str:
-    return core.project_entry_name(raw, NAME_MAX, False, unicodedata.normalize, _error)
+_name = core.chat_project_file_name
+_source_name = core.chat_project_source_name
+_entry = core.chat_project_entry
+_folder = core.chat_project_folder
+_insert = core.chat_project_insert
+_add = core.chat_project_add
+_available_name = core.chat_available_name
 
 
-def _source_name(raw: str) -> str:
-    return core.project_entry_name(raw, NAME_MAX, True, unicodedata.normalize, _error)
+# Сохранить файлы соавторов до удаления проектов и родительских папок.
+preserve_member_files = core.chat_preserve_members
+_results_folder_id = core.chat_results_folder
 
 
-def _entry(pid: str, item_id: str):
-    return core.project_entry(state.DB, pid, item_id, clock.NOW, _error)
-
-
-def _folder(pid: str, parent: str | None, *, mkdir=False) -> int:
-    return core.project_require_folder(state.DB, pid, parent, clock.NOW, mkdir, DEPTH_MAX, _error)
-
-
-def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
-    services = uuid.uuid4, clock.NOW, index_project_files
-    return core.project_insert_entry(state.DB, (uid, pid, parent), name, (mid, section, mtime), services, sqlite3, _error)
-
-
-def _add(item_id, uid, pid, parent, name, now, mid=None, section=None, mtime=None):
-    core.project_tree_insert(state.DB, (item_id, uid, pid, parent), name, now, (mid, section, mtime), index_project_files)
-
-
-def _available_name(pid, parent, raw):
-    return core.content_available_name(state.DB, pid, parent, _source_name(raw), NAME_MAX)
-
-
-def preserve_member_files(uid):
-    """Сохранить файлы соавторов до удаления проектов и родительских папок."""
-    core.project_preserve_members(state.DB, uid, chat_projects.inbox, _available_name, clock.NOW)
-
-
-def _results_folder_id(pid: str) -> str:
-    return uuid.uuid5(uuid.NAMESPACE_URL, f"studio:chat-results:{pid}").hex
-
-
-def save_chat_results(uid, chat_id, files, *, server_id=None):
-    """Keep local chat results in a project folder and return their stored names in input order."""
-    options = chat_projects.access, _results_folder_id, RESULTS_FOLDER, clock.NOW, _error, my_files.PROTECTED
-    return core.project_chat_results(state.DB, uid, chat_id, files, server_id, options,
-                                     (_available_name, lambda: uuid.uuid4().hex, _add))
-
-
-def ready_attachment_count(uid, chat_id, message_id):
-    return core.project_ready_count(state.DB, uid, chat_id, message_id, (operations.check, _error, my_files.PROTECTED))
+# Keep local chat results in a project folder and return their stored names in input order.
+save_chat_results = core.chat_project_results
+ready_attachment_count = core.chat_project_ready_count
 
 
 async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finalize=None):
@@ -134,8 +103,7 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
     return await execute(core.chat_store_attachments((uid, chat_id, message_id), rendered, limit, finalize))
 
 
-def _children(pid, parent):
-    return core.project_tree_read(state.DB, pid, parent, clock.NOW(), True)
+_children = core.chat_folder_children
 
 
 ATTACHED_MEDIA = protected_policy.ATTACHED_MEDIA
@@ -144,38 +112,20 @@ PROTECTED_MEDIA = protected_policy.PROTECTED_MEDIA
 
 def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
                 direction: my_files.SortDirection = "desc", public_only=False):
-    order = my_files.media_file_order(sort, direction)
-    return core.project_dialog_files(state.DB, uid, pid, (ATTACHED_MEDIA, PROTECTED_MEDIA), order,
-                                     (after, mid), (limit, public_only))
+    return core.chat_project_file_list(uid, pid, (after, mid), (limit, public_only), sort, direction)
 
 
-def _visible(uid, mid):
-    return core.dialog_project_visible(uid, mid, lock_policy)
+_visible = core.chat_media_visible
 
 
 protected_media = protected_policy.media_is_protected
 
 
-def _readable(uid, author, mid):
-    return core.project_readable(uid, author, mid, lock_policy, protected_media)
-
-
-def member_preview(uid, pid):
-    return core.project_member_documents(state.DB, uid, pid, clock.NOW(), PROTECTED_MEDIA,
-                                         (_chat_files, lock_policy.restricted_media, _source_name))
-
-
-def _folder_totals(uid, pid, parent, children):
-    return core.project_directory_sizes(state.DB, uid, pid, parent, children,
-                                        (clock.NOW, lock_policy.restricted_media), PROTECTED_MEDIA)
-
-
-def _preview_kind(name, mime):
-    return core.project_file_kind(name, mime, office_preview.EXTENSIONS, my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT)
-
-
-def _tree_path(pid, row):
-    return core.project_breadcrumb(row, pid, _entry)
+_readable = core.chat_media_readable
+member_preview = core.chat_member_documents
+_folder_totals = core.chat_folder_totals
+_preview_kind = core.chat_project_preview_kind
+_tree_path = core.chat_tree_path
 
 
 @router.get("/locate/{mid}")
@@ -183,8 +133,7 @@ async def locate(pid: str, mid: str, request: Request):
     return core.chat_project_locate(request, pid, mid)
 
 
-def _pending_index(pid=None, *, after=0):
-    return core.project_index_pending(state.DB, documents.DOC_MAX, pid, after)
+_pending_index = core.chat_index_pending
 
 
 async def _index_file(row):
@@ -200,10 +149,7 @@ async def _index_pass() -> bool:
     return await execute(core.project_index_pass())
 
 
-def index_project_files(pid=None):
-    global INDEXER, INDEX_DIRTY
-    INDEXER, INDEX_DIRTY = core.project_schedule_index(
-        state.DB, pid, INDEXER, INDEX_DIRTY, asyncio.create_task, _run_indexer)
+index_project_files = core.chat_schedule_index
 
 
 async def stop_indexer():
@@ -212,59 +158,41 @@ async def stop_indexer():
 
 @router.get("/index")
 async def file_index(pid: str, request: Request):
-    row = chat_projects.access(request.state.user.id, pid)
-    return {"enabled": bool(row["file_search"])}
+    return core.chat_project_index(request, pid, None)
 
 
 @router.put("/index")
 async def set_file_index(pid: str, body: FileSearchIn, request: Request):
-    handlers = operations.check, chat_projects.require, index_project_files
-    return core.project_apply_index(state.DB, request.state.user.id, pid, body.enabled, handlers)
+    return core.chat_project_index(request, pid, body.enabled)
 
 
 @router.post("/search")
 async def search(pid: str, body: SearchIn, request: Request):
-    uid = request.state.user.id
-    services = chat_projects.access, unicodedata.normalize, index_project_files
-    config = PAGE, CHAT_FILES, documents.DOC_MAX, {*documents.SUFFIXES, *office_preview.EXTENSIONS}
-    checks = knowledge._match, clock.NOW, _visible, protected_media, _tree_path, _readable, _chat_files
-    return core.project_document_search(state.DB, uid, pid, body.query, services, config, checks)
+    return core.chat_project_search(request, pid, body.query)
 
 
 @router.get("", response_model=dict[str, Any])
 async def list_files(pid: str, request: Request, parent: str | None = None, after: str = "",
                      sort: my_files.FileSort = "created", direction: my_files.SortDirection = "desc"):
-    uid = request.state.user.id
-    chat_projects.access(uid, pid)
-    expire_files(pid)
-    helpers = _chat_files, _visible, _preview_kind, _folder, clock.NOW, _folder_totals, _readable, _results_folder_id
-    return core.project_folder_page(state.DB, uid, pid, parent, (after, sort, direction), (PAGE, CHAT_FILES), helpers)
+    return core.chat_folder_page(request, pid, parent, (after, sort, direction))
 
 
 @router.post("/folders", status_code=201)
 async def mkdir(pid: str, body: FolderIn, request: Request):
-    checks = operations.check, chat_projects.access, _folder, _name, _insert
-    return core.project_new_folder(state.DB, request.state.user.id, pid, body, checks)
+    return core.chat_project_new_folder(request, pid, body)
 
 
 @router.post("/import-preview")
 async def import_preview(pid: str, body: ImportPreview, request: Request):
-    services = chat_projects.access, _folder, unicodedata.normalize, clock.NOW
-    return core.project_import_preview(state.DB, request.state.user.id, pid, body, (DEPTH_MAX, NAME_MAX, UPLOAD_MAX),
-                                       services)
+    return core.chat_project_import(request, pid, body)
 
 
 BLOCK = 1 << 20
 PARTIAL = {}
 
 
-def discard_partial(uid, item):
-    core.project_discard_upload(PARTIAL, uid, item)
-
-
-def stop_uploads(uid):
-    if item := PARTIAL.get(uid):
-        discard_partial(uid, item)
+discard_partial = core.chat_discard_upload
+stop_uploads = core.chat_stop_uploads
 
 
 async def receive_block(uid, request, part):
@@ -282,17 +210,14 @@ async def upload(pid: str, request: Request):
 
 @router.post("/from-section", status_code=201)
 async def add_from_section(pid: str, body: SourceIn, request: Request):
-    checks = (operations.check, chat_projects.access, _folder, lock_policy.require_media, protected_media,
-              _source_name, _insert)
-    return core.project_section_file(request.state.user.id, pid, body, my_files, checks, _error)
+    return core.chat_project_from_section(request, pid, body)
 
 
 def _require_deletable(uid, row):
     core.chat_project_deletable(uid, row)
 
 
-def _selection(pid, ids):
-    return core.project_selection_items(state.DB, pid, ids, SELECTION_MAX, clock.NOW, _error)
+_selection = core.chat_project_selected
 
 
 class Retention(BaseModel):
@@ -305,18 +230,9 @@ async def retention(pid: str, item_id: str, body: Retention, request: Request):
     return core.project_file_retention(state.DB, request.state.user.id, pid, item_id, body)
 
 
-def expire_files(pid=None):
-    core.project_expire_files(state.DB, pid, clock.NOW, _visible, _trash)
-
-
-def _trash(uid, pid, selected):
-    core.project_recycle(state.DB, uid, pid, selected, (clock.NOW, _require_deletable, uuid.uuid4))
-
-
-def _deleted(uid, pid, root=None):
-    import trash
-    return iter(core.project_deleted_groups(state.DB, uid, pid, root, trash.TRASH_SEC,
-                                            (chat_projects.access, expire_files, clock.NOW, _readable)))
+expire_files = core.chat_project_expire_files
+_trash = core.chat_project_recycle
+_deleted = core.chat_project_deleted
 
 
 @router.get("/trash")
@@ -326,28 +242,20 @@ async def deleted(pid: str, request: Request):
 
 @router.post("/trash/{root}/restore")
 async def restore(pid: str, root: str, request: Request):
-    handlers = _available_name, lambda: uuid.uuid4().hex, _add
-    checks = operations.check, _deleted, _error
-    return core.project_restore_group(state.DB, request.state.user.id, pid, root, handlers, clock.NOW, checks)
+    return core.chat_project_restore(request, pid, root)
 
 
-def purge_expired(edge):
-    return core.project_purge_expired(state.DB, edge, expire_files, media.referenced, media.queue)
+purge_expired = core.chat_project_purge
 
 
 @router.post("/delete-selection", status_code=204)
 async def remove_selection(pid: str, body: SelectionIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    chat_projects.access(uid, pid, write=True)
-    _trash(uid, pid, _selection(pid, body.ids))
+    core.chat_project_remove_selected(request, pid, body.ids)
 
 
 @router.delete("/{item_id}", status_code=204)
 async def remove(pid: str, item_id: str, request: Request):
-    uid = request.state.user.id
-    handlers = operations.check, chat_projects.access, _entry, _require_deletable, _trash, _error
-    core.dialog_remove_file(state.DB, uid, pid, item_id, handlers)
+    core.chat_project_remove(request, pid, item_id)
 
 
 def _asset(uid: int, pid: str, item_id: str):
@@ -367,22 +275,12 @@ async def translation_source(pid: str, body: ProjectPath, request: Request):
 
 @router.get("/content/{item_id}")
 async def content(pid: str, item_id: str, request: Request):
-    author, mid, name, _ = _asset(request.state.user.id, pid, item_id)
-    return await media.serve(author, mid, request, filename=name, cache="no-store")
+    return await execute(core.chat_project_content(request, pid, item_id))
 
 
-def _archive_asset(assets, row, mid):
-    return core.project_archive_source(assets, row, mid, state.CFG.media_dir, protected_media, _error)
-
-
-def _archive_rows(uid, pid, assets, rows, *, selected=False):
-    handlers = clock.NOW, lock_policy.require_media, _readable, state.CFG.media_dir, protected_media, _error
-    return core.project_zip_rows(state.DB, uid, pid, assets, rows, selected, handlers)
-
-
-def _archive_entries(uid, pid, parent, assets):
-    checks = _folder, _children, _archive_rows, _chat_files, lock_policy.require_media, _archive_asset, _error
-    return core.project_zip_entries(uid, pid, parent, assets, (CHAT_FILES, NAME_MAX), checks)
+_archive_asset = core.chat_archive_asset
+_archive_rows = core.chat_zip_rows
+_archive_entries = core.chat_zip_entries
 
 
 @router.get("/zip")

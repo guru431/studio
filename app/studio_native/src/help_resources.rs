@@ -14,7 +14,7 @@ fn app(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("help")
 }
 
-fn not_found(py: Python<'_>) -> PyResult<PyErr> {
+pub(super) fn not_found(py: Python<'_>) -> PyResult<PyErr> {
     let m = app(py)?;
     Ok(PyErr::from_value(m.getattr("mcp")?.call_method1(
         "refused",

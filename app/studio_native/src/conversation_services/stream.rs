@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
 #[pyfunction]
-fn chat_model_round(
+pub(crate) fn chat_model_round(
     py: Python<'_>,
     task: Value,
     payload: Value,
@@ -25,7 +25,7 @@ fn chat_model_round(
 }
 
 #[pyfunction]
-fn chat_model_stream(py: Python<'_>, task: Value) -> PyResult<Task> {
+pub(crate) fn chat_model_stream(py: Python<'_>, task: Value) -> PyResult<Task> {
     let conn = task.bind(py).getattr("conn")?;
     Ok(
         if !conn.is_none() && conn.getattr("cleaner")?.is_truthy()? {
@@ -37,7 +37,7 @@ fn chat_model_stream(py: Python<'_>, task: Value) -> PyResult<Task> {
 }
 
 #[pyfunction]
-fn chat_free_images(task: Value) -> Task {
+pub(crate) fn chat_free_images(task: Value) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
             let app = py.import("chat_stream")?;
@@ -59,7 +59,7 @@ fn chat_free_images(task: Value) -> Task {
 }
 
 #[pyfunction]
-fn chat_send_tools(task: Value, calls: Py<PyList>, text: Value) -> Task {
+pub(crate) fn chat_send_tools(task: Value, calls: Py<PyList>, text: Value) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
             let task = task.bind(py);
@@ -79,7 +79,7 @@ fn chat_send_tools(task: Value, calls: Py<PyList>, text: Value) -> Task {
 }
 
 #[pyfunction]
-fn chat_call_web(task: Value, call: Value, primary: Value) -> Task {
+pub(crate) fn chat_call_web(task: Value, call: Value, primary: Value) -> Task {
     Task::new(move |io| async move {
         io.wait(|py| {
             let task = task.bind(py);

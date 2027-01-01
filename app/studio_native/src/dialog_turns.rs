@@ -310,7 +310,7 @@ pub(crate) fn pending_resume_fields<'py>(
 }
 
 #[pyfunction]
-fn chat_prompt_date(
+pub(super) fn chat_prompt_date(
     d: &Value<'_>,
     zone: &str,
     weekdays: &Value<'_>,
@@ -361,7 +361,7 @@ pub(crate) fn chat_tool_rounds(
 }
 
 #[pyfunction]
-fn chat_history_excerpt<'py>(
+pub(super) fn chat_history_excerpt<'py>(
     text: &Value<'py>,
     maximum: usize,
     cut: &Value<'py>,

@@ -92,6 +92,11 @@ def _module(package: Path, name: str, *, bodies=False) -> "tuple[dict, dict, dic
         elif isinstance(node, ast.ClassDef):
             top[node.name] = node.decorator_list
             members = classes.setdefault(node.name, set())
+            for base in node.bases:
+                if (package == APP and isinstance(base, ast.Attribute)
+                        and isinstance(base.value, ast.Name) and base.value.id == "core"):
+                    from studio_native import core
+                    members.update(vars(getattr(core, base.attr)))
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     members.add(item.name)

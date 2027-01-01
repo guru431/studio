@@ -246,7 +246,7 @@ pub(super) fn media_close_upload(
 }
 
 #[pyfunction]
-fn media_start_job(
+pub(super) fn media_start_job(
     path: &V<'_>,
     job: &V<'_>,
     spool: &V<'_>,

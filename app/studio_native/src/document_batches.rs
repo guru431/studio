@@ -93,7 +93,7 @@ pub(super) fn scan_coordinates_query<'py>(
 }
 
 #[pyfunction]
-fn scan_waiting_count(pages: &Value<'_>) -> PyResult<usize> {
+pub(super) fn scan_waiting_count(pages: &Value<'_>) -> PyResult<usize> {
     let mut count = 0;
     for page in pages.try_iter()? {
         count += usize::from(page?.get_item("state")?.eq("waiting")?);

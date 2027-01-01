@@ -128,7 +128,7 @@ pub(super) fn mail_challenge_row<'py>(
 }
 
 #[pyfunction]
-fn mail_finish_challenge<'py>(
+pub(super) fn mail_finish_challenge<'py>(
     request: &Obj<'py>,
     row: &Obj<'py>,
     cookie: &Obj<'py>,

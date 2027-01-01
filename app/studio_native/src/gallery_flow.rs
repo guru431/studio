@@ -219,9 +219,34 @@ fn video_pick<'py>(
     skew: f64,
     claimed: &Value<'py>,
 ) -> PyResult<Option<Dict<'py>>> {
+    match_gateway(data, form, since - skew, |id| {
+        Ok(claimed.call1((id,))?.is_none())
+    })
+}
+
+#[pyfunction]
+fn video_pick_owned<'py>(
+    data: &List<'py>,
+    form: &Dict<'py>,
+    since: f64,
+) -> PyResult<Option<Dict<'py>>> {
+    let app = data.py().import("videos")?;
+    let db = app.getattr("state")?.getattr("DB")?;
+    let skew = app.getattr("ADOPT_SKEW_SEC")?.extract::<f64>()?;
+    match_gateway(data, form, since - skew, |id| {
+        Ok(crate::gallery_updates::video_has_reservation(&db, id)?.is_none())
+    })
+}
+
+fn match_gateway<'py>(
+    data: &List<'py>,
+    form: &Dict<'py>,
+    cutoff: f64,
+    available: impl Fn(&Value<'py>) -> PyResult<bool>,
+) -> PyResult<Option<Dict<'py>>> {
     let mut found = None;
-    for video in video_candidates(data, form, since - skew)? {
-        if claimed.call1((video.as_any().get_item("id")?,))?.is_none() {
+    for video in video_candidates(data, form, cutoff)? {
+        if available(&video.as_any().get_item("id")?)? {
             if found.is_some() {
                 return Ok(None);
             }
@@ -346,6 +371,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gallery_purge_ids, m)?)?;
     m.add_function(wrap_pyfunction!(video_submission, m)?)?;
     m.add_function(wrap_pyfunction!(video_pick, m)?)?;
+    m.add_function(wrap_pyfunction!(video_pick_owned, m)?)?;
     m.add_function(wrap_pyfunction!(video_repeat_limit, m)?)?;
     m.add_function(wrap_pyfunction!(video_bind, m)?)?;
     m.add_function(wrap_pyfunction!(video_progress, m)?)?;

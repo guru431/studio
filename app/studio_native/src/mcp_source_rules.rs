@@ -74,7 +74,7 @@ fn mcp_result_mimes<'py>(
 }
 
 #[pyfunction]
-fn mcp_observe_tools<'py>(
+pub(super) fn mcp_observe_tools<'py>(
     session: &Obj<'py>,
     tools: &Obj<'py>,
     policy: &Obj<'py>,
@@ -115,7 +115,7 @@ fn mcp_observe_tools<'py>(
 }
 
 #[pyfunction]
-fn mcp_offer_status<'py>(
+pub(super) fn mcp_offer_status<'py>(
     item: &Obj<'py>,
     tool: &Obj<'py>,
     rules: &Obj<'py>,
@@ -134,7 +134,10 @@ fn mcp_offer_status<'py>(
 }
 
 #[pyfunction]
-fn mcp_shared_clause<'py>(uid: &Obj<'py>, shared: &Obj<'py>) -> PyResult<(String, Obj<'py>)> {
+pub(super) fn mcp_shared_clause<'py>(
+    uid: &Obj<'py>,
+    shared: &Obj<'py>,
+) -> PyResult<(String, Obj<'py>)> {
     if uid.is_none() {
         return Ok((String::new(), PyTuple::empty(uid.py()).into_any()));
     }
@@ -143,7 +146,7 @@ fn mcp_shared_clause<'py>(uid: &Obj<'py>, shared: &Obj<'py>) -> PyResult<(String
 }
 
 #[pyfunction]
-fn mcp_address_key<'py>(url: &Obj<'py>, ports: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_address_key<'py>(url: &Obj<'py>, ports: &Obj<'py>) -> PyResult<Obj<'py>> {
     let scheme = url.getattr("scheme")?;
     let mut port = url.getattr("port")?;
     if !port.is_truthy()? {
@@ -153,7 +156,7 @@ fn mcp_address_key<'py>(url: &Obj<'py>, ports: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn mcp_media_header<'py>(
+pub(super) fn mcp_media_header<'py>(
     value: &Obj<'py>,
     maximum: usize,
     unquote: &Obj<'py>,
@@ -179,7 +182,7 @@ fn mcp_media_header<'py>(
 }
 
 #[pyfunction]
-fn mcp_read_restriction<'py>(
+pub(super) fn mcp_read_restriction<'py>(
     uid: &Obj<'py>,
     origin: &Obj<'py>,
     url: &Obj<'py>,
@@ -191,7 +194,7 @@ fn mcp_read_restriction<'py>(
 }
 
 #[pyfunction]
-fn mcp_section_names<'py>(
+pub(super) fn mcp_section_names<'py>(
     section: &Obj<'py>,
     tools: &Obj<'py>,
     refused: &Obj<'py>,
@@ -207,7 +210,7 @@ fn mcp_section_names<'py>(
 }
 
 #[pyfunction]
-fn mcp_user_scope<'py>(session: &Obj<'py>, user: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_user_scope<'py>(session: &Obj<'py>, user: &Obj<'py>) -> PyResult<Obj<'py>> {
     let uid = session.getattr("uid")?;
     if session.getattr("owner_id")?.is_none() {
         user.call1((uid, session.getattr("sid")?))

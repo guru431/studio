@@ -104,7 +104,7 @@ pub(crate) fn mts_directory<'py>(
 }
 
 #[pyfunction]
-fn mts_headers<'py>(py: Python<'py>, action: &str, number: &str) -> PyResult<Dict<'py>> {
+pub(super) fn mts_headers<'py>(py: Python<'py>, action: &str, number: &str) -> PyResult<Dict<'py>> {
     let out = PyDict::new(py);
     if action == "personal-status" {
         out.set_item("x-soap-action","http://schemas.sitels.ru/FORIS/IL/JsonApi/IGetOperationsResultService%GetOperationResult")?;

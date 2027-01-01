@@ -58,9 +58,7 @@ FORBIDDEN = {"host", "cookie", "content-length", "transfer-encoding", "connectio
              "mcp-session-id", "mcp-protocol-version", "x-studio-user"}
 
 
-def require_destination(url):
-    if cleaner_route.forced() and cleaner_route.is_external_url(url):
-        raise refused("Внешний MCP недоступен при обязательном Cleaner", "cleaner_forced")
+require_destination = core.mcp_require_destination
 
 
 def refused(message, code="mcp", status=409):
@@ -83,73 +81,27 @@ class ServerIn(BaseModel):
     default_new_tool_policy: Literal["inherit", "confirm", "deny"] | None = None
 
 
-def _gate(uid):
-    """Общий сервер, закрытый учётке группами доступа, — как отсутствующий; `uid None` — управление общим."""
-    return core.mcp_shared_clause(uid, access.shared_filter)
-
-
-def row(uid, sid, *, own=False):
-    found = core.mcp_get_server(state.DB, uid, sid, own, _gate)
-    if found is None:
-        raise refused("Подключение MCP не найдено", "not_found", 404)
-    return found
-
-
-def secret(item):
-    try:
-        return core.json_decode(security.decrypt(item["secret_enc"]))
-    except (InvalidToken, ValueError):
-        raise refused("Ключ MCP не расшифрован — введите его заново") from None
-
-
-def servers(uid, *, enabled_only=False):
-    return core.mcp_list_servers(state.DB, uid, enabled_only, _gate)
-
-
-def selected(uid, ids):
-    return core.mcp_selected_servers(uid, ids, MAX_SERVERS, row, refused)
-
-
-def present(uid, raw):
-    """id из `chats.mcp_ids`, чьи подключения у учётки ещё есть: удалённый или закрытый группами доступа сервер
-    (id не повторяются — AUTOINCREMENT) не остаётся выбранным в диалоге и не мешает смене модели."""
-    return core.mcp_load_selection(state.DB, uid, raw, _gate)
-
-
-def _address(url):
-    """Куда на самом деле идёт запрос: схема, хост, порт (с умолчанием) и путь."""
-    return core.mcp_address_key(httpx.URL(url), upstream.DEFAULT_PORTS)
-
-
-def list_for(uid):
-    return core.mcp_server_list(state.DB, uid, servers(uid))
-
-
-def _save_for(uid, sid, body):
-    settings = MAX_SERVERS, FORBIDDEN, upstream.is_allowed, httpx.URL
-    secrets = secret, _address, security.encrypt, HTTPException
-    actions = row, protected_policy.protect_dialogs, mcp_sources.forget, refused
-    return core.mcp_save_server(state.DB, uid, sid, body, settings, secrets, actions)
+# Для общих серверов ядро проверяет доступ учётки перед чтением.
+# Из подробностей наружу выходят только имена сохранённых заголовков.
+_gate = core.mcp_visible_clause
+row = core.mcp_visible_server
+secret = core.mcp_server_credentials
+servers = core.mcp_visible_servers
+selected = core.mcp_choose_servers
+present = core.mcp_existing_servers
+_address = core.mcp_server_address
+list_for = core.mcp_server_cards
+_save_for = core.mcp_write_server
+detail_for = core.mcp_server_settings
+delete_for = core.mcp_remove_server
 
 
 def create_for(uid, body):
     return _save_for(uid, None, body)
 
 
-def detail_for(uid, sid):
-    """Имена заголовков без значений: как и токен, значения только записываются (ключ вида `X-Api-Key` не уносится
-    с открытого устройства)."""
-    return core.mcp_server_detail(state.DB, uid, row(uid, sid, own=True), secret)
-
-
 def update_for(uid, sid, body):
     return _save_for(uid, sid, body)
-
-
-def delete_for(uid, sid):
-    row(uid, sid, own=True)
-    core.mcp_delete_server(state.DB, sid, uid)
-    mcp_sources.forget(sid)
 
 
 async def check_for(uid, sid, *, actor=None):
@@ -226,10 +178,6 @@ async def check(sid: int, request: Request):
 class Session(core.McpSession):
     """HTTP-транспорт одной сессии MCP. Состояние согласования версии, каталог и счётчик запросов ведёт ядро."""
 
-    def headers(self, *, rpc=True):
-        return core.mcp_request_headers(self, rpc, FORBIDDEN, (secret, access.studio_user, httpx.Headers),
-                                        row, refused)
-
     async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT,
                   offered_tool=None, confirmed_contract=None, on_call=None):
         policy = offered_tool, confirmed_contract, on_call
@@ -240,8 +188,7 @@ class Session(core.McpSession):
 
     async def ensure(self):
         """Знакомство один раз на сессию: при каталоге из кэша сессию знакомит первый вызов инструмента."""
-        if self.version is None:
-            await self.initialize()
+        await execute(core.mcp_ensure_session(self))
 
     async def _pages(self, kind, maximum):
         limits = PROMPT_TITLE_MAX, PROMPT_DESCRIPTION_MAX, PROMPT_ARGUMENTS_MAX, RESOURCE_URI_MAX
@@ -251,14 +198,10 @@ class Session(core.McpSession):
         """Каталог инструментов до MAX_TOOLS с пометкой урезанного списка."""
         return await execute(core.mcp_session_tools(self, MAX_TOOLS))
 
-    def _observe_tools(self, tools):
-        return core.mcp_observe_tools(self, tools, mcp_catalog_policy, mcp_sources.forget, refused)
-
     async def prompts(self):
         """Подсказки сервера (`prompts/list` с листанием): не больше PROMPTS_MAX, неверные пропускаются, длинные
         подписи обрезаются."""
-        prompts, _ = await self._pages("prompts", PROMPTS_MAX)
-        return prompts
+        return await execute(core.mcp_session_entries(self, False))
 
     async def prompt(self, name, args):
         """Текст сообщений `user` подсказки (`prompts/get`), не длиннее PROMPT_TEXT_MAX."""
@@ -266,8 +209,7 @@ class Session(core.McpSession):
 
     async def resources(self):
         """Ресурсы сервера (`resources/list` с листанием): не больше RESOURCES_MAX словарей с `uri`-строкой."""
-        found, _ = await self._pages("resources", RESOURCES_MAX)
-        return found
+        return await execute(core.mcp_session_entries(self, True))
 
     async def read_resource(self, uri):
         """Текст ресурса `uri` (`resources/read`): текстовые части подряд, не больше RESOURCE_MAX байт UTF-8."""
@@ -328,49 +270,13 @@ class Tools(core.McpTools):
     `explicit` — его явно включённые, `conn` — подключение хода (для перепроверки набора перед вызовом), `model` —
     модель хода: локальной (`sections.is_local`) — меньше инструментов и короче описания."""
 
-    def adopt_search(self, kinds):
-        """DDGS входит в общий web_search, сохраняя доступ через тот же MCP-вызов."""
-        return core.mcp_adopt_search(self, kinds)
-
     async def search(self, query):
         return await execute(core.mcp_web_search(self, query))
-
-    def _chat(self):
-        return core.dialog_current(state.DB, self.chat_id, self.uid)
-
-    def _allowed_source(self, item, chat):
-        checks = protected_policy.mcp_model_trusted, protected_policy.api_model_trusted, row, HTTPException
-        return core.mcp_permitted_source(self.uid, self.conn, item, chat, checks)
 
     @staticmethod
     async def _list(session, timeout):
         """Каталог сервера (кэш `mcp_sources`) или слова отказа: недоступный сервер не рвёт ход."""
         return await execute(core.mcp_usable_catalog(session, timeout))
-
-    @staticmethod
-    def _offered(item, tool, rules, web):
-        """Пометки инструмента и решение, предлагать ли его ходу: веб-инструмент — только при «Интернете».
-        «С подтверждением» предлагается всегда: вызов ждёт «Запустить» (`chat_pending`, `confirm_hint`)."""
-        return core.mcp_offer_status(item, tool, rules, web, mcp_sources.effective, WEB_OFF)
-
-    def reached_protected(self):
-        """Ход послал вызов защищённому серверу — с любым итогом: ответ-ошибка тоже несёт его данные; отказ студии
-        до запроса (доступ, «Интернет», выключение, неверные аргументы) — нет."""
-        return core.mcp_reached_private(state.DB, self.reached, self.protected)
-
-    def lock(self):
-        """Защищённый источник сработал: веб-инструменты MCP больше не предлагаются модели в этом ходе (вызов и так
-        перепроверит «Интернет» в `call`)."""
-        self.specs = core.mcp_without_specs(self.specs, self.open_world)
-
-    def confirm_hint(self, name):
-        """Пометки инструмента хода `name` с политикой администратора, прочитанной заново (`mcp_sources.effective`);
-        для `mcp_sources.confirm_needed`. Не инструмент MCP хода — None."""
-        words = "Каталог инструментов MCP изменился. Запустить этот вызов?"
-        return core.mcp_confirmation_hint(self, name, mcp_sources, words)
-
-    def catalog_confirmation(self, name):
-        return core.mcp_confirm_contract(state.DB, self.calls, name)
 
     async def discover(self, *, web=None, chat=None):
         """Каталоги серверов набора — из кэша (`mcp_sources.catalog`), без знакомства с сервером: его делает первый
@@ -384,11 +290,6 @@ class Tools(core.McpTools):
         `web` — «Интернет» вместо прочитанного из диалога (`web_tools`)."""
         await execute(core.mcp_discover(self, chat, web))
 
-    def _check_call(self, session, tool, spec, unified_search):
-        checks = mcp_sources, access.tool_allowed, row, cleaner_route.web_allowed
-        request = session, tool, spec, unified_search
-        return core.mcp_check_invocation(self, request, checks, refused, TOOL_OFF, WEB_OFF)
-
     async def call(self, name, arguments, *, unified_search=False, confirmed_contract=None):
         """Вызов инструмента. Перед ним — заново: сервер в действующем наборе диалога, инструмент не выключен,
         открыт группами, веб-инструмент — при включённом «Интернете»; иначе шаг-ошибка без запроса к MCP.
@@ -397,4 +298,4 @@ class Tools(core.McpTools):
         return await execute(core.mcp_invoke(self, name, arguments, unified_search, confirmed_contract))
 
     async def close(self):
-        await asyncio.gather(*(session.close() for session in self.sessions))
+        await execute(core.mcp_close_sessions(self.sessions))

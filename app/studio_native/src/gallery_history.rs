@@ -24,7 +24,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn photo_store(
+pub(super) fn photo_store(
     db: &Obj<'_>,
     job: &Obj<'_>,
     text_kinds: &Obj<'_>,
@@ -42,7 +42,7 @@ fn photo_store(
 }
 
 #[pyfunction]
-fn photo_recover(
+pub(super) fn photo_recover(
     db: &Obj<'_>,
     now: f64,
     seconds: f64,
@@ -60,7 +60,7 @@ fn photo_recover(
 }
 
 #[pyfunction]
-fn photo_restore_queue<'py>(
+pub(super) fn photo_restore_queue<'py>(
     db: &Obj<'py>,
     jobs: &Dict<'py>,
     labels: (&str, &str),
@@ -140,7 +140,7 @@ fn end_time(row: &Obj<'_>, now: &Obj<'_>) -> PyResult<f64> {
 }
 
 #[pyfunction]
-fn photo_history_entry<'py>(
+pub(super) fn photo_history_entry<'py>(
     row: &Obj<'py>,
     jobs: &Dict<'py>,
     with_chain: bool,
@@ -159,7 +159,7 @@ fn photo_history_entry<'py>(
 }
 
 #[pyfunction]
-fn video_history_entry<'py>(
+pub(super) fn video_history_entry<'py>(
     row: &Obj<'py>,
     with_chain: bool,
     steps: &Obj<'py>,
@@ -230,7 +230,7 @@ pub(super) fn gallery_listing<'py>(
 }
 
 #[pyfunction]
-fn video_history_counts<'py>(
+pub(super) fn video_history_counts<'py>(
     db: &Obj<'py>,
     uid: i64,
     rows: &Obj<'py>,
@@ -317,7 +317,7 @@ pub(super) fn video_repeated<'py>(
 }
 
 #[pyfunction]
-fn video_poll_groups<'py>(
+pub(super) fn video_poll_groups<'py>(
     db: &Obj<'py>,
     boot: f64,
     now: f64,

@@ -136,7 +136,7 @@ pub(super) fn project_resolve_asset<'py>(
 }
 
 #[pyfunction]
-fn project_new_folder<'py>(
+pub(super) fn project_new_folder<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -219,7 +219,7 @@ fn project_upload_start<'py>(
 }
 
 #[pyfunction]
-fn project_discard_upload<'py>(
+pub(super) fn project_discard_upload<'py>(
     partial: &Dict<'py>,
     uid: &Obj<'py>,
     item: &Obj<'py>,
@@ -378,7 +378,7 @@ fn project_upload_commit<'py>(
 }
 
 #[pyfunction]
-fn project_section_file<'py>(
+pub(super) fn project_section_file<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     body: &Obj<'py>,
@@ -423,7 +423,7 @@ fn project_section_file<'py>(
 }
 
 #[pyfunction]
-fn project_zip_rows<'py>(
+pub(super) fn project_zip_rows<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -448,7 +448,7 @@ fn project_zip_rows<'py>(
 }
 
 #[pyfunction]
-fn project_archive_source<'py>(
+pub(super) fn project_archive_source<'py>(
     assets: &Dict<'py>,
     row: &Obj<'py>,
     mid: &Obj<'py>,
@@ -513,7 +513,7 @@ pub(super) fn project_zip_selection<'py>(
 }
 
 #[pyfunction]
-fn project_zip_entries<'py>(
+pub(super) fn project_zip_entries<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     parent: &Obj<'py>,

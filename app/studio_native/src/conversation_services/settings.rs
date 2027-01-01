@@ -96,7 +96,7 @@ fn chat_profile_refusal<'py>(
 }
 
 #[pyfunction]
-fn chat_preset_save<'py>(
+pub(crate) fn chat_preset_save<'py>(
     user: i64,
     section: &str,
     name: &Obj<'py>,
@@ -125,7 +125,7 @@ fn chat_preset_save<'py>(
 }
 
 #[pyfunction]
-fn chat_preset_remove<'py>(
+pub(crate) fn chat_preset_remove<'py>(
     user: &Obj<'py>,
     section: &Obj<'py>,
     id: &Obj<'py>,
@@ -179,7 +179,7 @@ fn chat_prompt_dir(py: Python<'_>) -> PyResult<Obj<'_>> {
 }
 
 #[pyfunction]
-fn chat_prompt_text<'py>(name: &str, values: &Dict<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(crate) fn chat_prompt_text<'py>(name: &str, values: &Dict<'py>) -> PyResult<Option<Obj<'py>>> {
     let py = values.py();
     if !prompt_dir(py)?.is_truthy()? {
         return Ok(None);

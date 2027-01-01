@@ -214,7 +214,7 @@ pub(super) fn takeout_media_query(
 }
 
 #[pyfunction]
-fn takeout_filenames<'py>(
+pub(super) fn takeout_filenames<'py>(
     rows: &List<'py>,
     extensions: &Dict<'py>,
     out: Dict<'py>,

@@ -40,22 +40,8 @@ class Options(BaseModel):
         return core.model_voices(value)
 
 
-def for_section(conn, section):
-    return conn.model_options.get(section, {}) if conn is not None else {}
-
-
-def get(conn, section, model):
-    return for_section(conn, section).get(model, {})
-
-
-def api_id(conn, section, model):
-    return core.model_api_id(for_section(conn, section), model)
-
-
-def operation(conn, section, format):
-    return core.model_operation(for_section(conn, section), format)
-
-
-def discovered(conn, section, ids):
-    """Prefer a configured display ID when the provider exposes its wire ID."""
-    return core.discovered_models(for_section(conn, section), ids)
+for_section = core.model_section_options
+get = core.model_saved_options
+api_id = core.model_api_name
+operation = core.model_named_operation
+discovered = core.model_catalog_ids

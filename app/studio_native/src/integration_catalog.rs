@@ -285,7 +285,7 @@ fn mcp_catalog_sections(uid: Value, items: Value, section: String) -> Task {
 }
 
 #[pyfunction]
-fn mcp_catalog_limit(uid: Value, row: Value, items: Value) -> Task {
+pub(crate) fn mcp_catalog_limit(uid: Value, row: Value, items: Value) -> Task {
     survey(uid, items, Query::Upload(row))
 }
 

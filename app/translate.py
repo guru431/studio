@@ -177,8 +177,7 @@ def _store(job: Job) -> None:
 
 def _finish(tid: str, state_: str, detail_: str) -> None:
     """Итог записи одним UPDATE — с переводом готовых кусков (поиск видит и недоделанное)."""
-    if core.translation_finish(state.DB, tid, state_, detail_, clock.NOW()):
-        push.job_finished("translations", tid)
+    core.translation_finish_job(tid, state_, detail_)
 
 
 _check = Job.check
@@ -209,12 +208,7 @@ async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = F
 
 
 async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) -> str:
-    source, uid = job.mcp_source, job.user_id
-    try:
-        async with mcp_sections.media_tool(uid, "translate", source) as session:
-            return await execute(core.translation_tool_request(session, job, source, text, origin, lang, context))
-    except HTTPException as exc:
-        raise translate_text.TranslateError(core.translation_mcp_error(exc.detail, False)) from None
+    return await execute(core.document_tool_session(job, text, (origin, lang, context)))
 
 
 async def _chunk(job: Job, text: str, origin: str, lang: str, context: str = "") -> str:
@@ -223,10 +217,7 @@ async def _chunk(job: Job, text: str, origin: str, lang: str, context: str = "")
 
 
 async def _cancel_scan(user_id: int, scan_id: str) -> None:
-    try:
-        await ocr.request_cancel(user_id, scan_id)
-    except HTTPException:                        # документ уже удалён
-        pass
+    await execute(core.translation_cancel_scan(user_id, scan_id))
 
 
 async def _await_scan(job: Job, row):
@@ -248,8 +239,7 @@ def _scan_notice(row) -> "str | None":
 def _unread(sid: str) -> "str | None":
     """Готовый скан без единой страницы с текстом (распознанной или слоя) — слова (отказ первой нераспознанной
     или «текст не найден»): переводить нечего, кроме пометок. Есть текст — None."""
-    pages = core.translation_page_states(state.DB, sid)
-    return core.unread_scan(pages)
+    return core.translation_unread(sid)
 
 
 async def _await_idle(job: Job):
@@ -270,10 +260,7 @@ async def _spot(job: Job, row):
 
 
 async def _read_snapshot(job: Job, png: bytes) -> str:
-    async with ocr.borrowed(job.id, job.user_id, job.ocr_conn):
-        content = await _spotted(job, png)
-        _check(job)
-        return content
+    return await execute(core.translation_read_snapshot(job, png))
 
 
 async def run(job: Job) -> None:
@@ -303,9 +290,7 @@ def recover() -> None:
     """После перезапуска раннеров нет: идущие — ошибка «прервано» (готовые куски — в тексте); ждущие остаются в
     очереди — их продолжит `resume_queued`. Снимок, прерванный аварией до исходника, мог держать слот ocr — его
     шлюз (`_photo_reader`) — в `ocr.lease_lost` (остановку службы сохраняет `ocr.stop`)."""
-    count = core.translation_recover(state.DB, _finish, INTERRUPTED, _photo_reader, ocr.lease_lost, HTTPException)
-    if count:
-        log.warning("переводы: %d прервано перезапуском", count)
+    core.document_restart_queue(True)
 
 
 def resume_queued() -> None:
@@ -372,10 +357,7 @@ def _photo_previews(ids):
 
 
 def _out(row, previews=None) -> dict:
-    if row["kind"] == "photo" and previews is None:
-        previews = _photo_previews([row["id"]])
-    out = core.document_card(row, JOBS, detail, mcp_sections.public_media_source, DONE, previews)
-    return card.mark(out, "translate", row)
+    return core.document_item_card(row, True, previews)
 
 
 def mcp_metadata(args: dict, sid: int) -> "dict | None":
@@ -418,16 +400,12 @@ async def get_glossary(request: Request):
 async def put_glossary(body: GlossaryIn, request: Request):
     """Глоссарий и тон учётки целиком. Пробельные внутри — одним пробелом; пустая пара пропускается, половина
     пары — 422. Действует с начала следующего задания (и «Продолжить»)."""
-    uid = request.state.user.id
-    count = core.translation_save_preferences(state.DB, uid, body)
-    log.info("перевод: глоссарий учётки %d — %d пар", uid, count)
-    return _glossary_out(uid)
+    return core.translation_save_glossary(request.state.user.id, body)
 
 
 @router.post("", status_code=202)
 async def translate_field(body: TextIn, request: Request):
     """Текст из поля — запись в полосу `text`. Отказы — до записи: пустой, длиннее TEXT_MAX, язык, модель."""
-    uid = request.state.user.id
     return core.translation_submit(request.state.user.id, request, body, None)
 
 
@@ -454,9 +432,7 @@ async def _read_file(user_id: int, name: str, data: bytes) -> "tuple[str | None,
     Скан — PDF со страницами без слоя (`ocr.plan_pages`), только при подключении «Сканов» через сервер; без него —
     отказ `scan` словами, и когда сканы — только часть страниц (`ocr_render.is_scan`: пустая страница без картинки —
     не скан, перевод — из слоя прочих). Отказы — HTTPException."""
-    plan, name, reader = core.translation_read_plan(user_id, name, documents.SUFFIXES, sections.default,
-                                                    HTTPException, FORMAT)
-    return await asyncio.to_thread(core.translation_read_input, plan, name, data, reader)
+    return await execute(core.translation_read_file(user_id, name, data))
 
 
 def _photo_reader(user_id: int, *, gate: bool = True):
@@ -472,15 +448,8 @@ def _start_file(user_id: int, conn, model: str, *, name: str, source_lang: str, 
     """Запись-файл или снимок (`kind`, исходник распознает задание) в полосу `file`; скан — сначала документ
     «Сканов» с тем же файлом. Без await: между проверкой очереди и записью она не изменится, отказ (409 busy любой
     из двух очередей) не оставит половины."""
-    tid, scan_id = core.translation_enqueue_file(
-        user_id, (conn, model, mcp_source), (kind, name, media_id), (source_lang, target_lang),
-        (text, pages, blocks), reader, (_check_queue, ocr.create, create))
-    if scan_id is not None:
-        ocr.kick(user_id)
-        log.info("перевод %s: скан %s, %d стр. на распознавание", tid[:8], scan_id[:8],
-                 core.scan_waiting_count(pages))
-    kick(user_id, "file")
-    return tid
+    return core.translation_start_file(user_id, (conn, model, mcp_source), (kind, name, media_id),
+                                       (source_lang, target_lang), (text, pages, blocks), reader)
 
 
 @router.post("/files", status_code=202)
@@ -495,8 +464,7 @@ async def translate_file(request: Request):
 async def _read_media(user_id: int, media_id: str) -> bytes:
     """Исходный файл записи: путь — с цикла событий (база), чтение — в потоке; нет — 409 gone, шара не
     отвечает — 503; заперт (423) — как есть."""
-    file = core.document_media_path(user_id, media_id, True)
-    return await asyncio.to_thread(core.document_media_bytes, file, True)
+    return await execute(core.document_read_media(user_id, media_id, True))
 
 
 @router.get("")
@@ -512,8 +480,7 @@ async def get_translation(tid: str, request: Request, start: int = Query(0, alia
     """Запись и её куски с n > `from`; при `from=0` — ещё весь исходник. `live` — перевод идущего куска. Опрос
     (`from` > 0) не шлёт исходник ждущих кусков — он у страницы с первого ответа (раз в секунду это были бы сотни
     КБ), кроме снимка: его блоки короткие, а рамки и исходник нужны слою."""
-    row = _row(request.state.user.id, tid)
-    return core.translation_fetch(state.DB, tid, row, start, _out, JOBS.get(tid))
+    return core.translation_get_item(request.state.user.id, tid, start)
 
 
 @router.post("/{tid}/cancel")
@@ -523,9 +490,7 @@ async def cancel(tid: str, request: Request):
 
 @router.post("/{tid}/continue")
 async def continue_(tid: str, request: Request):
-    uid = request.state.user.id
-    await resume(uid, tid)
-    return _out(_row(uid, tid))
+    return await execute(core.translation_resume_item(request.state.user.id, tid))
 
 
 @router.post("/{tid}/repeat", status_code=202)
@@ -554,9 +519,7 @@ async def delete(tid: str, request: Request):
     """Кончившаяся запись — в корзину (`deleted`, trash.py); куски, скан и исходный файл — до `purge`. Свой скан
     записи (`scan_owned`: документ «Сканов», что завёл перевод PDF), если он не нужен другой живой записи
     (`scan_shared`), уходит в корзину с ней — той же отметкой (`SCAN_WITH`); скан, удалённый раньше сам, не трогается."""
-    uid = request.state.user.id
-    core.translation_trash_record(state.DB, uid, tid)
-    log.info("перевод %s: в корзине", tid[:8])
+    core.media_trash_request(request.state.user.id, tid, "translate")
     return Response(status_code=204)
 
 
@@ -569,8 +532,7 @@ SCAN_WITH = ("scans.trashed_with_translation = 1 AND EXISTS"
 def restoring(user_id: int, ids: "list[str]") -> None:
     """Перед «Вернуть» записей (trash.py): их свой скан, ушедший в корзину с переводом (`SCAN_WITH`, отметка любой
     записи с ним), возвращается тоже — с поиском."""
-    for sid in core.translation_restore_scans(state.DB, user_id, ids, SCAN_WITH, search.reindex_item):
-        log.info("перевод: скан %s возвращён с записью", sid[:8])
+    core.translation_restore_items(user_id, ids)
 
 
 async def purge(user_id: int, item_id: str, *, expires_before: float | None = None) -> None:

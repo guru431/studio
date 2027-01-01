@@ -30,7 +30,7 @@ fn invalid<T>(error: &Obj<'_>, message: &str) -> PyResult<T> {
 }
 
 #[pyfunction]
-fn cli_profile_input<'py>(
+pub(super) fn cli_profile_input<'py>(
     raw: &Obj<'py>,
     model: &Obj<'py>,
     httpx: &Obj<'py>,
@@ -80,7 +80,7 @@ fn cli_profile_input<'py>(
 }
 
 #[pyfunction]
-fn cli_configure_request<'py>(
+pub(super) fn cli_configure_request<'py>(
     db: &Obj<'py>,
     scope: (i64, i64, &str, bool),
     args: &Dict<'py>,

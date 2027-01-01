@@ -15,7 +15,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Rates<'py> = (Option<&'static str>, Dict<'py>, Option<Bound<'py, PyList>>);
 
 #[pyfunction]
-fn reference_timespan(action: &str, q: &Value<'_>, today: &Value<'_>) -> PyResult<()> {
+pub(super) fn reference_timespan(action: &str, q: &Value<'_>, today: &Value<'_>) -> PyResult<()> {
     let when = q.getattr("when")?;
     if !when.is_truthy()? {
         return Ok(());
@@ -87,7 +87,7 @@ pub(super) fn reference_rates<'py>(root: &Value<'py>, q: &Value<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn mts_local<'py>(
+pub(super) fn mts_local<'py>(
     action: &str,
     query: &Bound<'py, PyString>,
     codes: &Value<'py>,
@@ -118,7 +118,10 @@ pub(super) fn gutenberg_file(data: &[u8], format: &str) -> Option<(String, Optio
 }
 
 #[pyfunction]
-fn reference_proxy<'py>(value: &Value<'py>, allowed: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn reference_proxy<'py>(
+    value: &Value<'py>,
+    allowed: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let parts = value
         .py()
         .import("urllib.parse")?

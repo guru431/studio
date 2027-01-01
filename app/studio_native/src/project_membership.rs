@@ -12,7 +12,7 @@ type List<'py> = Bound<'py, PyList>;
 type Change<'py> = (bool, (&'static str, Bound<'py, PyTuple>));
 
 #[pyfunction]
-fn member_projects<'py>(
+pub(super) fn member_projects<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     aid: &Obj<'py>,
@@ -29,7 +29,7 @@ fn member_projects<'py>(
 }
 
 #[pyfunction]
-fn member_project_role<'py>(
+pub(super) fn member_project_role<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     aid: &Obj<'py>,
@@ -66,7 +66,7 @@ pub(super) fn member_agent<'py>(
 }
 
 #[pyfunction]
-fn member_listing<'py>(
+pub(super) fn member_listing<'py>(
     db: &Obj<'py>,
     aid: i64,
     pid: &Obj<'py>,
@@ -80,7 +80,7 @@ fn member_listing<'py>(
 }
 
 #[pyfunction]
-fn owner_grants<'py>(db: &Obj<'py>, owner: i64) -> PyResult<List<'py>> {
+pub(super) fn owner_grants<'py>(db: &Obj<'py>, owner: i64) -> PyResult<List<'py>> {
     let rows = db.run(
         "SELECT m.agent_id, m.project, m.user_id FROM project_members m JOIN agents a ON a.id = m.agent_id \
         WHERE a.user_id = ?", (owner,))?;
@@ -144,7 +144,7 @@ pub(super) fn member_role_change<'py>(
 }
 
 #[pyfunction]
-fn member_notify_revoked<'py>(
+pub(super) fn member_notify_revoked<'py>(
     grants: &Obj<'py>,
     pdfs: &Dict<'py>,
     views: &Dict<'py>,

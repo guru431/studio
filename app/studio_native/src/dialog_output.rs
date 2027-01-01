@@ -160,21 +160,20 @@ pub fn print_chat(parts: &Value<'_>, css: &str, render: &Value<'_>) -> PyResult<
         if part.get_item(0)?.eq("md")? {
             out.push_str(render.call1((text,))?.extract()?);
         } else {
-            out.push_str("<div class=\"chat-export-plain\">");
-            let text = text.extract::<&str>()?;
-            if text.contains('\r') {
-                escape(
-                    &mut out,
-                    &text.replace("\r\n", "\n").replace('\r', "\n"),
-                    true,
-                );
-            } else {
-                escape(&mut out, text, true);
-            }
-            out.push_str("</div>\n");
+            print_plain(&mut out, text.extract()?);
         }
     }
     Ok(html_block(&out))
+}
+
+pub(super) fn print_plain(out: &mut String, text: &str) {
+    out.push_str("<div class=\"chat-export-plain\">");
+    if text.contains('\r') {
+        escape(out, &text.replace("\r\n", "\n").replace('\r', "\n"), true);
+    } else {
+        escape(out, text, true);
+    }
+    out.push_str("</div>\n");
 }
 
 #[pyfunction]

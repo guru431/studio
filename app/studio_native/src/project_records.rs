@@ -106,7 +106,7 @@ pub(super) fn agent_forget_chat(
 }
 
 #[pyfunction]
-fn project_drop_grants(db: &Obj<'_>, grants: &Obj<'_>) -> PyResult<()> {
+pub(super) fn project_drop_grants(db: &Obj<'_>, grants: &Obj<'_>) -> PyResult<()> {
     apply(db, revoke_grants(grants)?)
 }
 
@@ -197,7 +197,7 @@ pub(super) fn project_present(found: &Dict<'_>, pid: &Obj<'_>) -> PyResult<bool>
 
 #[pyfunction]
 #[pyo3(signature=(db,aid,pid,uid,marks,*,models=false))]
-fn agent_mark_read<'py>(
+pub(super) fn agent_mark_read<'py>(
     db: &Obj<'py>,
     aid: i64,
     pid: &str,

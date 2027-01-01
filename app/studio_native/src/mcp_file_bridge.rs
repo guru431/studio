@@ -31,7 +31,7 @@ fn mcp_dialog_consent<'py>(row: &Obj<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mcp_media_targets<'py>(
+pub(super) fn mcp_media_targets<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     connection: &Obj<'py>,
@@ -66,7 +66,7 @@ pub(crate) fn mcp_media_limit<'py>(
 }
 
 #[pyfunction]
-fn mcp_file_permissions<'py>(
+pub(super) fn mcp_file_permissions<'py>(
     uid: &Obj<'py>,
     data: &Dict<'py>,
     refused: &str,
@@ -88,7 +88,7 @@ fn mcp_file_permissions<'py>(
 }
 
 #[pyfunction]
-fn mcp_file_candidates<'py>(
+pub(super) fn mcp_file_candidates<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     limit: usize,
@@ -106,7 +106,7 @@ fn mcp_file_candidates<'py>(
 }
 
 #[pyfunction]
-fn mcp_file_allowed<'py>(
+pub(super) fn mcp_file_allowed<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     sid: &Obj<'py>,
@@ -219,7 +219,7 @@ fn mcp_upload_servers<'py>(
 }
 
 #[pyfunction]
-fn mcp_step_files<'py>(
+pub(super) fn mcp_step_files<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     step: &Dict<'py>,
@@ -271,7 +271,7 @@ fn mcp_step_files<'py>(
 }
 
 #[pyfunction]
-fn mcp_chat_servers<'py>(
+pub(super) fn mcp_chat_servers<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     connection: &Obj<'py>,
@@ -291,7 +291,7 @@ fn mcp_chat_servers<'py>(
 }
 
 #[pyfunction]
-fn mcp_copy_source<'py>(
+pub(super) fn mcp_copy_source<'py>(
     task: &Obj<'py>,
     step: &Obj<'py>,
     allowed: &Obj<'py>,

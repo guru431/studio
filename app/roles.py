@@ -44,8 +44,7 @@ Lang = Literal["ru", "en"]
 BUILTIN = core.library_builtin_roles()
 
 
-def _clean(text: str) -> str:
-    return core.library_text(text, False)
+_clean = core.chat_library_clean
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX, pattern=r"^[^\r\n]*$"),
@@ -82,8 +81,7 @@ def seed_defaults() -> None:
     core.chat_library_seed(False)
 
 
-def defaults(lang: "str | None" = None) -> list[dict]:
-    return core.library_default_list(state.DB, lang, False)
+defaults = core.chat_role_defaults
 
 
 def create_default(lang: str, name: str, text: str) -> dict:
@@ -106,8 +104,7 @@ def list_for(uid: int, lang: str) -> list[dict]:
     return core.chat_role_list(uid, lang, False)
 
 
-def get(uid: int, role_id: str) -> "dict | None":
-    return core.library_account_role(state.DB, uid, role_id)
+get = core.chat_role_get
 
 
 def create(uid: int, name: str, text: str) -> dict:
@@ -132,27 +129,24 @@ def add_defaults(uid: int, lang: str) -> list[dict]:
 
 @router.get("")
 async def list_roles(request: Request, lang: Lang = Query("ru")):
-    return {"items": list_for(request.state.user.id, lang)}
+    return core.chat_library_list(request, lang, None, False, False)
 
 
 @router.post("", status_code=201)
 async def create_role(request: Request):
-    body = await read(request, RoleIn)
-    return create(request.state.user.id, body.name, body.text)
+    return await execute(core.chat_role_request(request, None))
 
 
 @router.post("/defaults")
 async def add_default_roles(request: Request, lang: Lang = Query("ru")):
-    return {"items": add_defaults(request.state.user.id, lang)}
+    return core.chat_library_list(request, lang, None, False, True)
 
 
 @router.patch("/{role_id}")
 async def patch_role(role_id: str, request: Request):
-    body = await read(request, RolePatch)
-    return update(request.state.user.id, role_id, body.name, body.text)
+    return await execute(core.chat_role_request(request, role_id))
 
 
 @router.delete("/{role_id}", status_code=204)
 async def delete_role(role_id: str, request: Request):
-    delete(request.state.user.id, role_id)
-    return Response(status_code=204)
+    return core.chat_library_remove(request, role_id, False)

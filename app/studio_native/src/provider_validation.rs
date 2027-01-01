@@ -145,7 +145,7 @@ impl ProviderRules {
 }
 
 #[pyfunction]
-fn provider_route_record<'py>(
+pub(super) fn provider_route_record<'py>(
     row: &Obj<'py>,
     owner: &Obj<'py>,
     sections: &Obj<'py>,
@@ -166,7 +166,7 @@ fn provider_route_record<'py>(
 }
 
 #[pyfunction]
-fn provider_filter<'py>(
+pub(super) fn provider_filter<'py>(
     uid: &Obj<'py>,
     gate: bool,
     shared: &Obj<'py>,
@@ -181,7 +181,7 @@ fn provider_filter<'py>(
 }
 
 #[pyfunction]
-fn provider_section_request<'py>(
+pub(super) fn provider_section_request<'py>(
     kind: &str,
     wanted: &Obj<'py>,
     s06: bool,
@@ -260,7 +260,7 @@ fn provider_routing_issue(
 }
 
 #[pyfunction]
-fn provider_supported_sections<'py>(
+pub(super) fn provider_supported_sections<'py>(
     conn: &Obj<'py>,
     order: &Obj<'py>,
     native: &Obj<'py>,
@@ -277,7 +277,7 @@ fn provider_supported_sections<'py>(
 }
 
 #[pyfunction]
-fn provider_link_issue(
+pub(super) fn provider_link_issue(
     conn: &Obj<'_>,
     section: &str,
     cleaner: &Obj<'_>,
@@ -482,7 +482,7 @@ pub(super) fn provider_record_probe<'py>(
 }
 
 #[pyfunction]
-fn provider_saved_presets<'py>(
+pub(super) fn provider_saved_presets<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &Obj<'py>,

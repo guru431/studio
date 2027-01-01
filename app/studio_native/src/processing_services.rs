@@ -21,7 +21,7 @@ mod scans;
 mod translation;
 mod workers;
 
-fn prefix(id: &crate::sqlite::Obj<'_>) -> PyResult<String> {
+pub(super) fn prefix(id: &crate::sqlite::Obj<'_>) -> PyResult<String> {
     Ok(id.extract::<&str>()?.chars().take(8).collect())
 }
 

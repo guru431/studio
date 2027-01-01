@@ -219,7 +219,7 @@ fn chat_encode_snapshot<'py>(snapshot: &Dict<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn chat_regular_snapshot<'py>(
+pub(crate) fn chat_regular_snapshot<'py>(
     user: &Obj<'py>,
     id: &Obj<'py>,
     reasoning: bool,
@@ -302,7 +302,11 @@ fn chat_agent_link(request: Value, aid: Value, pid: Value, session: Value, revok
 }
 
 #[pyfunction]
-fn chat_shareable<'py>(kind: &str, user: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(crate) fn chat_shareable<'py>(
+    kind: &str,
+    user: &Obj<'py>,
+    id: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     let py = user.py();
     let app = py.import("chat_shares")?;
     let row = app.getattr("_ROWS")?.get_item(kind)?.call1((user, id))?;

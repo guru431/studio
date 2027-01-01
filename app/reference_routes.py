@@ -8,8 +8,7 @@ from studio_native import core, execute
 import upstream
 
 
-def proxy_url():
-    return core.reference_proxy(os.getenv("STUDIO_SERVICES_PROXY", ""), upstream.is_allowed)
+proxy_url = core.reference_proxy_url
 
 
 @asynccontextmanager

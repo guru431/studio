@@ -59,10 +59,7 @@ def clean_tmp() -> None:
 
 
 async def _operate(operation, sources, destination=None, **options):
-    if (root := media_spool.root()) is not None:
-        import audio_worker
-        return await audio_worker.request(root, operation, sources, destination, options)
-    return await transcode(operation, sources, destination, **options)
+    return await execute(core.audio_run_operation(operation, sources, destination, options))
 
 
 EXPORTS = {"mp3": ("libmp3lame", "audio/mpeg"), "wav": ("pcm_s16le", "audio/wav"), "opus": ("libopus", "audio/ogg"),

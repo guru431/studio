@@ -77,7 +77,7 @@ pub(super) fn personal_get_ticket<'py>(
 }
 
 #[pyfunction]
-fn personal_ticket_session<'py>(
+pub(super) fn personal_ticket_session<'py>(
     uid: &V<'py>,
     sid: &V<'py>,
     encoded: &V<'py>,
@@ -148,7 +148,7 @@ pub(super) fn personal_local_entries<'py>(
 }
 
 #[pyfunction]
-fn personal_preview_item<'py>(
+pub(super) fn personal_preview_item<'py>(
     uid: i64,
     mid: &V<'py>,
     valid: &V<'py>,
@@ -320,7 +320,7 @@ pub(super) fn personal_copy_body<'py>(body: &V<'py>, validate: &V<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn personal_link_session<'py>(
+pub(super) fn personal_link_session<'py>(
     row: &V<'py>,
     source: &V<'py>,
     plain: &V<'py>,
@@ -340,7 +340,7 @@ fn personal_link_session<'py>(
 }
 
 #[pyfunction]
-fn personal_live_link<'py>(
+pub(super) fn personal_live_link<'py>(
     db: &V<'py>,
     lid: &V<'py>,
     session: &V<'py>,

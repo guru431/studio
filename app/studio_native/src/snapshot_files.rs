@@ -29,7 +29,7 @@ fn sync_snapshot(path: &Path) -> io::Result<File> {
 }
 
 #[pyfunction]
-fn publish_snapshot<'py>(
+pub(super) fn publish_snapshot<'py>(
     local: &Obj<'py>,
     target: &Obj<'py>,
     copy: &Obj<'py>,

@@ -40,7 +40,7 @@ fn working_dir<'py>(base: &Obj<'py>, prefix: &str) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_render_pdf<'py>(
+pub(super) fn dialog_render_pdf<'py>(
     text: &Obj<'py>,
     selection: bool,
     tool: &Obj<'py>,

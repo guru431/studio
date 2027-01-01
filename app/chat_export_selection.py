@@ -50,5 +50,4 @@ class SelectionHTML(HTMLParser):
         self.selection.data(data)
 
 
-def selection_html(fragment: str) -> str:
-    return core.dialog_selection_document(SelectionHTML(), fragment, CSS, HTTPException)
+selection_html = core.chat_print_selection

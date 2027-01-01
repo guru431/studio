@@ -79,7 +79,7 @@ impl KnowledgeUpload {
 }
 
 #[pyfunction]
-fn knowledge_active_source<'py>(
+pub(super) fn knowledge_active_source<'py>(
     src: &Obj<'py>,
     internal: &Obj<'py>,
     shared: &Obj<'py>,

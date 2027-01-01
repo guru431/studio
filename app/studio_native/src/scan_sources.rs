@@ -393,7 +393,7 @@ pub(super) fn translation_scan_ready(
 }
 
 #[pyfunction]
-fn translation_enqueue_file<'py>(
+pub(super) fn translation_enqueue_file<'py>(
     uid: i64,
     engine: Triple<'py>,
     file: Triple<'py>,

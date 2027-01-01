@@ -129,16 +129,9 @@ def test_browser_storage_dialogs_and_errors_follow_their_contracts():
 def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime():
     import manage
     permanent = {
-        "account_mail": "smtp", "account_profile": "exa_keys",
-        "cleaner_route": "cleaner_gateway",
-        "connections": "tokens", "knowledge_records": "knowledge_files", "ldap_auth": "ldap", "mcp_client": "mcp",
-        "media_proxy": "media_proxy", "mirror_groups": "mirrors", "my_files": "file_links",
-        "ntfy": "notifications", "owui_tokens": "owui", "project_links": "file_links",
-        "push": "notifications", "studio_cli": "studio_cli", "yandex_disk": "yandex_disk",
-        "work_notes": "work_items",
+        "knowledge_records": "knowledge_files", "media_proxy": "media_proxy", "my_files": "file_links",
+        "owui_tokens": "owui", "project_links": "file_links", "yandex_disk": "yandex_disk",
     }
-    # Установочный билет моста, билет MCP и временная проба голоса.
-    ephemeral = {"agents", "mcp_sections", "voices"}
     # Include callbacks passed to PyO3 as well as direct calls. Ignore prose in comments and docstrings.
     writers = set()
     for path in APP.glob("*.py"):
@@ -149,18 +142,28 @@ def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime(
         if any(isinstance(node, ast.Attribute) and node.attr == "encrypt" and
                isinstance(node.value, ast.Name) and node.value.id == "security" for node in ast.walk(tree)):
             writers.add(path.stem)
-    assert writers == permanent.keys() | ephemeral
+    assert writers == permanent.keys()
 
     # PyO3 also obtains encrypt directly, including for the encrypted pending turn.
     native = {
         "chat_publication": "shares", "chat_resume": "pending",
         "cleaner_gateway": "cleaner", "integration_cleaner": "cleaner", "personal_delivery": "file_links",
         "integration_manual": "cleaner", "integration_accounts": "owui",
-        "session_keys": "totp", "shares": "shares", "memory": "memory", "file_links": "file_links",
+        "session_keys": "totp", "conversation_services/shares": "shares",
+        "conversation_services/memory": "memory", "conversation_services/file_links": "file_links",
+        "integrations_api/cleaner": "cleaner_gateway", "integrations_api/mcp": "mcp",
+        "integrations_api/providers": "tokens", "integrations_api/work": "work_items",
+        "processing_api/workbench": "media_proxy", "server_api/copies": "mirrors",
+        "server_api/notifications": "notifications",
+        "server_api/directory": ("ldap", "smtp"), "server_api/owner": "exa_keys", "server_api/studio_cli": "studio_cli",
     }
     # Web Push encrypts the message, rotation rewrites existing fields, media jobs have a temporary proxy snapshot.
-    other = {"notice_delivery", "snapshot_verification", "workbench_requests"}
+    other = {"notice_delivery", "snapshot_verification", "workbench_requests",
+             "integrations_api/mcp_sections", "processing_api/voices", "server_api/installers"}  # временные билеты и проба голоса
     calls = re.compile(rb'\.(?:getattr|call_method[01]?)\s*\(\s*"encrypt"')
-    sources = (APP / "studio_native" / "src").rglob("*.rs")
-    assert {path.stem for path in sources if calls.search(path.read_bytes())} == native.keys() | other
-    assert set(permanent.values()) | set(native.values()) <= {name for name, _, _ in manage._ENCRYPTED_COLUMNS}
+    root = APP / "studio_native" / "src"
+    writers = {path.relative_to(root).with_suffix("").as_posix() for path in root.rglob("*.rs")
+               if calls.search(path.read_bytes())}
+    assert writers == native.keys() | other
+    fields = {field for value in native.values() for field in ((value,) if isinstance(value, str) else value)}
+    assert set(permanent.values()) | fields <= {name for name, _, _ in manage._ENCRYPTED_COLUMNS}

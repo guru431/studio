@@ -53,7 +53,7 @@ pub(super) fn disk_commit<'py>(
 }
 
 #[pyfunction]
-fn disk_select<'py>(
+pub(super) fn disk_select<'py>(
     rows: &Obj<'py>,
     fingerprint: &Obj<'py>,
     authorize: &Obj<'py>,
@@ -74,7 +74,7 @@ fn disk_select<'py>(
 }
 
 #[pyfunction]
-fn disk_download_source<'py>(
+pub(super) fn disk_download_source<'py>(
     downloads: &Dict<'py>,
     token: &Obj<'py>,
     uid: &Obj<'py>,
@@ -213,7 +213,7 @@ fn media_read_cookies<'py>(db: &Obj<'py>, uid: &Obj<'py>, unseal: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn media_save_cookies(
+pub(super) fn media_save_cookies(
     db: &Obj<'_>,
     uid: &Obj<'_>,
     data: &[u8],

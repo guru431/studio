@@ -38,7 +38,11 @@ pub(super) fn cleaner_ticket_space(
 }
 
 #[pyfunction]
-fn cleaner_ticket_forget(tickets: &Dict<'_>, uid: &Value<'_>, item: &Value<'_>) -> PyResult<()> {
+pub(super) fn cleaner_ticket_forget(
+    tickets: &Dict<'_>,
+    uid: &Value<'_>,
+    item: &Value<'_>,
+) -> PyResult<()> {
     let mut remove = Vec::new();
     for (key, preview) in tickets {
         if preview.getattr("user_id")?.eq(uid)?

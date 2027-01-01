@@ -224,7 +224,7 @@ impl Writer<'_> {
 }
 
 #[pyfunction]
-fn reply_document_word<'py>(
+pub(super) fn reply_document_word<'py>(
     markdown: &str,
     title: &Value<'py>,
     parser: &Value<'py>,
@@ -351,7 +351,7 @@ fn chat_print_tag(
 }
 
 #[pyfunction]
-fn chat_print_html(rendered: &str) -> String {
+pub(super) fn chat_print_html(rendered: &str) -> String {
     rendered.replace(
         "<pre>",
         r#"<pre style="white-space:pre-wrap;overflow-wrap:anywhere">"#,

@@ -108,7 +108,7 @@ fn gateway_response_object<'py>(response: &Obj<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn gateway_response_words<'py>(
+pub(super) fn gateway_response_words<'py>(
     response: &Obj<'py>,
     conn: &Obj<'py>,
     key_place: &str,

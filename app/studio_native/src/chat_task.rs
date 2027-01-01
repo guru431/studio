@@ -1,8 +1,18 @@
 //! Состояние одного ответа, включая продолжение с паузы и дочерние части.
-//! Python-подкласс владеет ожиданием сети, файлов и asyncio. Между ожиданиями
+//! Методы передают ожидания в тот же цикл asyncio. Между ожиданиями
 //! задача изменяется синхронно. Вызовы с обратным обращением к задаче используют
 //! Bound<Self>, чтобы не удерживать заимствование во время записи шага или события.
-use crate::chat_execution::log;
+use crate::async_task::{Task, Value};
+use crate::chat_context::{chat_await_scans, chat_stream_context};
+use crate::chat_execution::{chat_call_mcp, log};
+use crate::chat_run::{chat_read_answer, chat_run_stream};
+use crate::conversation_flows::rounds::{
+    chat_compact_history, chat_drive_calls, chat_flush_pictures, chat_ping_loop, chat_resume_tools,
+    chat_save_pictures, chat_wait_card,
+};
+use crate::conversation_services::stream::{
+    chat_call_web, chat_free_images, chat_model_round, chat_model_stream, chat_send_tools,
+};
 use crate::dialog_event_rules::{
     dialog_card_accepted, dialog_recovery_event, dialog_short_reasoning, dialog_tool_polls,
 };
@@ -17,7 +27,7 @@ use crate::stream_delivery::{
 use crate::stream_round::{held_tools, stream_call_key, summary_request};
 use crate::tool_context::compact_tools;
 use crate::turn_controls::{turn_fit_result, turn_request_messages};
-use crate::turn_cycles::round_text_calls;
+use crate::turn_cycles::{chat_summary_batches, round_text_calls};
 use crate::turn_text::{TurnText, turn_output_full, turn_thought, turn_thought_end};
 use pyo3::class::{PyTraverseError, PyVisit};
 use pyo3::exceptions::PyTypeError;
@@ -118,6 +128,12 @@ fn now(py: Python<'_>) -> PyResult<f64> {
 
 fn database(py: Python<'_>) -> PyResult<Obj<'_>> {
     py.import("state")?.getattr("DB")
+}
+
+fn execute(py: Python<'_>, operation: Task) -> PyResult<Value> {
+    py.import("studio_native")?
+        .call_method1("execute", (operation,))
+        .map(Bound::unbind)
 }
 
 #[pymethods]
@@ -240,6 +256,191 @@ impl ChatTask {
             ));
         }
         Ok(task)
+    }
+
+    /// 503 шлюза: событие `wait {seconds}` и пауза RETRY_SEC; итог — слова ошибки (ждём дольше WAIT_MAX_SEC)
+    /// или None — повторить запрос. Срок не идёт, пока карту держит своё распознавание пользователя
+    /// (`ocr.holding`: его скан, снимок перевода) — её освободит его конец; срок ответа пауза не съедает.
+    fn _wait_card(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_wait_card(slf.into_any()))
+    }
+
+    /// Первый 503 локальной модели: release моделей картинок (Lustify, FLUX держат карту арендой до 10 минут
+    /// после генерации), как перед переводом и озвучкой, — но только когда карта занята, а не перед каждым
+    /// ходом: тёплый Lustify без нужды не выгружается. Итог не важен: идущую генерацию release не оборвёт (409),
+    /// её дождётся `_wait_card`.
+    fn _free_images(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_free_images(slf.into_any()).discard_result())
+    }
+
+    fn _pings(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_ping_loop(slf.into_any()).discard_result())
+    }
+
+    /// Один запрос к модели потоком: (слова ошибки или None, finish_reason, вызовы инструментов по
+    /// `index`, текст круга). Текст идёт пользователю дельтами (`_delta`). Отказ 400 о tools, когда запрос
+    /// впервые несёт tools (`offer`), — модель или шлюз их не умеют: NO_WEB_TOOLS (vLLM: «"auto" tool choice
+    /// requires…», LiteLLM называет `tools`); в запросе только встроенные инструменты (`builtin_only`) — 400 со
+    /// словом tool или признаком отказа profiles.REJECTED даёт TOOLS_REFUSED: повтор без них (_read_model);
+    /// 400 по длине контекста — конец TOO_LONG (сжатие или слова — в _read_model);
+    /// отвергнутый уровень рассуждения или параметр профиля — profiles.refusal; прочий 400 (картинка) — словами
+    /// шлюза. Подключение через Cleaner (`conn.routed`) — тот же запрос в шлюз Cleaner (`cleaner_route.stream`):
+    /// контекст диалога, веб-инструменты без восстановления (`_held`), id запроса Cleaner — в
+    /// `messages.cleaner_request`; отказ самого Cleaner — его словами (`cleaner_route.words`), обхода нет.
+    /// Запрос просит `usage` потока (`stream_options`), пока шлюз явно его не отверг: получатель в NO_USAGE и тот же
+    /// запрос один раз без параметра. `usage` круга (последний непустой
+    /// кусок) и время генерации — в ответ (`usage`, `gen_sec`; служебный круг `silent` — нет), знаки на токен —
+    /// `note_usage`. Круг части (`part`, chat_parts) — как `silent`: текст, рассуждение и `messages.cleaner_request`
+    /// ответа не пишутся, но предел текста — ANSWER_MAX, а `usage` и время входят в ответ; срок части — `part_deadline`;
+    /// рассуждение круга части сверх STRAY_MAX (кнопка выключена) или REASONING_MAX — ошибка части (chat_parts.LOOPED,
+    /// chat_parts.THINK_LONG), ход идёт дальше.
+    #[pyo3(signature=(payload,offer,builtin_only=false,*,silent=false,part=false))]
+    fn _round(
+        slf: Py<Self>,
+        py: Python<'_>,
+        payload: Value,
+        offer: bool,
+        builtin_only: bool,
+        silent: bool,
+        part: bool,
+    ) -> PyResult<Value> {
+        execute(
+            py,
+            chat_model_round(
+                py,
+                slf.into_any(),
+                payload,
+                (offer, builtin_only),
+                (silent, part),
+            )?,
+        )
+    }
+
+    /// Сжать только завершённые старые ходы, оставив запрос и вызовы текущего хода целиком. `force` — шлюз
+    /// отказал по длине (`TOO_LONG`): сжать всё до сообщения хода (`history_end`) без проверки «и так помещается»;
+    /// сжимать нечего — TOO_LONG_WORDS.
+    #[pyo3(signature=(specs,force=false))]
+    fn _compact(slf: Py<Self>, py: Python<'_>, specs: Value, force: bool) -> PyResult<Value> {
+        execute(py, chat_compact_history(slf.into_any(), specs, force))
+    }
+
+    /// Пересказ расшифровки партиями: первая получает прежний пересказ `seed`, каждая следующая — итог
+    /// прежней. Годен ответ с `ending` `stop` или `length` (оборванный по длине пересказ лучше никакого) и
+    /// непустым текстом. Итог — (пересказ, None) или (None, слова): 503 шлюза — SUMMARY_BUSY, отказ модели — его
+    /// слова, пустой или оборванный ответ — None. Партия — знаки окна по отношению хода (`ratio`, `_summary_plan`).
+    fn _summarize(
+        slf: Py<Self>,
+        py: Python<'_>,
+        transcript: String,
+        batch: usize,
+        seed: String,
+    ) -> PyResult<Value> {
+        execute(
+            py,
+            chat_summary_batches(slf.into_any(), transcript, batch, seed),
+        )
+    }
+
+    /// Вызовы круга: в историю — сообщение модели с ними, затем исполнение (`_calls`).
+    fn _tools(slf: Py<Self>, py: Python<'_>, calls: Py<PyList>, text: Value) -> PyResult<Value> {
+        execute(py, chat_send_tools(slf.into_any(), calls, text))
+    }
+
+    /// Вызовы круга по порядку, `start` — номер первого в круге: событие `tool`, шаг в `steps` и в базу, ответ
+    /// модели `role: tool` (и вызову без исполнения: id пар должны сойтись). Сверх CALLS_PER_ROUND — шаг TOO_MANY;
+    /// «Интернет» выключили — шаг WEB_OFF, и tools дальше не идут. Инструмент MCP, чей вызов требует подтверждения
+    /// (`mcp_sources.confirm_needed`; не тот, что подтвердила эта пауза), и `ask_user` (chat_tools) ставят ход на
+    /// паузу (chat_pending.pause): итог PAUSED, остальные вызовы круга ждут в payload. Вызов, уже исполненный в этом
+    /// ответе с теми же аргументами (`seen`), — шаг `duplicate` без исполнения и подтверждения, модели — DUPLICATE.
+    /// После защищённого источника (`protected`) вызов любого инструмента со ссылкой в аргументах — шаг
+    /// mcp_client.URL_REFUSED без вызова; вызов, дошедший до него, выключает «Интернет» (`_protect`).
+    /// Итог — слова ошибки ответа (срок вышел), PAUSED или None.
+    fn _calls(slf: Py<Self>, py: Python<'_>, calls: Py<PyList>, start: usize) -> PyResult<Value> {
+        execute(py, chat_drive_calls(slf.into_any(), calls, start))
+    }
+
+    fn _call_mcp(
+        slf: Py<Self>,
+        py: Python<'_>,
+        call: Value,
+        key: Value,
+        step: Value,
+        contract: Value,
+    ) -> PyResult<Value> {
+        execute(py, chat_call_mcp(slf.into_any(), call, key, step, contract))
+    }
+
+    fn _call_web(slf: Py<Self>, py: Python<'_>, call: Value, primary: Value) -> PyResult<Value> {
+        execute(py, chat_call_web(slf.into_any(), call, primary))
+    }
+
+    /// Картинки результата MCP (`mcp_client.Tools.call`, ключ `images`) — вложениями ответа (`attachments`,
+    /// `<инструмент>-<n>.png`), не больше RESULT_IMAGES_MAX на ответ; негодная — мимо. `step["pictures"]` — сколько
+    /// сохранено. Модели, что видит картинки (`_sees_images`), id файлов копятся в `round_images` — кроме шага,
+    /// ставшего ошибкой (`_fit`: NO_ROOM): результата модель не получила, картинки остаются только под ответом.
+    fn _result_images(
+        slf: Py<Self>,
+        py: Python<'_>,
+        step: Py<PyDict>,
+        images: Value,
+    ) -> PyResult<Value> {
+        execute(
+            py,
+            chat_save_pictures(slf.into_any(), step, images).discard_result(),
+        )
+    }
+
+    /// Картинки результатов круга (`round_images`) — модели одним сообщением user после всех `tool` круга, в
+    /// пределах `_max_images`; шара недоступна — картинки мимо, ответ идёт.
+    fn _flush_images(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_flush_pictures(slf.into_any()).discard_result())
+    }
+
+    /// Продолжение после паузы: вызов, на котором она стояла, — по ответу пользователя («Запустить» — исполнить
+    /// без нового вопроса; отказ и ответ на вопрос — шаг словами, chat_pending.resume_step), затем оставшиеся вызовы
+    /// круга. Инструменты MCP — по серверу и имени (`targets` паузы): каталог продолжения мог пронумеровать иначе,
+    /// а доступ, «Интернет» и выключение — убрать инструмент из набора: тогда шаг chat_pending.GONE без вызова.
+    /// Картинки payload хранит ссылкой (photo_refs): файлы читаются заново, пропавший — пометкой (fill_photos).
+    fn _resume(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_resume_tools(slf.into_any()))
+    }
+
+    /// Инструменты выбранных MCP (mcp_client.Tools.discover), затем ответ модели. Сервер, что не ответил, —
+    /// шаг-ошибка с его именем (событие `tool` с `skipped`: страница перечитает ответ, не крутя плашку); ответ
+    /// идёт с остальными инструментами.
+    fn _read(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_read_answer(slf.into_any()))
+    }
+
+    /// Ответ модели до конца; итог — слова ошибки или None. Конец — `[DONE]` или `finish_reason`:
+    /// поток, кончившийся без них (обрыв, HTML с кодом 200, пустой ответ), — ошибка, а не готовый
+    /// ответ. Предел длины модели допускает ограниченное продолжение. При исчерпании попыток, объёма (ANSWER_MAX)
+    /// или срока (STREAM_TOTAL_SEC) прочитанное сохраняется с пометкой. С `tools` — круги: круг принёс
+    /// структурные вызовы и кончился любым признаком, кроме `length` и обрыва (None), — студия их исполняет и
+    /// зовёт модель снова; текстовый `<tool_call>` разбирается только у локальной модели и не через Cleaner; после
+    /// tool_rounds кругов запрос без tools. Срок — один на весь ответ: проверяется и перед каждым кругом и вызовом.
+    /// Последний круг кончился вызовами, которые уже не исполнялись, или `finish_reason: tool_calls` без вызовов —
+    /// и без текста: ошибка NO_ANSWER, а не пустой ответ.
+    fn _read_model(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_model_stream(py, slf.into_any())?)
+    }
+
+    /// Ход со сканом: ждать документы раз в SCAN_POLL_SEC (событие `ocr` — при смене страниц без слоя),
+    /// затем — пока раннер распознавания освобождает карту (ocr.idle), и только тогда контекст (compose,
+    /// фото, дата) и предел модели. Итог — слова ошибки (документ не распознан, не помещается) или None.
+    /// Отмена хода (не остановка службы) отменяет ждущие в очереди документы, идущий дорабатывает.
+    fn _await_scans(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_await_scans(slf.into_any()))
+    }
+
+    /// Контекст хода в потоке (`_turn_context`): знания, предел, фото. Итог — слова ошибки (не помещается,
+    /// хранилище) или None.
+    fn _context(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_stream_context(slf.into_any()))
+    }
+
+    fn run(slf: Py<Self>, py: Python<'_>) -> PyResult<Value> {
+        execute(py, chat_run_stream(slf.into_any()).discard_result())
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {

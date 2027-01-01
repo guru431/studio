@@ -17,7 +17,11 @@ type Budget = (Option<i64>, f64, i64, i64);
 type Document = (String, &'static str, Vec<u8>);
 
 #[pyfunction]
-fn chat_current<'py>(user: &Obj<'py>, chat: &Obj<'py>, write: bool) -> PyResult<Obj<'py>> {
+pub(crate) fn chat_current<'py>(
+    user: &Obj<'py>,
+    chat: &Obj<'py>,
+    write: bool,
+) -> PyResult<Obj<'py>> {
     let py = user.py();
     let app = py.import("chat_core")?;
     let row = turn_current_dialog(
@@ -49,7 +53,7 @@ fn chat_unprotected<'py>(row: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn chat_prompt_base<'py>(
+pub(crate) fn chat_prompt_base<'py>(
     user: &Obj<'py>,
     conn: Obj<'py>,
     role: Obj<'py>,
@@ -86,7 +90,7 @@ fn chat_prompt_base<'py>(
 }
 
 #[pyfunction]
-fn chat_document_text<'py>(file: &Obj<'py>, cut: Option<&str>) -> PyResult<String> {
+pub(crate) fn chat_document_text<'py>(file: &Obj<'py>, cut: Option<&str>) -> PyResult<String> {
     let name = file.get_item("name")?;
     let name = name.extract::<&str>()?;
     if let Some(excerpt) = cut {
@@ -125,7 +129,11 @@ fn chat_document_text<'py>(file: &Obj<'py>, cut: Option<&str>) -> PyResult<Strin
 }
 
 #[pyfunction]
-fn chat_answer_files(py: Python<'_>, answer: &str, requested: &str) -> PyResult<Vec<Document>> {
+pub(crate) fn chat_answer_files(
+    py: Python<'_>,
+    answer: &str,
+    requested: &str,
+) -> PyResult<Vec<Document>> {
     let app = py.import("chat_artifacts")?;
     let files = answer_files(
         py,
@@ -159,7 +167,7 @@ fn chat_limit_images(messages: &Bound<'_, PyList>, limit: i64) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn chat_history_input<'py>(
+pub(crate) fn chat_history_input<'py>(
     chat: &Obj<'py>,
     upto: &Obj<'py>,
     model: Option<&str>,
@@ -197,7 +205,7 @@ fn chat_history_input<'py>(
 }
 
 #[pyfunction]
-fn chat_scan_queue<'py>(
+pub(crate) fn chat_scan_queue<'py>(
     user: &Obj<'py>,
     chat: &Obj<'py>,
     uploads: &Obj<'py>,
@@ -272,7 +280,7 @@ fn chat_choose_excerpts<'py>(
 }
 
 #[pyfunction]
-fn chat_can_summarize(
+pub(crate) fn chat_can_summarize(
     conn: &Obj<'_>,
     messages: &Obj<'_>,
     limit: &Obj<'_>,
@@ -300,7 +308,7 @@ fn chat_can_summarize(
 }
 
 #[pyfunction]
-fn chat_plan_summary(
+pub(crate) fn chat_plan_summary(
     turns: &Obj<'_>,
     limit: i64,
     rate: f64,

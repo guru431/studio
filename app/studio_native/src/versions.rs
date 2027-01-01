@@ -30,6 +30,18 @@ pub fn dialog_files<'py>(
     messages: &Value<'py>,
     resolve: &Value<'py>,
 ) -> PyResult<List<'py>> {
+    dialog_files_with(attachments, media, chat, messages, |step| {
+        resolve.call1((step,))
+    })
+}
+
+pub(super) fn dialog_files_with<'py>(
+    attachments: &Value<'py>,
+    media: &Value<'py>,
+    chat: &str,
+    messages: &Value<'py>,
+    mut resolve: impl FnMut(Value<'py>) -> PyResult<Value<'py>>,
+) -> PyResult<List<'py>> {
     let py = attachments.py();
     let out = PyList::empty(py);
     for (kind, rows) in [("attachment", attachments), ("media", media)] {
@@ -52,7 +64,7 @@ pub fn dialog_files<'py>(
             if !step.is_instance_of::<PyDict>() {
                 continue;
             }
-            for (n, entry) in items(Some(resolve.call1((step,))?)).enumerate() {
+            for (n, entry) in items(Some(resolve(step)?)).enumerate() {
                 if !entry.is_instance_of::<PyDict>() {
                     continue;
                 }

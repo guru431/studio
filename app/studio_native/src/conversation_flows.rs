@@ -1,15 +1,15 @@
 //! Запросы к моделям и обработка результатов в той же задаче asyncio.
-mod delivery;
+pub(super) mod delivery;
 mod dialogs;
-mod exports;
+pub(super) mod exports;
 mod files;
 mod gateway;
-mod links;
-mod mutations;
+pub(super) mod links;
+pub(super) mod mutations;
 mod personal;
 mod public;
-mod replies;
-mod rounds;
+pub(super) mod replies;
+pub(super) mod rounds;
 mod tools;
 mod uploads;
 mod views;

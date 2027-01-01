@@ -53,7 +53,12 @@ fn audio_cancel_queued(
 }
 
 #[pyfunction]
-fn speech_interrupted(db: &Obj<'_>, message: &str, now: &Obj<'_>, note: &str) -> PyResult<usize> {
+pub(super) fn speech_interrupted(
+    db: &Obj<'_>,
+    message: &str,
+    now: &Obj<'_>,
+    note: &str,
+) -> PyResult<usize> {
     let rows = db.all("SELECT id FROM speeches WHERE state NOT IN ('done', 'error', 'cancelled', 'queued') AND finished IS NULL", ())?;
     let mut count = 0;
     for row in rows.try_iter()? {

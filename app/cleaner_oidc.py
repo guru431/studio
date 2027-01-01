@@ -56,11 +56,7 @@ def _kid(cfg: CleanerOidc) -> str:
 _client_binding = core.cleaner_client_binding
 
 
-def _issue_grant(session_digest: str, prefix: str, *, workspace: bool) -> str | None:
-    cfg = _settings()
-    callbacks = lock_policy.locked, security.new_token, security.digest, lambda: _client_binding(cfg)
-    return core.cleaner_access_grant(state.DB, cfg, session_digest, clock.NOW(),
-                                     (prefix, workspace, MANUAL_TOKEN_AGE), callbacks, hmac.digest)
+_issue_grant = core.cleaner_issue_grant
 
 
 def workspace_access(session_digest: str) -> str | None:
@@ -88,19 +84,10 @@ async def jwks():
     return _issuer.jwks(_settings(), _kid)
 
 
-def pending(request: Request) -> Flow | None:
-    cfg = _settings()
-    token = request.cookies.get(CONTINUATION, "")
-    try:
-        return core.cleaner_pending_flow(cfg, token, CONTINUATION_AGE, clock.NOW, state.CFG.data_key, (Fernet, Flow))
-    except (InvalidToken, UnicodeError, ValueError, TypeError):
-        return None
+pending = core.cleaner_pending_login
 
 
-def _continue_at(cfg: CleanerOidc, flow: Flow, target: str) -> RedirectResponse:
-    cookie = core.cleaner_continuation_cookie(cfg, flow, Fernet(state.CFG.data_key), clock.NOW,
-                                              CONTINUATION, CONTINUATION_AGE)
-    return _issuer.continuation(target, cookie)
+_continue_at = core.cleaner_resume_at
 
 
 def _return(cfg: CleanerOidc, valid_state: str, *, resumed: bool = False, **params: str) -> Response:
@@ -108,13 +95,7 @@ def _return(cfg: CleanerOidc, valid_state: str, *, resumed: bool = False, **para
     return _issuer.callback(target, resumed)
 
 
-def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool = False,
-               silent: bool = False):
-    issue = clock.NOW, security.new_token, security.digest, _client_binding
-    return core.cleaner_login_response(
-        state.DB, cfg, flow, request.cookies.get(auth.COOKIE), (resumed, silent, CODE_AGE),
-        (auth.session_user, email_accounts.has_email, security.digest, lock_policy.locked),
-        (issue, (_continue_at, _return, RedirectResponse, HEADERS)))
+_authorize = core.cleaner_authorize_login
 
 
 @router.get("/oidc/authorize")
@@ -127,11 +108,7 @@ async def resume(request: Request):
     return _issuer.authorize(_settings(), request, CLIENT_ID, True, (Flow, pending, _return, _authorize))
 
 
-def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
-    return core.cleaner_exchange(
-        state.DB, code, verifier, clock.NOW(), ACCESS_TOKEN_AGE, cfg,
-        (security.digest, _client_binding, hmac.compare_digest, lock_policy.locked, security.new_token, _id_token),
-    )
+_exchange = core.cleaner_exchange_code
 
 
 @router.post("/oidc/token")

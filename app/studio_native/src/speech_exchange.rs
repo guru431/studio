@@ -294,7 +294,35 @@ fn speech_free_card(conn: Value) -> Task {
     })
 }
 
+#[pyfunction]
+fn speech_transcribe_input(
+    conn: Value,
+    model: Value,
+    audio: Value,
+    mime: Value,
+    language: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let data = io
+            .wait(|py| {
+                py.import("speech")?
+                    .call_method1("read_recording", (audio,))
+            })
+            .await?;
+        io.wait(|py| {
+            let options = obj!(py, "dictation"=>false);
+            py.import("speech")?.call_method(
+                "_recognize",
+                (conn, model, data, mime, "audio.mp3", language),
+                Some(&options),
+            )
+        })
+        .await
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(speech_transcribe_input, m)?)?;
     m.add_function(wrap_pyfunction!(dictation_recognize, m)?)?;
     m.add_function(wrap_pyfunction!(speech_get_limits, m)?)?;
     m.add_function(wrap_pyfunction!(speech_recognize, m)?)?;

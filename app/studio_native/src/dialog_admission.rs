@@ -199,7 +199,7 @@ fn chat_part_specs<'py>(task: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
 }
 
 #[pyfunction]
-fn chat_source_chunk<'py>(
+pub(super) fn chat_source_chunk<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

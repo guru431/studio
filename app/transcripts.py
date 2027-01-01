@@ -140,10 +140,7 @@ def text_of(row, result: dict) -> str:
     return core.transcript_text(view(row, result))
 
 
-def _out(row, segments: "list | None" = None) -> dict:
-    out = core.transcript_card(state.DB, row, segments, JOBS, speech.LABEL, (edits_of, detail, waiting),
-                               mcp_sections.public_media_source)
-    return card.mark(out, "transcribe", row)
+_out = core.recording_card
 
 
 def _store(job: Job, label=None) -> None:
@@ -177,14 +174,7 @@ async def _runner(user_id: int) -> None:
 
 
 async def _recognizer(job: Job, source, duration, tmp, whole):
-    if job.mcp_source is None:
-        if job.conn is None:
-            raise JobError("подключение раздела удалено из профиля")
-        step = (await speech.limits(job.conn, job.model)).max_seconds
-        return await execute(core.recording_transcribe(job, source, duration, step, tmp, whole, None))
-    async with mcp_sections.media_tool(job.user_id, "transcribe", job.mcp_source) as toolkit:
-        step, recognize = core.recording_tool_session(job, toolkit)
-        return await execute(core.recording_transcribe(job, source, duration, step, tmp, whole, recognize))
+    return await execute(core.recording_recognize(job, source, duration, tmp, whole))
 
 
 async def run(job: Job) -> None:
@@ -196,10 +186,7 @@ async def run(job: Job) -> None:
 def recover() -> None:
     """После перезапуска идущих заданий нет: их строки — ошибка «прервано перезапуском»; ждущие остаются
     в очереди — их продолжит `resume`."""
-    count = core.transcript_interrupted(state.DB, INTERRUPTED, clock.NOW())
-    if count:
-        log.warning("расшифровки: %d прервано перезапуском", count)
-    import_mcp_history()
+    core.audio_restart_queue(True)
 
 
 def import_mcp_history(rid: "str | None" = None) -> None:
@@ -218,8 +205,7 @@ def resume() -> None:
 
 
 async def _cancel(jobs: list[Job]) -> None:
-    wait = core.audio_cancel_tasks(jobs, None)
-    await asyncio.gather(*(asyncio.shield(task) for task in wait), return_exceptions=True)
+    await execute(core.audio_cancel_jobs(jobs))
 
 
 def _drop_waiting(user_id: int, tid: "str | None" = None) -> int:
@@ -229,16 +215,12 @@ def _drop_waiting(user_id: int, tid: "str | None" = None) -> int:
 
 async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление и отключение учётки: её расшифровки — и ждущие — останавливаются."""
-    _drop_waiting(user_id)
-    await _cancel(core.audio_active_jobs(JOBS, user_id, None))
+    await execute(core.audio_stop_queue(True, user_id))
 
 
 async def stop() -> None:
     """Остановка службы: задания записывают «прервано» и кончаются до закрытия базы; ждущие остаются."""
-    runners = list(RUNNERS.values())
-    jobs = core.audio_active_jobs(JOBS, None, None)
-    await asyncio.gather(*core.audio_cancel_tasks(jobs, runners), return_exceptions=True)
-    EPOCHS.clear()                                   # ждущие остаются в базе; эпоху им даст `resume`
+    await execute(core.audio_stop_queue(True, None))
 
 
 async def backfill_text() -> int:
@@ -261,11 +243,7 @@ def _name(raw: str) -> str:
     return core.transcript_name(raw or "", NAME_MAX)
 
 
-def _language(value) -> "str | None":
-    try:
-        return speech.language_of(value)
-    except ValueError:
-        raise _bad("язык распознавания — Авто, русский или английский") from None
+_language = core.recording_choose_language
 
 
 def _source(uid, selection, connection_id=None, model=None):
@@ -279,14 +257,7 @@ def _mcp_language(value):
 
 @router.post("", status_code=202)
 async def upload(request: Request):
-    uid = request.state.user.id
-    fields, (conn, model, mcp_source), language = core.recording_request(uid, request)
-    name, mime, length, kind = fields
-    result = await enqueue_stream(request, request.stream(), name, mime, conn, model, language, length=length,
-                                  mcp_source=mcp_source)
-    if kind:
-        MINUTES[result["id"]] = kind
-    return result
+    return await execute(core.recording_upload_request(request.state.user.id, request))
 
 
 async def enqueue_stream(request, stream, name, mime, conn, model, language, *, length=None, mcp_source=None):
@@ -301,11 +272,7 @@ def _enqueue(uid: int, conn, model: str, name: str, source: str, language: "str 
                                    QUEUED, (uuid.uuid4, clock.NOW, _start_queued))
 
 
-def _start_queued(uid: int, tid: str) -> dict:
-    EPOCHS[tid] = operations.capture(uid)
-    kick(uid)
-    log.info("расшифровка %s: принята", tid[:8])
-    return _out(_row(uid, tid))
+_start_queued = core.recording_start_queued
 
 
 class RetryIn(BaseModel):
@@ -317,11 +284,7 @@ class RetryIn(BaseModel):
 
 @router.post("/{tid}/retry", status_code=202)
 async def retry(tid: str, body: RetryIn, request: Request):
-    uid = request.state.user.id
-    row = _row(uid, tid)
-    return core.transcript_repeat_job(
-        state.DB, uid, tid, row, body, (TERMINAL, QUEUED, media), (mcp_sections, _source, operations.check),
-        (_mcp_language, _language), (_full_queue, _busy, media.alive), (clock.NOW, _start_queued, _enqueue), HTTPException)
+    return core.recording_repeat_request(request.state.user.id, tid, body)
 
 
 @router.get("/limits")
@@ -329,9 +292,7 @@ async def get_limits(request: Request, connection_id: "int | None" = None,
                      model: "str | None" = Query(None, max_length=200)):
     """Пределы до загрузки (страница сверяет длительность записи): одного запроса источника, записи целиком и
     допуск сверх него (`TOTAL_SLACK`)."""
-    conn, model = sections.resolve(request.state.user.id, "transcribe", connection_id, model)
-    return {"max_seconds": (await speech.limits(conn, model)).max_seconds, "total_max": TOTAL_MAX,
-            "total_slack": TOTAL_SLACK}
+    return await execute(core.recording_request_limits(request.state.user.id, connection_id, model))
 
 
 @router.get("")
@@ -344,8 +305,7 @@ async def list_transcripts(request: Request, before: "float | None" = None,
 async def result_of(user_id: int, row) -> dict:
     """Файл итога готовой расшифровки — с шары: `segments` и у новых `raw`; файла нет — 404, шара
     недоступна — 503."""
-    legacy, value = core.recording_read_source(state.DB, user_id, row)
-    return value if legacy else await asyncio.to_thread(core.recording_read_result, value)
+    return await execute(core.recording_result_of(user_id, row))
 
 
 def _done(user_id: int, tid: str):
@@ -357,9 +317,7 @@ _ready = core.transcript_ready
 
 async def _full(user_id: int, row) -> dict:
     """Ответ GET: готовая — с показываемыми репликами."""
-    if not row["legacy"] and not _ready(row):
-        return _out(row)
-    return _out(row, view(row, await result_of(user_id, row)))
+    return await execute(core.recording_full(user_id, row))
 
 
 @router.get("/speaker-names")
@@ -405,9 +363,7 @@ async def cancel(tid: str, request: Request):
 
 @router.delete("/{tid}", status_code=204)
 async def delete(tid: str, request: Request):
-    uid = request.state.user.id
-    core.media_trash_item(state.DB, uid, tid, "transcripts")
-    log.info("расшифровка %s: в корзине", tid[:8])
+    core.media_trash_request(request.state.user.id, tid, "transcribe")
     return Response(status_code=204)
 
 

@@ -35,7 +35,7 @@ pub(super) fn knowledge_prepare<'py>(
 }
 
 #[pyfunction]
-fn knowledge_visible_document<'py>(
+pub(super) fn knowledge_visible_document<'py>(
     db: &Obj<'py>,
     uid: i64,
     doc: &Obj<'py>,
@@ -67,7 +67,7 @@ pub(super) fn knowledge_read_text<'py>(
 }
 
 #[pyfunction]
-fn knowledge_deadline_present<'py>(
+pub(super) fn knowledge_deadline_present<'py>(
     db: &Obj<'py>,
     doc: &Obj<'py>,
     key: &str,
@@ -86,7 +86,7 @@ fn knowledge_deadline_present<'py>(
 }
 
 #[pyfunction]
-fn knowledge_read_full<'py>(
+pub(super) fn knowledge_read_full<'py>(
     db: &Obj<'py>,
     doc: &Obj<'py>,
     name: &Obj<'py>,

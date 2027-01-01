@@ -123,7 +123,7 @@ fn personal_verify_link(py: Python<'_>, db: Value, body: Value, request: Value) 
 }
 
 #[pyfunction]
-fn personal_local_preview(
+pub(super) fn personal_local_preview(
     py: Python<'_>,
     uid: i64,
     mid: Value,

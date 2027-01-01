@@ -31,7 +31,6 @@
 """
 import asyncio
 import logging
-import uuid
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Literal
@@ -195,8 +194,7 @@ def _notify(sid: str, state_: str) -> None:
 
 async def _drop(user_id: int, media_id: "str | None") -> None:
     """Прежний mp3 повторно озвученной записи — если на него больше никто не ссылается."""
-    if media_id and not media.referenced(user_id, media_id):
-        await media.delete_async(user_id, media_id)
+    await execute(core.speech_drop_unused(user_id, media_id))
 
 
 def _full_queue(user_id: int, chat_id: "str | None" = None) -> bool:
@@ -233,9 +231,7 @@ async def run(job: Job) -> None:
 def recover() -> None:
     """Идущие — «прервано перезапуском» (повторная озвучка — с прежним звуком); ждущие остаются в очереди —
     их продолжит `resume`."""
-    count = core.speech_interrupted(state.DB, INTERRUPTED, clock.NOW, KEPT_NOTE)
-    if count:
-        log.warning("озвучки: %d прервано перезапуском", count)
+    core.audio_restart_queue(False)
 
 
 def resume() -> None:
@@ -245,8 +241,7 @@ def resume() -> None:
 
 
 async def _cancel(jobs: list[Job]) -> None:
-    wait = core.audio_cancel_tasks(jobs, None)
-    await asyncio.gather(*(asyncio.shield(task) for task in wait), return_exceptions=True)
+    await execute(core.audio_cancel_jobs(jobs))
 
 
 def _drop_waiting(user_id: int, sid: "str | None" = None, *, chat_id: "str | None" = None) -> int:
@@ -255,15 +250,11 @@ def _drop_waiting(user_id: int, sid: "str | None" = None, *, chat_id: "str | Non
 
 
 async def stop_user(user_id: int) -> None:
-    _drop_waiting(user_id)
-    await _cancel(core.audio_active_jobs(JOBS, user_id, None))
+    await execute(core.audio_stop_queue(False, user_id))
 
 
 async def stop() -> None:
-    runners = list(RUNNERS.values())
-    jobs = core.audio_active_jobs(JOBS, None, None)
-    await asyncio.gather(*core.audio_cancel_tasks(jobs, runners), return_exceptions=True)
-    EPOCHS.clear()                                   # ждущие остаются в базе; эпоху им даст `resume`
+    await execute(core.audio_stop_queue(False, None))
 
 
 # ---- API -----------------------------------------------------------------------------
@@ -294,13 +285,7 @@ def _enqueue(uid: int, conn, model: str, voice: str, name: str, language: "str |
              chat=None, *, source=None, limit=None) -> str:
     """Записи текста в конец чата `chat` (нет — новый чат): длиннее `part_max` — частями по порядку
     (`split_text`); итог — id первой."""
-    limit = limit or part_max(conn)
-    first, count = core.speech_enqueue(
-        state.DB, uid, (conn, model, source), (voice, name, language), text, limit, chat,
-        (QUEUED, clock.NOW(), PART_STEP), (lambda: uuid.uuid4().hex, EPOCHS, operations.capture), HTTPException)
-    kick(uid)
-    log.info("озвучка %s: принята, частей %d", first[:8], count)
-    return first
+    return core.speech_enqueue_request(uid, (conn, model, source), (voice, name, language), text, chat, limit)
 
 
 def _chat_rows(uid: int, cid: str):
@@ -338,9 +323,7 @@ def _default_source(uid: int, code: str, message: str, *, restriction: dict | No
 PROTECTED_READ = "в этом диалоге сработал защищённый источник — его ответ нельзя озвучить"
 
 
-def _unprotected_dialog(uid: int, origin_id: str) -> None:
-    if protected_policy.dialog(uid, origin_id, message_id=True):
-        raise HTTPException(409, {"code": "protected", "message": PROTECTED_READ})
+_unprotected_dialog = core.speech_check_dialog
 
 
 def _connection_routed(uid: int, connection_id: int) -> bool:
@@ -422,11 +405,7 @@ async def delete_chat(cid: str, request: Request):
     """Весь чат — в корзину: `deleted` каждой его записи одной отметкой (trash.py: в корзине — одна строка группы
     `chat_id`, возвращается и удаляется целиком, окончательно — `purge` каждой); ждущие записи снимаются из очереди,
     идущая — 409."""
-    uid = request.state.user.id
-    rows = _chat_rows(uid, cid)
-    # Без await до отметки, чтобы раннер не взял записи в работу.
-    core.speech_trash_chat(state.DB, uid, cid, rows, TERMINAL, (_drop_waiting, clock.NOW), HTTPException)
-    log.info("чат озвучки %s: в корзине, записей %d", cid[:8], len(rows))
+    core.speech_trash_request(request.state.user.id, cid)
     return Response(status_code=204)
 
 
@@ -457,9 +436,7 @@ async def get_part(sid: str, n: int, request: Request):
     живут во временных файлах задания: кончилось (склейка, уборка) — 404, дальше слушают готовую озвучку.
     Диапазоны — как у `/api/media` (`media.byte_range`: Safari на iPhone без 206 звук не играет); часть —
     одна фраза, читается целиком: файл не держится открытым, пока задание его убирает."""
-    _row(request.state.user.id, sid)
-    part = core.speech_read_part(JOBS.get(sid), n, HTTPException)
-    body, status, mime, headers = await asyncio.to_thread(core.speech_output_part, part, request.headers.get("range"))
+    body, status, mime, headers = await execute(core.speech_request_part(request.state.user.id, sid, n, request))
     return Response(body, status_code=status, media_type=mime, headers=headers)
 
 
@@ -470,9 +447,7 @@ async def cancel(sid: str, request: Request):
 
 @router.delete("/{sid}", status_code=204)
 async def delete(sid: str, request: Request):
-    uid = request.state.user.id
-    core.media_trash_item(state.DB, uid, sid, "speeches")
-    log.info("озвучка %s: в корзине", sid[:8])
+    core.media_trash_request(request.state.user.id, sid, "speech")
     return Response(status_code=204)
 
 

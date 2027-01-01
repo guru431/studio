@@ -21,7 +21,7 @@ type Post<'py> = (Obj<'py>, Dict<'py>, Obj<'py>);
 
 /// RFC 8291, RFC 8188. HKDF and AES-GCM are provided by cryptography.
 #[pyfunction]
-fn push_record<'py>(
+pub(super) fn push_record<'py>(
     payload: &[u8],
     public: &[u8],
     sender: &[u8],
@@ -136,7 +136,7 @@ impl PushDelivery {
 }
 
 #[pyfunction]
-fn ntfy_save_device<'py>(
+pub(super) fn ntfy_save_device<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     digest: &Obj<'py>,

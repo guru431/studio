@@ -70,7 +70,7 @@ pub(super) fn recycle_listing<'py>(
 }
 
 #[pyfunction]
-fn recycle_usage<'py>(
+pub(super) fn recycle_usage<'py>(
     db: &Obj<'py>,
     user_id: i64,
     hidden: &Obj<'py>,
@@ -137,7 +137,7 @@ fn recycle_usage<'py>(
 }
 
 #[pyfunction]
-fn recycle_move_failed(
+pub(super) fn recycle_move_failed(
     db: &Obj<'_>,
     user_id: i64,
     sections: Vec<String>,
@@ -153,7 +153,7 @@ fn recycle_move_failed(
 }
 
 #[pyfunction]
-fn recycle_members<'py>(
+pub(super) fn recycle_members<'py>(
     db: &Obj<'py>,
     kind: &Obj<'py>,
     uid: i64,

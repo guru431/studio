@@ -25,15 +25,7 @@ def clear(root):
 
 
 async def request(root, operation, sources, destination, options):
-    try:
-        async with asyncio.timeout(audio.TIMEOUT_SEC + 5), _slots:
-            path = Path(tempfile.mkdtemp(dir=root / DIRECTORY, prefix="job-"))
-            return await execute(core.audio_submit_recording(path, str(root / SOCKET), operation,
-                                                             sources, destination, options))
-    except TimeoutError:
-        raise audio.AudioError("запись обрабатывается слишком долго") from None
-    except (OSError, EOFError, NotImplementedError):
-        raise audio.AudioError("обработка звука недоступна") from None
+    return await execute(core.audio_command_request(root, operation, sources, destination, options))
 
 
 def _job(root, message):

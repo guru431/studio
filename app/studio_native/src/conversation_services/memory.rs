@@ -11,7 +11,11 @@ use pyo3::prelude::*;
 use pyo3::types::PyBool;
 
 #[pyfunction]
-fn chat_memory_add<'py>(user: &Obj<'py>, raw: &str, project: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(crate) fn chat_memory_add<'py>(
+    user: &Obj<'py>,
+    raw: &str,
+    project: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     let py = user.py();
     let app = py.import("memory")?;
     let maximum = app.getattr("MAX_ITEMS")?.extract()?;
@@ -36,7 +40,11 @@ fn chat_memory_add<'py>(user: &Obj<'py>, raw: &str, project: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn chat_memory_forget<'py>(user: &Obj<'py>, item: &Obj<'py>, project: &Obj<'py>) -> PyResult<bool> {
+pub(crate) fn chat_memory_forget<'py>(
+    user: &Obj<'py>,
+    item: &Obj<'py>,
+    project: &Obj<'py>,
+) -> PyResult<bool> {
     let py = user.py();
     let removed = library_memory_forget(&db(py)?, user, project, item)?;
     if removed {
@@ -48,7 +56,7 @@ fn chat_memory_forget<'py>(user: &Obj<'py>, item: &Obj<'py>, project: &Obj<'py>)
 }
 
 #[pyfunction]
-fn chat_memory_clear(user: &Obj<'_>) -> PyResult<i64> {
+pub(crate) fn chat_memory_clear(user: &Obj<'_>) -> PyResult<i64> {
     let py = user.py();
     let count = library_memory_clear(&db(py)?, user)?;
     py.import("memory")?.getattr("log")?.call_method1(
@@ -75,7 +83,7 @@ fn chat_memory_post<'py>(request: &Obj<'py>, text: &str) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn chat_memory_context<'py>(user: &Obj<'py>, project: &Obj<'py>) -> PyResult<String> {
+pub(crate) fn chat_memory_context<'py>(user: &Obj<'py>, project: &Obj<'py>) -> PyResult<String> {
     let py = user.py();
     let app = py.import("chat_system")?;
     let memory = app.getattr("memory")?;

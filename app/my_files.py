@@ -118,15 +118,8 @@ def _not_found(message=UNAVAILABLE):
     return mcp.refused(message, "not_found", 404)
 
 
-def _path(value, *, root=False):
-    try:
-        return core.storage_path(value, root, PATH_MAX)
-    except ValueError:
-        raise mcp.refused("Неверный путь", "invalid", 422) from None
-
-
-def _b64(path):
-    return core.url64(path.encode())
+_path = core.personal_storage_path
+_b64 = core.personal_encoded_path
 
 
 async def _features(item, uid):
@@ -135,13 +128,8 @@ async def _features(item, uid):
 
 
 @asynccontextmanager
-async def _server(request, sid):
-    uid = request.state.user.id
-    session, files = await _features(mcp.row(uid, sid), uid)
-    try:
-        yield session, files
-    finally:
-        await session.close()
+def _server(request, sid):
+    return stream(core.personal_session_scope(request, sid))
 
 
 async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout=mcp.TIMEOUT):
@@ -159,28 +147,21 @@ async def _entry(session, path, *, timeout=mcp.TIMEOUT):
 # ---- ticket скачивания ---------------------------------------------------------------------------------------
 
 PREVIEW_MAX = 16 << 20
-PREVIEW_MEDIA = {suffix: mime for mime, suffix in media.EXT.items() if mime.startswith(("image/", "audio/", "video/"))}
-PREVIEW_MEDIA[".jpeg"] = "image/jpeg"
-PREVIEW_TEXT = set(documents.SUFFIXES) | {".srt", ".vtt"}
+PREVIEW_MEDIA, PREVIEW_TEXT = core.personal_preview_types(media.EXT, documents.SUFFIXES)
 OFFICE_CACHE = {}
 WEB_PREVIEW_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
                    "font-src data:; media-src data:; frame-src 'none'; object-src 'none'; base-uri 'none'; "
                    "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
 
 
-def preview_kind(path):
-    return core.preview_kind(path, PREVIEW_MEDIA, PREVIEW_TEXT)
+preview_kind = core.personal_preview_kind
 
 
 def _ticket(session, kind, value):
     return core.personal_issue_ticket(session, kind, value, mcp_sources.stamp, clock.NOW, security.encrypt)
 
 
-def _redeem(request, sid, encoded):
-    uid = request.state.user.id
-    return core.personal_ticket_session(
-        uid, sid, encoded, (TICKET_MAX, TICKET_SEC), (security.decrypt, clock.NOW, mcp.row, mcp_sources.stamp),
-        mcp.Session, ((InvalidToken, TypeError, ValueError, HTTPException), _not_found))
+_redeem = core.personal_redeem_session
 
 
 async def _stream(session, route, extra, request, name, missing, *, inline=None):
@@ -211,39 +192,19 @@ SortDirection = Literal["asc", "desc"]
 MEDIA_SORT_COLUMNS = {"name": "casefold(m.download_name)", "size": "m.size", "created": "m.created", "mtime": "m.created"}
 
 
-def media_file_order(sort: FileSort, direction: SortDirection) -> tuple[str, str, str]:
-    """SQL-поле и порядок для файлов `media m`. У этих файлов известна одна дата, `created`."""
-    return core.media_ordering(MEDIA_SORT_COLUMNS, sort, direction)
+# SQL-поле и порядок для файлов `media m`. У этих файлов известна одна дата, `created`.
+media_file_order = core.personal_file_order
 
 
 def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=STUDIO_PAGE,
                  sort: FileSort = "created", direction: SortDirection = "desc"):
-    order = media_file_order(sort, direction)
-    rows = core.studio_file_rows(state.DB, STUDIO_FILES, order, uid, limit, (mid, after, section, project_id))
-    if rows is None:
-        raise _not_found()
-    return rows
+    return core.personal_studio_files(uid, (mid, after, section, project_id), limit, sort, direction)
 
 
-def studio_file_entries(uid, after, section="", *, sort: FileSort = "created", direction: SortDirection = "desc"):
-    rows = studio_files(uid, after=after, section=section, limit=STUDIO_PAGE + 1, sort=sort, direction=direction)
-    return core.local_files(rows, STUDIO_DELETE_ROUTES.get(section), STUDIO_PAGE, SPEECH_TITLE_CHARS,
-                            PREVIEW_MEDIA, PREVIEW_TEXT)
-
-
-def local_kind(name: str, mime: str) -> str:
-    return core.local_kind(name, mime, PREVIEW_MEDIA, PREVIEW_TEXT)
-
-
-def stored_preview_kind(name: str, mime: str) -> str:
-    return core.stored_preview_kind(name, mime, PREVIEW_MEDIA, PREVIEW_TEXT)
-
-
-def web_preview(document):
-    return Response(document, media_type="text/html", headers={"Content-Security-Policy": WEB_PREVIEW_CSP,
-                    "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
-
-
+studio_file_entries = core.personal_studio_entries
+local_kind = core.personal_local_kind
+stored_preview_kind = core.personal_stored_kind
+web_preview = core.personal_web_response
 web_document = core.personal_preview_text
 
 
@@ -281,20 +242,15 @@ async def render_document_preview(kind, name, content):
 
 @router.get("/0/preview/{mid}")
 async def studio_preview(mid: str, request: Request):
-    uid = request.state.user.id
-    name = core.personal_preview_item(uid, mid, ID_RE, studio_files, _not_found)
-    return await local_preview(uid, mid, name)
+    return await execute(core.personal_studio_preview(request, mid))
 
 
 async def _preview_bytes(uid: int, mid: str, limit: int):
-    path = media.path(uid, mid)
-    return await asyncio.to_thread(core.personal_read_preview, path, limit, _not_found, mcp.refused)
+    return await execute(core.personal_preview_bytes(uid, mid, limit))
 
 
 async def local_source(uid: int, mid: str):
-    content = await _preview_bytes(uid, mid, media.WEB_PREVIEW_MAX)
-    text = core.personal_utf8_preview(content, mcp.refused)
-    return JSONResponse({"text": text}, headers={"Cache-Control": "no-store"})
+    return await execute(core.personal_local_source(uid, mid))
 
 
 async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
@@ -347,11 +303,7 @@ async def zip_files(sid: int, body: ZipIn, request: Request):
 
 # ---- личные ссылки -------------------------------------------------------------------------------------------
 
-def _plain(value):
-    try:
-        return security.decrypt(value.encode())
-    except (InvalidToken, ValueError):
-        return None
+_plain = core.personal_unseal
 
 
 @router.post("/{sid}/links")
@@ -359,7 +311,7 @@ async def create_link(sid: int, body: PathIn, request: Request):
     """Ссылка на файл на LINK_SEC: `{id, url: "https://<хост>/f#<token>", expires}`. Файл защищённого источника
     (`mcp_servers.protected`) — 409 `protected`: его данные не уходят из Студии ссылкой, свои файлы владелец
     по-прежнему смотрит и скачивает."""
-    return await execute(core.personal_create_link(request.state.user.id, sid, _path(body.path), request))
+    return await execute(core.personal_link_request(request, sid, body.path))
 
 
 @router.get("/links")
@@ -375,26 +327,19 @@ async def revoke(lid: str, request: Request):
 
 # ---- анонимный вход `/f` -------------------------------------------------------------------------------------
 
-def _gone():
-    return HTTPException(404, {"code": "file_gone", "message": GONE}, headers=chat_shares.PUBLIC_HEADERS)
+_gone = core.personal_link_gone
 
 
-def _ip(request):
-    return security.digest(auth.client_ip(request))
+_ip = core.personal_ip_digest
 
 
-def _link_source(row):
-    """Источнику действующей ссылки всё ещё разрешена выдача с теми же настройками."""
-    return core.personal_source(row)
+# Источнику действующей ссылки всё ещё разрешена выдача с теми же настройками.
+_link_source = core.personal_source
 
 
-def _resolve(row):
-    """(Session владельца, путь, имя) действующей ссылки."""
-    return core.personal_link_session(row, _link_source, _plain, mcp_sources.stamp, mcp.Session, _gone)
-
-
-def _require_live_link(lid, session):
-    core.personal_live_link(state.DB, lid, session, clock.NOW, _link_source, _gone)
+# (Session владельца, путь, имя) действующей ссылки.
+_resolve = core.personal_resolve_session
+_require_live_link = core.personal_require_link
 
 
 @asynccontextmanager
@@ -411,12 +356,8 @@ async def _link_metadata(session, row, path):
     await execute(core.personal_link_metadata(session, row, path))
 
 
-def _drop_snapshot(key):
-    core.personal_take_snapshot(LINK_SNAPSHOTS, key, True)
-
-
-def close_link_snapshots():
-    core.personal_close_snapshots(LINK_SNAPSHOTS)
+_drop_snapshot = core.personal_drop_snapshot
+close_link_snapshots = core.personal_clear_snapshots
 
 
 @asynccontextmanager
@@ -430,7 +371,7 @@ async def _verified(body, request):
 
 @public.api_route("/f", methods=["GET", "HEAD"])
 async def page():
-    return HTMLResponse(auth.page("file.html"), headers=chat_shares.PUBLIC_HEADERS)
+    return core.chat_public_page(True)
 
 
 @public.post("/f/check")
@@ -440,8 +381,7 @@ async def check(body: TokenIn, request: Request):
 
 @public.post("/f/open", status_code=204)
 async def open_link(body: TokenIn, request: Request):
-    digest = lambda: security.digest(request.cookies[auth.COOKIE])
-    return await execute(core.personal_inspect_link(body, request, digest))
+    return await execute(core.personal_open_link(body, request))
 
 
 @public.get("/f/file")

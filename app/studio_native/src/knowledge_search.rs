@@ -29,7 +29,11 @@ pub(super) fn knowledge_worker_next<'py>(db: &Obj<'py>) -> PyResult<Option<(Obj<
 }
 
 #[pyfunction]
-fn knowledge_queue_missing<'py>(db: &Obj<'py>, source: &Obj<'py>, kick: &Obj<'py>) -> PyResult<()> {
+pub(super) fn knowledge_queue_missing<'py>(
+    db: &Obj<'py>,
+    source: &Obj<'py>,
+    kick: &Obj<'py>,
+) -> PyResult<()> {
     if !source.call0()?.is_none() {
         let sql = knowledge_index_queries(db.py())?
             .as_any()
@@ -46,7 +50,7 @@ fn knowledge_queue_missing<'py>(db: &Obj<'py>, source: &Obj<'py>, kick: &Obj<'py
 }
 
 #[pyfunction]
-fn knowledge_visible_ids<'py>(
+pub(super) fn knowledge_visible_ids<'py>(
     db: &Obj<'py>,
     uid: i64,
     admin: bool,
@@ -57,14 +61,18 @@ fn knowledge_visible_ids<'py>(
 }
 
 #[pyfunction]
-fn knowledge_owner_bases<'py>(db: &Obj<'py>, uid: i64, admin: bool) -> PyResult<List<'py>> {
+pub(super) fn knowledge_owner_bases<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    admin: bool,
+) -> PyResult<List<'py>> {
     let (sql, args) =
         knowledge_bases_query(uid, admin, "all", &db.py().None().into_bound(db.py()))?;
     knowledge_catalog(db, &db.run(&sql, args)?, false)
 }
 
 #[pyfunction]
-fn knowledge_available<'py>(
+pub(super) fn knowledge_available<'py>(
     db: &Obj<'py>,
     uid: i64,
     admin: bool,
@@ -76,7 +84,10 @@ fn knowledge_available<'py>(
 }
 
 #[pyfunction]
-fn knowledge_document_views<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Vec<Dict<'py>>> {
+pub(super) fn knowledge_document_views<'py>(
+    db: &Obj<'py>,
+    id: &Obj<'py>,
+) -> PyResult<Vec<Dict<'py>>> {
     let (sql, args) = knowledge_document_query(id, false)?;
     knowledge_documents(&db.run(&sql, args)?)
 }
@@ -111,7 +122,7 @@ pub(super) fn knowledge_vector_key<'py>(
 }
 
 #[pyfunction]
-fn knowledge_vector_matches<'py>(
+pub(super) fn knowledge_vector_matches<'py>(
     db: &Obj<'py>,
     vector: &[u8],
     queries: VectorQueries<'py>,
@@ -147,7 +158,7 @@ pub(super) fn knowledge_rank_candidates<'py>(
 }
 
 #[pyfunction]
-fn knowledge_record_page<'py>(
+pub(super) fn knowledge_record_page<'py>(
     db: &Obj<'py>,
     uid: i64,
     bases: &Obj<'py>,

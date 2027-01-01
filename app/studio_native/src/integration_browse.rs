@@ -174,7 +174,7 @@ fn owui_catalog_models(account: Value, language: Value, replies: Py<OwuiResponse
 }
 
 #[pyfunction]
-fn owui_set_pin(
+pub(crate) fn owui_set_pin(
     account: Value,
     chat: String,
     desired: bool,

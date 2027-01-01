@@ -159,7 +159,7 @@ pub(super) fn dialog_model_admit<'py>(
 }
 
 #[pyfunction]
-fn dialog_model_vision(
+pub(super) fn dialog_model_vision(
     conn: &Obj<'_>,
     model: &Obj<'_>,
     settings: &Obj<'_>,

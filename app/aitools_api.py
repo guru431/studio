@@ -1,5 +1,4 @@
 """Stateless MCP endpoint for user-provided files. No system paths, history, credentials or model calls."""
-import os
 from typing import Literal
 from urllib.parse import unquote
 
@@ -43,7 +42,7 @@ class PdfOptions(BaseModel):
 
 
 def catalog():
-    yield from core.file_catalog(FILES, PDF, PdfOptions.model_json_schema())
+    yield from core.file_rpc_catalogue()
 
 
 async def call(request, name, args):
@@ -52,5 +51,4 @@ async def call(request, name, args):
 
 @router.post("/mcp")
 async def mcp(request: Request):
-    return await execute(core.file_rpc_handle(request, os.getenv("STUDIO_AITOOLS_MCP"),
-                                             request.headers.get("origin", ""), state.CFG.origin))
+    return await execute(core.file_rpc_request_body(request))

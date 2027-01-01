@@ -32,7 +32,7 @@ fn snapshot<'py>(uid: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn chat_export_prepare(
+pub(crate) fn chat_export_prepare(
     chat: Value,
     agent: Option<(Value, Value)>,
     body: Value,

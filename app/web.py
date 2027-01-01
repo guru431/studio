@@ -71,32 +71,11 @@ class ToolError(Exception):
     """Неудача инструмента; args[0] — слова для человека (без ключей и ответов сервиса)."""
 
 
-def tools_for(conn: "Connection | None", *, mcp_model: bool = False) -> list[str]:
-    """Инструменты только через сервер или модель MCP, с соблюдением ограничения Cleaner."""
-    return core.web_available(conn, mcp_model, cleaner_route.web_allowed, KINDS)
-
-
-def specs(kinds: list[str]) -> list[dict]:
-    """Определения инструментов OpenAI (`tools` запроса) для видов `kinds` в их порядке."""
-    return core.web_specs(kinds, _SPECS, PAGE_MAX)
-
-
-def has_exa_key(user_id: int) -> bool:
-    return core.web_exa_configured(state.DB, user_id)
-
-
-def exa_key(user_id: int) -> "str | None":
-    """Ключ Exa учётки; нет — None. Не расшифровался (сменили STUDIO_DATA_KEY) — ToolError."""
-    try:
-        return core.web_exa_credential(state.DB, user_id, security.decrypt)
-    except InvalidToken:
-        raise ToolError(NO_KEY) from None
-
-
-def _exa_error(r: httpx.Response) -> str:
-    """Слова для неудачного ответа Exa — по `tag` тела, затем по коду (exa.ai/docs/reference/error-codes).
-    Не JSON — HTML Cloudflare: Exa закрыт для выхода сервера студии."""
-    return core.exa_response(r.content, r.status_code, BAD_KEY)[0]
+tools_for = core.web_enabled_tools
+specs = core.web_tool_specs
+has_exa_key = core.web_has_exa_key
+exa_key = core.web_exa_key
+_exa_error = core.web_exa_error
 
 
 async def search(key: str, query: str) -> dict:
@@ -107,13 +86,8 @@ async def page(key: str, url: str) -> dict:
     return await execute(core.web_exa_query(key, url, True))
 
 
-def _env() -> dict:
-    """Окружение yt-dlp: без окружения службы (там STUDIO_DATA_KEY); Windows (тесты) без SYSTEMROOT
-    процессы не запускает. Корень образа только для чтения, HOME нет: кэш deno (JS-рантайм yt-dlp-ejs) и
-    yt-dlp — в YTDLP_CACHE временного каталога (tmpfs `/tmp`). Не в tmp_dir: каталог, что там завели бы, уронил
-    бы старт службы — audio.clean_tmp удаляет файлы `unlink`-ом."""
-    root = os.environ.get("SYSTEMROOT", r"C:\Windows") if os.name == "nt" else None
-    return core.web_environment(str(YTDLP_CACHE / "deno"), str(YTDLP_CACHE / "cache"), root)
+# Дочерний процесс получает только разрешённые переменные и каталоги кэша.
+_env = core.web_ytdlp_environment
 
 
 async def _run(argv: list[str], timeout: float) -> "tuple[int, bytes, bytes]":
@@ -123,25 +97,10 @@ async def _run(argv: list[str], timeout: float) -> "tuple[int, bytes, bytes]":
 RUN: Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]] = _run    # тесты подменяют
 
 
-def youtube_id(url: str) -> "str | None":
-    """id ролика из адреса YouTube (хвост запроса и фрагмент не важны); не разобралось — None."""
-    return core.youtube_link(url, YOUTUBE_HOSTS)
-
-
-def pick_track(info: dict, requested="") -> "tuple[str, bool] | None":
-    """(ключ дорожки, автоматическая): своя на языке ролика, затем автоматическая оригинала, затем любая
-    своя; автопереводы (`en` у русского ролика) — нет."""
-    return core.subtitle_track(info, requested)
-
-
-def vtt_text(vtt: str) -> str:
-    """Текст субтитров: без заголовка, строк времени и тегов; строка, равная последней выведенной, —
-    повтор «бегущих» автосубтитров; абзац с отметкой `[м:сс]` — не чаще раза в PARAGRAPH_SEC."""
-    return core.video_transcript(vtt, PARAGRAPH_SEC)
-
-
-def _yt_words(err: bytes) -> str:
-    return core.yt_words(err, _YT_CLOSED)
+youtube_id = core.web_youtube_id
+pick_track = core.web_pick_track
+vtt_text = core.web_vtt_text
+_yt_words = core.web_ytdlp_error
 
 
 async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
@@ -174,20 +133,9 @@ NOTHING = ("Из интернета ничего не получено — не 
 args_of = core.web_arguments
 
 
-def asked(kind: str, arguments: str) -> dict:
-    """Что модель просила — `{query}` или `{url}` в пределах QUERY_MAX / URL_MAX — для шага без вызова
-    (chat.TOO_MANY, chat.WEB_OFF); не разобралось — {}."""
-    return core.web_call_arguments(kind, arguments, _SPECS, QUERY_MAX, URL_MAX)
-
-
-def label(kind: str, args: dict) -> str:
-    """Что показать, пока идёт инструмент: запрос, адрес или «субтитры <адрес>», до LABEL_MAX знаков."""
-    return core.web_call_label(kind, args, _SPECS, LABEL_MAX)
-
-
-def for_model(step: dict) -> str:
-    """Результат шага, как его получает модель (`role: tool`); ошибка — с запретом выдумывать (NOTHING)."""
-    return core.web_model_text(step, NOTHING)
+asked = core.web_requested_args
+label = core.web_requested_label
+for_model = core.web_step_text
 
 
 def history_block(steps: list[dict], text=for_model) -> str:
@@ -218,25 +166,9 @@ public = core.public_step
 norm = core.link_key
 
 
-def links(text: str, *, max_length: int | None = None) -> dict[str, str]:
-    """Адреса http(s) в тексте: norm → адрес, как записан (без фрагмента); хвостовая пунктуация («…/a).») — и с
-    ней, и без неё: скобка бывает частью адреса."""
-    return core.web_links(text or "", max_length)
-
-
-def found_links(step: dict) -> dict[str, str]:
-    """Адреса результатов шага поиска: norm → адрес выдачи (без фрагмента)."""
-    return core.result_links(step.get("results") or [])
-
-
-def ddgs_search(query: str) -> dict | None:
-    from ddgs import DDGS
-
-    try:
-        rows = DDGS(timeout=5).text(query, region="ru-ru", max_results=SEARCH_RESULTS, backend="yandex,yahoo")
-    except Exception:  # Provider diagnostics can contain the query.
-        return None
-    return core.ddgs_results(rows)
+links = core.web_text_links
+found_links = core.web_result_links
+ddgs_search = core.web_ddgs_search
 
 
 async def _public_page(url: str) -> dict:
@@ -260,9 +192,5 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
     links; None — без проверки) и ролик, чей id (youtube_id) не совпал с id ни одного адреса `known`, — шаг-ошибка
     без вызова. Страница читается по адресу из `known`, без него — по адресу модели без фрагмента.
     Не бросает ToolError (и сбой инструмента — тоже шаг); отмена («Стоп») идёт насквозь."""
-    refusal, plan = core.web_call_plan(name, arguments, kinds, known, NAMES, _SPECS, YOUTUBE_HOSTS,
-                                       (QUERY_MAX, URL_MAX), NOT_OFFERED, NOT_KNOWN)
-    if refusal is not None:
-        return refusal
-    providers = key, primary_search, web_on, ToolError
-    return await execute(core.web_run(plan, kinds, (SEARCH_RESULTS, URL_MAX, PAGE_MAX), providers, page_cache))
+    return await execute(core.web_invoke_tool(name, arguments, kinds, known,
+                                              (key, primary_search, web_on), page_cache))

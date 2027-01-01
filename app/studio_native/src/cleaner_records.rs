@@ -64,7 +64,7 @@ fn cleaner_recover_policy<'py>(
 }
 
 #[pyfunction]
-fn cleaner_private_upload<'py>(
+pub(super) fn cleaner_private_upload<'py>(
     db: &Obj<'py>,
     attachment: &Obj<'py>,
     routed: &Obj<'py>,
@@ -79,7 +79,7 @@ fn cleaner_private_upload<'py>(
 }
 
 #[pyfunction]
-fn cleaner_public_endpoint<'py>(
+pub(super) fn cleaner_public_endpoint<'py>(
     address: &Obj<'py>,
     allowed: &Obj<'py>,
     url: &Obj<'py>,
@@ -118,7 +118,7 @@ pub(super) fn cleaner_speech_blocked<'py>(
 }
 
 #[pyfunction]
-fn cleaner_stalled_by_owner<'py>(
+pub(super) fn cleaner_stalled_by_owner<'py>(
     db: &Obj<'py>,
     uid: i64,
     now: &Obj<'py>,
@@ -132,7 +132,7 @@ fn cleaner_stalled_by_owner<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_info<'py>(
+pub(super) fn cleaner_manual_info<'py>(
     legacy: &Obj<'py>,
     address: &str,
     allowed: &Obj<'py>,
@@ -195,7 +195,7 @@ pub(super) fn cleaner_configuration<'py>(
 }
 
 #[pyfunction]
-fn cleaner_restore_settings<'py>(
+pub(super) fn cleaner_restore_settings<'py>(
     db: &Obj<'py>,
     keys: Pair<'py>,
     settings: &Obj<'py>,
@@ -226,7 +226,7 @@ pub(super) fn cleaner_chat_connection<'py>(
 }
 
 #[pyfunction]
-fn cleaner_forget_route<'py>(
+pub(super) fn cleaner_forget_route<'py>(
     db: &Obj<'py>,
     resource: &Obj<'py>,
     item: &Obj<'py>,
@@ -241,7 +241,7 @@ fn cleaner_forget_route<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_active<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn cleaner_manual_active<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT * FROM cleaner_manual_access WHERE user_id = ? AND active = 1",
         (uid,),
@@ -249,7 +249,7 @@ fn cleaner_manual_active<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py
 }
 
 #[pyfunction]
-fn cleaner_manual_context<'py>(
+pub(super) fn cleaner_manual_context<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

@@ -18,7 +18,10 @@ const USERS_SQL: &str = "SELECT u.id, u.login, u.name, u.is_admin, u.disabled, u
     JOIN access_groups g ON g.id = m.group_id WHERE m.user_id = u.id ORDER BY g.id)) AS access_groups FROM users u";
 
 #[pyfunction]
-fn admin_record<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+pub(super) fn admin_record<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     let row = db.one(&format!("{USERS_SQL} WHERE u.id = ?"), (uid,))?;
     if row.is_none() {
         return Ok(None);
@@ -27,7 +30,7 @@ fn admin_record<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Option<Bound<'py
 }
 
 #[pyfunction]
-fn admin_directory<'py>(
+pub(super) fn admin_directory<'py>(
     db: &Obj<'py>,
     busy: &Obj<'py>,
     now: f64,
@@ -44,7 +47,7 @@ fn admin_directory<'py>(
 }
 
 #[pyfunction]
-fn admin_connection_list<'py>(
+pub(super) fn admin_connection_list<'py>(
     connections: &Obj<'py>,
     uid: &Obj<'py>,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -58,7 +61,9 @@ fn admin_connection_list<'py>(
 }
 
 #[pyfunction]
-fn admin_connection_view<'py>(card: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn admin_connection_view<'py>(
+    card: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyDict>> {
     let result = card.copy()?;
     result.call_method1("pop", ("passport", card.py().None()))?;
     Ok(result)
@@ -194,7 +199,7 @@ fn admin_backup_notices<'py>(
 }
 
 #[pyfunction]
-fn account_event_list<'py>(
+pub(super) fn account_event_list<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     current: &Obj<'py>,

@@ -109,7 +109,7 @@ fn chat_table_call<'py>(task: &Obj<'py>, args: &Dict<'py>) -> PyResult<Dict<'py>
 
 // Резервный разбор сохраняет номер строки и точное имя повторённого ключа.
 #[pyfunction]
-fn chat_table_json<'py>(
+pub(crate) fn chat_table_json<'py>(
     py: Python<'py>,
     text: &str,
     field: &str,
@@ -133,7 +133,7 @@ fn chat_table_json<'py>(
 }
 
 #[pyfunction]
-fn chat_table_review<'py>(
+pub(crate) fn chat_table_review<'py>(
     inputs: (&str, &str),
     columns: (&str, &str, &str),
     criteria: &Dict<'py>,

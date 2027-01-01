@@ -20,7 +20,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Keys<'py> = (Bound<'py, PyBytes>, Bound<'py, PyBytes>);
 
 #[pyfunction]
-fn push_vapid_key<'py>(
+pub(super) fn push_vapid_key<'py>(
     db: &Obj<'py>,
     decrypt: &Obj<'py>,
     invalid: &Obj<'py>,
@@ -52,7 +52,7 @@ fn push_vapid_key<'py>(
 }
 
 #[pyfunction]
-fn push_signing_input(
+pub(super) fn push_signing_input(
     parts: &Obj<'_>,
     now: f64,
     lifetime: i64,
@@ -73,7 +73,12 @@ fn push_signing_input(
 }
 
 #[pyfunction]
-fn push_authorization(signing: &str, r: &Obj<'_>, s: &Obj<'_>, public: &str) -> PyResult<String> {
+pub(super) fn push_authorization(
+    signing: &str,
+    r: &Obj<'_>,
+    s: &Obj<'_>,
+    public: &str,
+) -> PyResult<String> {
     let mut bytes = Vec::with_capacity(64);
     for value in [r, s] {
         bytes.extend_from_slice(
@@ -103,7 +108,10 @@ pub(super) fn push_request<'py>(
 }
 
 #[pyfunction]
-fn push_subscription_keys<'py>(keys: &Obj<'py>, ec: &Obj<'py>) -> PyResult<Option<Keys<'py>>> {
+pub(super) fn push_subscription_keys<'py>(
+    keys: &Obj<'py>,
+    ec: &Obj<'py>,
+) -> PyResult<Option<Keys<'py>>> {
     let py = keys.py();
     let checked = || -> PyResult<Option<Keys<'py>>> {
         let public = unurl64(py, keys.getattr("p256dh")?.extract()?)?;
@@ -125,7 +133,7 @@ fn push_subscription_keys<'py>(keys: &Obj<'py>, ec: &Obj<'py>) -> PyResult<Optio
 }
 
 #[pyfunction]
-fn push_current_device<'py>(
+pub(super) fn push_current_device<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     public: &Obj<'py>,
@@ -183,7 +191,11 @@ pub(super) fn push_register<'py>(
 }
 
 #[pyfunction]
-fn ntfy_server(value: &str, parse: &Obj<'_>, allowed: &Obj<'_>) -> PyResult<Option<String>> {
+pub(super) fn ntfy_server(
+    value: &str,
+    parse: &Obj<'_>,
+    allowed: &Obj<'_>,
+) -> PyResult<Option<String>> {
     let url = parse.call1((trim(value).trim_end_matches('/'),))?;
     if ntfy_origin(&url)? && allowed.call1((&url,))?.is_truthy()? {
         return Ok(Some(url.str()?.to_str()?.trim_end_matches('/').to_owned()));

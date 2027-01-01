@@ -150,7 +150,7 @@ pub(super) fn device_usage_request<'py>(
 }
 
 #[pyfunction]
-fn device_reset_usage<'py>(
+pub(super) fn device_reset_usage<'py>(
     request: &Obj<'py>,
     aid: i64,
     body: &Obj<'py>,
@@ -198,7 +198,7 @@ pub(super) fn device_desktop_request<'py>(
 }
 
 #[pyfunction]
-fn device_desktop_input<'py>(
+pub(super) fn device_desktop_input<'py>(
     request: &Obj<'py>,
     aid: i64,
     body: &Obj<'py>,
@@ -278,7 +278,7 @@ pub(super) fn device_cli_install<'py>(
 }
 
 #[pyfunction]
-fn device_chat_start<'py>(
+pub(super) fn device_chat_start<'py>(
     request: &Obj<'py>,
     aid: i64,
     pid: &Obj<'py>,
@@ -326,7 +326,7 @@ pub(super) fn device_new_engine<'py>(
 }
 
 #[pyfunction]
-fn device_chat_branch<'py>(
+pub(super) fn device_chat_branch<'py>(
     request: &Obj<'py>,
     aid: i64,
     chat: &Obj<'py>,

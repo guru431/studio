@@ -82,55 +82,21 @@ class EditIn(TextIn, CopyIn):
     pass
 
 
-def _active(uid: int):
-    return core.cleaner_manual_active(state.DB, uid)
-
-
-def _automatic_address() -> str:
-    cfg = state.CFG.cleaner_oidc
-    return urlsplit(cfg.redirect_uri)._replace(path="").geturl() if cfg else ""
-
-
-def workspace_origin() -> str:
-    return core.cleaner_workspace_address(state.CFG.cleaner_oidc, _automatic_address(), httpx.URL, upstream.is_allowed)
-
-
-def _studio_token(request: Request, address: str) -> str:
-    return core.cleaner_studio_token(request, address, _automatic_address(), upstream.is_allowed,
-                                     cleaner_oidc.manual_access, cleaner_client.refused)
-
-
-def _access_status(uid: int) -> dict:
-    return core.cleaner_manual_info(_active(uid), _automatic_address(), upstream.is_allowed)
-
-
-def _reference(uid: int, chat_id: str):
-    return core.cleaner_manual_context(state.DB, uid, chat_id)
-
-
-def _context(uid: int, chat_id: str):
-    row = _reference(uid, chat_id)
-    if row is None:
-        raise HTTPException(404, {"code": "missing", "message": "Диалог не найден"})
-    return row
-
-
-def _secret(row) -> str:
-    try:
-        return security.decrypt(row["token_enc"])
-    except (InvalidToken, ValueError):
-        raise cleaner_client.refused("Введите личный ключ Cleaner заново") from None
+_active = core.cleaner_active_account
+_automatic_address = core.cleaner_automatic_address
+workspace_origin = core.cleaner_workspace_origin
+_studio_token = core.cleaner_manual_token
+_access_status = core.cleaner_access_status
+_reference = core.cleaner_manual_reference
+_context = core.cleaner_require_reference
+_secret = core.cleaner_manual_secret
 
 
 async def _call(uid: int, base_url: str, key: str, method: str, path: str, **kwargs) -> dict:
     return await execute(core.cleaner_manual_call(uid, base_url, key, method, path, kwargs))
 
 
-def _credentials(request, uid):
-    credentials = core.cleaner_manual_credentials(request, uid, _automatic_address(), (_studio_token, _active, _secret))
-    if credentials is None:
-        raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
-    return credentials
+_credentials = core.cleaner_require_credentials
 
 
 async def _current_call(request: Request, method: str, path: str, *, chat_id=None, **kwargs) -> tuple[str, dict]:

@@ -132,7 +132,7 @@ async fn artifacts(io: &Io, target: &Target, rendered: Value, finish: &Value) ->
 }
 
 #[pyfunction]
-fn chat_finish_answer(target: Target, answer: (Value, Value), finish: Value) -> Task {
+pub(crate) fn chat_finish_answer(target: Target, answer: (Value, Value), finish: Value) -> Task {
     Task::new(move |io| async move {
         let (status, content) = answer;
         let request = Python::attach(|py| {

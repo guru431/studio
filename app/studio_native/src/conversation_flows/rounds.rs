@@ -17,7 +17,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice};
 
 #[pyfunction]
-fn chat_wait_card(task: Value) -> Task {
+pub(crate) fn chat_wait_card(task: Value) -> Task {
     Task::new(move |io| async move {
         let (now, error) = Python::attach(|py| -> PyResult<_> {
             let task = task.bind(py);
@@ -48,7 +48,7 @@ fn chat_wait_card(task: Value) -> Task {
 }
 
 #[pyfunction]
-fn chat_ping_loop(task: Value) -> Task {
+pub(crate) fn chat_ping_loop(task: Value) -> Task {
     Task::new(move |io| async move {
         loop {
             io.wait(|py| {
@@ -82,7 +82,7 @@ async fn drive(
 }
 
 #[pyfunction]
-fn chat_drive_calls(task: Value, calls: Py<PyList>, start: usize) -> Task {
+pub(crate) fn chat_drive_calls(task: Value, calls: Py<PyList>, start: usize) -> Task {
     Task::new(move |io| async move {
         let mut batch = Python::attach(|py| ChatCalls::new(calls.bind(py), start))?;
         drive(&io, |py, result| {
@@ -197,7 +197,7 @@ impl Material {
 }
 
 #[pyfunction]
-fn chat_compact_history(task: Value, specs: Value, force: bool) -> Task {
+pub(crate) fn chat_compact_history(task: Value, specs: Value, force: bool) -> Task {
     Task::new(move |io| async move {
         let (plan, material) = Python::attach(|py| -> PyResult<_> {
             let task = task.bind(py);
@@ -237,7 +237,7 @@ fn chat_compact_history(task: Value, specs: Value, force: bool) -> Task {
 }
 
 #[pyfunction]
-fn chat_save_pictures(task: Value, step: Py<PyDict>, images: Value) -> Task {
+pub(crate) fn chat_save_pictures(task: Value, step: Py<PyDict>, images: Value) -> Task {
     Task::new(move |io| async move {
         let mut pictures = Python::attach(|py| {
             ChatPictures::new(
@@ -336,7 +336,7 @@ async fn fill(io: &Io, task: &Value) -> Reply {
 }
 
 #[pyfunction]
-fn chat_flush_pictures(task: Value) -> Task {
+pub(crate) fn chat_flush_pictures(task: Value) -> Task {
     Task::new(move |io| async move {
         let pending = Python::attach(|py| -> PyResult<bool> {
             let task = task.bind(py);
@@ -383,7 +383,7 @@ fn chat_flush_pictures(task: Value) -> Task {
 }
 
 #[pyfunction]
-fn chat_resume_tools(task: Value) -> Task {
+pub(crate) fn chat_resume_tools(task: Value) -> Task {
     Task::new(move |io| async move {
         let resume = Python::attach(|py| -> PyResult<_> {
             let task = task.bind(py);

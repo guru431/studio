@@ -47,7 +47,7 @@ fn chat_library_input(request: Value, model: Value, skill: bool) -> Task {
     })
 }
 
-pub(super) async fn read_form(
+pub(crate) async fn read_form(
     io: &Io,
     module: &str,
     request: &Value,
@@ -201,7 +201,11 @@ fn chat_default_delete(id: &Obj<'_>, skill: bool) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn chat_role_list<'py>(user: &Obj<'py>, lang: &str, refill: bool) -> PyResult<List<'py>> {
+pub(crate) fn chat_role_list<'py>(
+    user: &Obj<'py>,
+    lang: &str,
+    refill: bool,
+) -> PyResult<List<'py>> {
     let py = user.py();
     let conn = db(py)?;
     let app = py.import("roles")?;
@@ -223,7 +227,7 @@ fn chat_role_list<'py>(user: &Obj<'py>, lang: &str, refill: bool) -> PyResult<Li
 }
 
 #[pyfunction]
-fn chat_role_save<'py>(
+pub(crate) fn chat_role_save<'py>(
     user: &Obj<'py>,
     id: &Obj<'py>,
     name: Obj<'py>,
@@ -253,7 +257,11 @@ fn chat_role_save<'py>(
 }
 
 #[pyfunction]
-fn chat_install_skills<'py>(user: &Obj<'py>, lang: &Obj<'py>, refill: bool) -> PyResult<()> {
+pub(crate) fn chat_install_skills<'py>(
+    user: &Obj<'py>,
+    lang: &Obj<'py>,
+    refill: bool,
+) -> PyResult<()> {
     let py = user.py();
     let app = py.import("skills")?;
     let conn = db(py)?;
@@ -299,7 +307,7 @@ fn chat_skill_get<'py>(user: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn chat_skill_save<'py>(
+pub(crate) fn chat_skill_save<'py>(
     user: &Obj<'py>,
     id: &Obj<'py>,
     body: &Obj<'py>,
@@ -331,7 +339,11 @@ fn chat_skill_save<'py>(
 }
 
 #[pyfunction]
-fn chat_skill_order<'py>(user: &Obj<'py>, ids: &List<'py>, lang: &Obj<'py>) -> PyResult<List<'py>> {
+pub(crate) fn chat_skill_order<'py>(
+    user: &Obj<'py>,
+    ids: &List<'py>,
+    lang: &Obj<'py>,
+) -> PyResult<List<'py>> {
     let py = user.py();
     let conn = db(py)?;
     let app = py.import("skills")?;
@@ -355,7 +367,11 @@ fn chat_skill_order<'py>(user: &Obj<'py>, ids: &List<'py>, lang: &Obj<'py>) -> P
 }
 
 #[pyfunction]
-fn chat_library_delete<'py>(user: &Obj<'py>, id: &Obj<'py>, skill: bool) -> PyResult<()> {
+pub(crate) fn chat_library_delete<'py>(
+    user: &Obj<'py>,
+    id: &Obj<'py>,
+    skill: bool,
+) -> PyResult<()> {
     let py = user.py();
     let (app, count, text) = if skill {
         (

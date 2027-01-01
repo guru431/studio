@@ -75,7 +75,7 @@ fn worker_authorized(token: &V<'_>, spool: &V<'_>, metadata: &V<'_>, db: &V<'_>)
 }
 
 #[pyfunction]
-fn worker_stage(
+pub(super) fn worker_stage(
     folder: &V<'_>,
     job: &V<'_>,
     phase: &str,
@@ -156,7 +156,7 @@ fn worker_clean_files(path: &V<'_>, data: &V<'_>, restart: bool, rmtree: &V<'_>)
 }
 
 #[pyfunction]
-fn worker_resume_file(
+pub(super) fn worker_resume_file(
     file: &V<'_>,
     target: &V<'_>,
     remaining: u64,
@@ -208,7 +208,7 @@ fn worker_resume_file(
 // Источник и назначение уже проверены worker_copy_sources. Чтение и запись
 // идут без GIL. Резерв свободного места проверяем заново перед каждым блоком.
 #[pyfunction]
-fn worker_input_file(
+pub(super) fn worker_input_file(
     source: PathBuf,
     target: &V<'_>,
     cancel: PathBuf,

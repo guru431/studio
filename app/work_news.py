@@ -25,15 +25,8 @@ RUNNING = set()
 SLOTS = asyncio.Semaphore(3)
 
 
-def allowed():
-    if not cleaner_route.web_allowed(None):
-        raise HTTPException(409, {"code": "cleaner", "message": cleaner_route.WEB_ONLY})
-
-
-def next_time(uid, hour, *, tomorrow=False):
-    return core.work_next_time(notes.local_now(uid), hour, tomorrow)
-
-
+allowed = core.work_require_web
+next_time = core.work_next_review
 parse = core.work_publication
 
 
@@ -46,9 +39,7 @@ class Topic(BaseModel):
 
 
 async def search_topic(query):
-    allowed()
-    return await web.call("web_search", core.json_encode({"query": query}), None, ["search"],
-                          web_on=lambda: cleaner_route.web_allowed(None))
+    return await execute(core.work_search_topic(query))
 
 
 @router.post("/research")
@@ -57,7 +48,7 @@ async def research(body: Topic, request: Request):
 
 
 async def topic_stories(topic):
-    return core.work_topic(await search_topic(topic), topic)
+    return await execute(core.work_topic_stories(topic))
 
 
 @router.get("/items/{ident}/digests")
@@ -74,8 +65,7 @@ async def refresh(ident: str, request: Request):
     return await run(request.state.user.id, ident, request)
 
 
-def reminders():
-    core.work_reminders(state.DB, notes.local_now, notes.decode, operations.check, notes.notify, HTTPException)
+reminders = core.work_send_reminders
 
 
 async def _daily(ident, uid, revision):

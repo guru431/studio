@@ -16,7 +16,7 @@ type Event<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Retention<'py> = (isize, f64, Obj<'py>, f64, i64);
 
 #[pyfunction]
-fn owner_dashboard<'py>(
+pub(super) fn owner_dashboard<'py>(
     db: &Obj<'py>,
     uid: i64,
     accents: &Obj<'py>,
@@ -63,7 +63,7 @@ fn owner_dashboard<'py>(
 }
 
 #[pyfunction]
-fn login_start<'py>(
+pub(super) fn login_start<'py>(
     db: &Obj<'py>,
     uid: i64,
     device: &Obj<'py>,

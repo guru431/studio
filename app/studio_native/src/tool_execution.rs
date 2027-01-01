@@ -212,7 +212,7 @@ pub(super) fn turn_resume_tools<'py>(
 }
 
 #[pyfunction]
-fn turn_parts_extend(task: &Value<'_>, total: f64, ordinary: f64) -> PyResult<()> {
+pub(super) fn turn_parts_extend(task: &Value<'_>, total: f64, ordinary: f64) -> PyResult<()> {
     if !task.getattr("long")?.is_truthy()? {
         task.setattr("long", true)?;
         let deadline = task.getattr("deadline")?.extract::<f64>()?;

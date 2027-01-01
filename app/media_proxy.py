@@ -10,7 +10,7 @@ import security
 import state
 from media_broker import Proxy
 from media_options import ProxySettings
-from studio_native import core
+from studio_native import core, execute
 
 SERVER_KEY = "media_download_proxy"
 
@@ -23,31 +23,21 @@ def personal_sealed(uid):
     return core.media_saved_proxy(state.DB, uid)
 
 
-def unseal(blob):
-    try:
-        return security.decrypt(blob) if blob else ""
-    except InvalidToken:
-        return ""
+unseal = core.workbench_decode_secret
 
 
 address = core.proxy_address
 
 
 async def read_url(request: Request):
-    try:
-        body = ProxySettings.model_validate_json(await forms.read_body(request, 8192))
-    except ValidationError:
-        raise HTTPException(422, {"code": "media_proxy_url", "message": "Проверьте адрес прокси"}) from None
-    return body.proxy_url
+    return await execute(core.workbench_settings_form(request, False))
 
 
 def youtube_cookies(uid):
     return core.media_read_cookies(state.DB, uid, unseal)
 
 
-def save_youtube_cookies(uid, data):
-    if not core.media_save_cookies(state.DB, uid, data, security.encrypt):
-        raise HTTPException(422, {"code": "cookies", "message": "Нужны cookies YouTube в формате Netscape"})
+save_youtube_cookies = core.workbench_set_cookies
 
 
 def save_server(url):

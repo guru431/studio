@@ -239,15 +239,59 @@ pub(crate) fn personal_project_query<'py>(
     )
 }
 
+enum TreeSource {
+    Callback(Py<PyAny>),
+    Project(Py<PyAny>),
+}
+
 // Ленивая выдача в глубину. Остановка после 300 совпадений не читает оставшиеся ветки проекта.
 #[pyclass(module = "studio_native._core")]
-struct ProjectWalk {
+pub(super) struct ProjectWalk {
     uid: Py<PyAny>,
     initial: Option<(Py<PyAny>, Py<PyAny>)>,
-    children: Py<PyAny>,
+    children: TreeSource,
     visible: Py<PyAny>,
     protected: Py<PyAny>,
     stack: Vec<Py<PyIterator>>,
+}
+
+impl ProjectWalk {
+    pub(super) fn project(
+        py: Python<'_>,
+        uid: Py<PyAny>,
+        pid: Py<PyAny>,
+        parent: Py<PyAny>,
+        prefix: Py<PyAny>,
+    ) -> PyResult<Self> {
+        let app = py.import("chat_project_files")?;
+        Ok(Self {
+            uid,
+            initial: Some((parent, prefix)),
+            children: TreeSource::Project(pid),
+            visible: app.getattr("_visible")?.unbind(),
+            protected: app.getattr("protected_media")?.unbind(),
+            stack: Vec::new(),
+        })
+    }
+
+    fn descend(&mut self, py: Python<'_>, folder: Py<PyAny>, base: Py<PyAny>) -> PyResult<()> {
+        let rows = match &self.children {
+            TreeSource::Callback(call) => call.bind(py).call1((folder, base))?,
+            TreeSource::Project(pid) => {
+                let children = py
+                    .import("chat_project_files")?
+                    .call_method1("_children", (pid, folder))?;
+                crate::project_commands::project_tool_children(
+                    self.uid.bind(py),
+                    &children,
+                    base.bind(py).extract()?,
+                )?
+                .into_any()
+            }
+        };
+        self.stack.push(rows.try_iter()?.unbind());
+        Ok(())
+    }
 }
 
 #[pymethods]
@@ -264,7 +308,7 @@ impl ProjectWalk {
         Self {
             uid,
             initial: Some((parent, prefix)),
-            children,
+            children: TreeSource::Callback(children),
             visible,
             protected,
             stack: Vec::new(),
@@ -274,9 +318,8 @@ impl ProjectWalk {
         slf
     }
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<(Value<'py>, Value<'py>)>> {
-        let children = self.children.bind(py);
-        if let Some(start) = self.initial.take() {
-            self.stack.push(children.call1(start)?.try_iter()?.unbind());
+        if let Some((folder, base)) = self.initial.take() {
+            self.descend(py, folder, base)?;
         }
         while let Some(active) = self.stack.last() {
             let Some(entry) = active.bind(py).clone().next() else {
@@ -285,12 +328,7 @@ impl ProjectWalk {
             };
             let (path, row, mid) = entry?.extract::<(Value<'py>, Value<'py>, Value<'py>)>()?;
             if !mid.is_truthy()? {
-                self.stack.push(
-                    children
-                        .call1((row.get_item("id")?, path))?
-                        .try_iter()?
-                        .unbind(),
-                );
+                self.descend(py, row.get_item("id")?.unbind(), path.unbind())?;
             } else if self
                 .visible
                 .bind(py)

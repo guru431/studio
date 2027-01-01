@@ -243,7 +243,7 @@ pub(super) fn cleaner_commit_route<'py>(
 }
 
 #[pyfunction]
-fn cleaner_rejected_key<'py>(
+pub(super) fn cleaner_rejected_key<'py>(
     db: &Obj<'py>,
     address: &Obj<'py>,
     route: &Obj<'py>,

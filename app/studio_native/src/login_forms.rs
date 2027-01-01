@@ -70,7 +70,7 @@ pub(super) fn login_fields(body: &[u8]) -> (String, String, String) {
 }
 
 #[pyfunction]
-fn login_html(template: &str, login: &str, target: &str) -> String {
+pub(super) fn login_html(template: &str, login: &str, target: &str) -> String {
     let login = login.chars().take(254).collect::<String>();
     page_field(template, "{{login}}", &login).replace("{{next}}", target)
 }

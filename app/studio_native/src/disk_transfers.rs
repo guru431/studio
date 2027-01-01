@@ -22,7 +22,7 @@ pub(super) fn disk_login(login: &Value<'_>, password: &Value<'_>) -> Option<Stri
 }
 
 #[pyfunction]
-fn disk_accounts<'py>(
+pub(super) fn disk_accounts<'py>(
     rows: &Value<'py>,
     credentials: &Value<'py>,
     connection_id: &Value<'py>,
@@ -66,7 +66,10 @@ pub(super) fn disk_duplicate(
 }
 
 #[pyfunction]
-fn disk_settings<'py>(items: &List<'py>, upload_max: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn disk_settings<'py>(
+    items: &List<'py>,
+    upload_max: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let out = obj!(items.py(),"configured"=>!items.is_empty(),"accounts"=>items);
     let key = if upload_max.is_none() {
         "login"

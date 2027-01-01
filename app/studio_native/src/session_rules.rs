@@ -86,7 +86,7 @@ pub(super) fn session_cache(headers: &Obj<'_>, policy: &Obj<'_>) -> PyResult<()>
 }
 
 #[pyfunction]
-fn session_blocks<'py>(
+pub(super) fn session_blocks<'py>(
     request: &Obj<'py>,
     uid: &Obj<'py>,
     digest: &Obj<'py>,
@@ -274,7 +274,7 @@ pub(super) fn session_second_step<'py>(
 }
 
 #[pyfunction]
-fn authenticator_match(
+pub(super) fn authenticator_match(
     secret: &Obj<'_>,
     code: &Obj<'_>,
     now: f64,
@@ -298,7 +298,7 @@ fn authenticator_match(
 }
 
 #[pyfunction]
-fn authenticator_accept<'py>(
+pub(super) fn authenticator_accept<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     code: &str,
@@ -322,7 +322,7 @@ fn authenticator_accept<'py>(
 }
 
 #[pyfunction]
-fn authenticator_attempt<'py>(
+pub(super) fn authenticator_attempt<'py>(
     uid: i64,
     code: &Obj<'py>,
     source: &Obj<'py>,

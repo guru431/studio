@@ -20,7 +20,6 @@
 """
 import asyncio
 import logging
-import shlex
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -69,8 +68,7 @@ def _refuse(ip: str, status: int, code: str, message: str, what: str = "прив
 _devices = core.WorkspaceDevices(HTTPException, _refuse, log, FOREIGN)
 
 
-def _device(request):
-    return core.bridge_device(state.DB, request.headers.get("authorization", ""), "active", security.digest)
+_device = core.installer_device
 
 
 @router.get("/api/agent/rotate")
@@ -90,20 +88,14 @@ async def unenroll(request: Request):
     """Отвязка самим мостом («Отключиться»): ключ устройства — заголовком, как у канала; учётка может быть и
     отключённой — забыть компьютер мост вправе. Дальше — как отзыв из студии: строка прочь, событие `revoke`
     (устройство — «мост»), канал на связи — 4401."""
-    aid = _devices.unenroll(state.DB, request, auth, security.digest, bridge.record)
-    await bridge.drop(aid)
+    await execute(core.installer_remove_device(request, None))
     return Response(status_code=204)
 
 
 @router.get("/api/agent/download")
 async def download(request: Request):
     """Установщик выбранной платформы доступен только вошедшим."""
-    package = _devices.download(request, (AGENT_SETUP, AGENT_MACOS, AGENT_LINUX))
-    if package is None:
-        return await _apk()
-    response = _installer_file(package)
-    log.info("пользователь %d: скачан мост", request.state.user.id)
-    return response
+    return await execute(core.installer_package_request(request, False))
 
 
 @router.get("/api/agent/android-release")
@@ -112,36 +104,21 @@ async def android_release():
 
 
 async def _apk():
-    published = await asyncio.to_thread(agent_release.android_package)
-    if not published:
-        raise HTTPException(404, {"code": "no_agent", "message": "Нет проверенного выпуска для Android"})
-    package, _ = published
-    return FileResponse(package, media_type="application/vnd.android.package-archive",
-                        filename=agent_release.APK.name, headers={"Cache-Control": "no-store"})
+    return await execute(core.installer_android_file())
 
 
-def _installer_file(package: Path) -> FileResponse:
-    return FileResponse(package, media_type="application/octet-stream",
-                        filename=package.name,
-                        headers={"Cache-Control": "private, no-cache"})
+_installer_file = core.installer_response
 
 
 @router.post("/api/agents/linux-install")
 async def linux_install_command(request: Request):
-    command = core.bridge_install_command(request.state.digest, clock.NOW(), state.CFG.origin,
-                                          LINUX_INSTALL_PATH, security.encrypt, shlex.quote)
-    return {"command": command}
+    return core.installer_linux_command(request)
 
 
 @router.get(LINUX_INSTALL_PATH)
 async def linux_install_download(request: Request):
     """Пропуск привязан к выдавшей сессии. В заголовке запроса нет cookie или ключа устройства."""
-    _devices.linux_installer(state.DB, request, (clock.NOW(), INSTALL_TTL),
-                             (security.decrypt, email_accounts.has_email, lock_policy.locked, InvalidToken),
-                             auth, AGENT_LINUX)
-    response = _installer_file(AGENT_LINUX)
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    return core.installer_linux_file(request)
 
 
 @router.get("/api/agents")
@@ -157,11 +134,7 @@ async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> 
 @router.get("/api/agent/package")
 async def update_package(request: Request):
     """Загрузка самим мостом: только действующий ключ устройства активной учётки."""
-    selected = _devices.update(request, _device, auth, (AGENT_ZIP, AGENT_MACOS, AGENT_ANTIGRAVITY))
-    if selected is None:
-        return await _apk()
-    package, mime = selected
-    return FileResponse(package, media_type=mime, headers={"Cache-Control": "no-store"})
+    return await execute(core.installer_package_request(request, True))
 
 
 @router.get("/api/agents/events")
@@ -173,8 +146,7 @@ async def list_events(request: Request, before: int | None = None, kinds: str | 
 
 @router.delete("/api/agents/{aid}")
 async def revoke(request: Request, aid: int):
-    _devices.revoke(state.DB, request, aid, bridge, auth.client_ip)
-    await bridge.drop(aid)
+    await execute(core.installer_remove_device(request, aid))
     return Response(status_code=204)
 
 

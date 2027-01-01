@@ -230,7 +230,7 @@ fn chat_turn_specs(
 }
 
 #[pyfunction]
-fn chat_stream_context(task: Value) -> Task {
+pub(crate) fn chat_stream_context(task: Value) -> Task {
     Task::new(move |io| async move {
         let found = Python::attach(|py| PyList::empty(py).unbind());
         let messages = io.wait(|py| {
@@ -390,7 +390,7 @@ fn scanned_context<'py>(task: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn chat_await_scans(task: Value) -> Task {
+pub(crate) fn chat_await_scans(task: Value) -> Task {
     Task::new(move |io| async move {
         let ready = match wait_scans(&io, &task).await {
             Err(err)

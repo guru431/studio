@@ -46,15 +46,7 @@ class PreviewError(Exception):
 
 
 async def convert(data: bytes, suffix: str, target=".pdf") -> bytes:
-    root = media_spool.root()
-    header = core.office_request(suffix, target, len(data), PAIRS, LIMIT)
-    if root is None or header is None:
-        raise PreviewError()
-    try:
-        async with asyncio.timeout(TIMEOUT + 5):
-            return await execute(core.office_send_worker(str(root / SOCKET), header, data))
-    except (OSError, EOFError, NotImplementedError):
-        raise PreviewError() from None
+    return await execute(core.office_convert_request(data, suffix, target))
 
 
 async def render(data, suffix, binary, target=".pdf"):

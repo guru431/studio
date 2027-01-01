@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 from claude_code import _BridgeJSON, _refuse, ask, own_agent, require_capability
 from code_transport import REMOTE
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/code/agents/{aid}/desktop", default_response_class=_BridgeJSON)
 IMAGE_MAX = 700 * 1024  # символов base64, как в native-модуле; всегда один кадр на запрос
@@ -99,45 +99,34 @@ class Clipboard(Control):
 
 
 async def call(request, aid, op, **values):
-    command = REMOTE.desktop_request(request, aid, op, values, (own_agent, require_capability))
-    return await ask(request, aid, command, **values)
+    return await execute(core.workspace_desktop_call(request, aid, op, values))
 
 
 @router.get("")
 async def status(aid: int, request: Request):
-    data = await call(request, aid, "status")
-    return REMOTE.desktop_status(data)
+    return await execute(core.workspace_desktop_action(request, aid, "status", None))
 
 
 @router.post("/start")
 async def start(aid: int, body: Empty, request: Request):
-    data = await call(request, aid, "start")
-    result, status_code = REMOTE.desktop_open(data, own_agent(request, aid))
-    return _BridgeJSON(result, status_code=status_code) if status_code == 202 else result
+    return await execute(core.workspace_desktop_action(request, aid, "start", None))
 
 
 @router.post("/frame")
 async def frame(aid: int, body: Frame, request: Request):
-    # Старые мосты принимают только control/monitor и сохраняют прежний предел 1600 px.
-    data = await call(request, aid, "frame", **body.model_dump(exclude_defaults=True))
-    result = REMOTE.desktop_frame(data, own_agent(request, aid), body, IMAGE_MAX)
-    return _BridgeJSON(result, headers={"Cache-Control": "no-store"})
+    return await execute(core.workspace_desktop_action(request, aid, "frame", body))
 
 
 @router.post("/input", status_code=204)
 async def input_events(aid: int, body: Input, request: Request):
-    data = core.device_desktop_input(request, aid, body, (own_agent, require_capability, _refuse))
-    await call(request, aid, "input", **data)
-    return Response(status_code=204)
+    return await execute(core.workspace_desktop_action(request, aid, "input", body))
 
 
 @router.post("/clipboard")
 async def clipboard(aid: int, body: Clipboard, request: Request):
-    data = await call(request, aid, "clipboard", **body.model_dump())
-    return REMOTE.desktop_clipboard(data, CLIPBOARD_MAX)
+    return await execute(core.workspace_desktop_action(request, aid, "clipboard", body))
 
 
 @router.post("/stop", status_code=204)
 async def stop(aid: int, body: Control, request: Request):
-    await call(request, aid, "stop", **body.model_dump())
-    return Response(status_code=204)
+    return await execute(core.workspace_desktop_action(request, aid, "stop", body))

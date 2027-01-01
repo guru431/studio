@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 import clock
 import forms
-import state
 from studio_native import core, execute
 
 log = logging.getLogger("studio")
@@ -43,22 +42,19 @@ class PresetIn(BaseModel):
     params: ParamsIn
 
 
-def items(uid, section):
-    return core.provider_saved_presets(state.DB, uid, section)
+items = core.chat_preset_items
 
 
-def save(uid, section, name, values):
-    # Без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой.
-    return core.chat_preset_save(uid, section, name, values)
+# Без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой.
+save = core.chat_put_preset
 
 
-def remove(uid, section, preset_id):
-    return core.chat_preset_remove(uid, section, preset_id)
+remove = core.chat_drop_preset
 
 
 @router.get("")
 async def list_presets(request: Request):
-    return {"items": items(request.state.user.id, SECTION)}
+    return core.chat_preset_rows(request)
 
 
 @router.post("", status_code=201)
@@ -68,4 +64,4 @@ async def save_preset(request: Request):
 
 @router.delete("/{preset_id}", status_code=204)
 async def delete_preset(preset_id: str, request: Request):
-    return remove(request.state.user.id, SECTION, preset_id)
+    return core.chat_preset_delete(request, preset_id)

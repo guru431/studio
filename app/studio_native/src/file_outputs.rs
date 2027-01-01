@@ -6,7 +6,7 @@ use crate::layout_editor::{fill_nodes, filled_document};
 use crate::office::{sheet_plan, slide_plan};
 use crate::office_packages::{checked, office_sheet, office_slides};
 use crate::revisions::revision_xml;
-use crate::subtitles::{readability, reflow_subtitles};
+use crate::subtitles::{readability, reflow_subtitles, subtitle_cues};
 use crate::templates::merge_name;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -19,6 +19,48 @@ fn save<'py>(document: &Value<'py>) -> PyResult<Value<'py>> {
     let output = document.py().import("io")?.call_method0("BytesIO")?;
     document.call_method1("save", (&output,))?;
     output.call_method0("getvalue")
+}
+
+#[pyfunction]
+fn document_cues<'py>(py: Python<'py>, text: &str, vtt: bool) -> PyResult<Value<'py>> {
+    let result = subtitle_cues(text, vtt, &py.import("html")?.getattr("unescape")?);
+    let cues = checked(result, &py.import("documents")?.getattr("DocumentError")?)?;
+    Ok(PyList::new(py, cues)?.into_any())
+}
+
+#[pyfunction]
+fn document_vtt(py: Python<'_>, text: &str) -> PyResult<String> {
+    let result = vtt_to_srt(text, &py.import("html")?.getattr("unescape")?);
+    checked(result, &py.import("documents")?.getattr("DocumentError")?)
+}
+
+#[pyfunction]
+fn document_readability(
+    py: Python<'_>,
+    text: &str,
+) -> PyResult<std::collections::HashMap<&'static str, usize>> {
+    let result = readability(text, &py.import("html")?.getattr("unescape")?);
+    checked(result, &py.import("documents")?.getattr("DocumentError")?)
+}
+
+#[pyfunction]
+#[pyo3(signature=(text, width=42, *, vtt=false, reflow=false))]
+fn document_subtitles(
+    py: Python<'_>,
+    text: &str,
+    width: i64,
+    vtt: bool,
+    reflow: bool,
+) -> PyResult<String> {
+    let result = reflow_subtitles(
+        text,
+        width,
+        vtt,
+        reflow,
+        &py.import("html")?.getattr("unescape")?,
+        &py.import("textwrap")?.getattr("wrap")?,
+    );
+    checked(result, &py.import("documents")?.getattr("DocumentError")?)
 }
 
 #[pyfunction]
@@ -130,6 +172,23 @@ impl TemplateWriter {
             body,
         )
     }
+}
+
+#[pyfunction]
+#[pyo3(signature=(data, fields, *, preview=false))]
+fn office_fill_template<'py>(
+    data: &Value<'py>,
+    fields: Py<PyDict>,
+    preview: bool,
+) -> PyResult<Value<'py>> {
+    let py = data.py();
+    let app = py.import("document_layout")?;
+    let writer = Bound::new(py, TemplateWriter::new(py, fields, preview)?)?;
+    let body = app.call_method1("office", (data, ".docx", &writer))?;
+    checked(
+        writer.try_borrow()?.finish(&body),
+        &app.getattr("documents")?.getattr("DocumentError")?,
+    )
 }
 
 // Не держим распакованные документы всей рассылки одновременно.
@@ -341,6 +400,10 @@ fn isolated_python_packet<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(document_cues, m)?)?;
+    m.add_function(wrap_pyfunction!(document_vtt, m)?)?;
+    m.add_function(wrap_pyfunction!(document_readability, m)?)?;
+    m.add_function(wrap_pyfunction!(document_subtitles, m)?)?;
     m.add_function(wrap_pyfunction!(office_workbook, m)?)?;
     m.add_function(wrap_pyfunction!(office_presentation, m)?)?;
     m.add_function(wrap_pyfunction!(office_revisions, m)?)?;
@@ -352,6 +415,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(isolated_python_packet, m)?)?;
     m.add_function(wrap_pyfunction!(isolated_python_job, m)?)?;
     m.add_class::<TemplateWriter>()?;
+    m.add_function(wrap_pyfunction!(office_fill_template, m)?)?;
     m.add_class::<TemplateMerge>()?;
     Ok(())
 }

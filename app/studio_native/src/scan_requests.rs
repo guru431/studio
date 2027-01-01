@@ -432,7 +432,7 @@ pub(super) fn scan_check_target(job: &Obj<'_>, session: Option<&Obj<'_>>) -> PyR
 }
 
 #[pyfunction]
-fn scan_upload_error<'py>(error: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_upload_error<'py>(error: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = error.py();
     let app = py.import("ocr")?;
     let (status, code) = if error.is_instance(&app.getattr("_Range")?)? {

@@ -25,9 +25,7 @@ class CleanerOidc:
     signing_key: RSAPrivateKey = field(repr=False)
 
 
-def _cleaner_oidc(origin: str) -> CleanerOidc | None:
-    return core.service_oidc_config(os.environ, OIDC_ENV, origin, urlsplit, CleanerOidc,
-                                    (b64decode, load_pem_private_key, UnsupportedAlgorithm, RSAPrivateKey))
+_cleaner_oidc = core.studio_cleaner_oidc
 
 
 @dataclass(frozen=True)
@@ -49,12 +47,5 @@ class Config:
         return self.db_path.parent / "tmp"
 
 
-def _validate_key(key: str) -> None:
-    try:
-        Fernet(key)
-    except (ValueError, TypeError):
-        raise RuntimeError("STUDIO_DATA_KEY — не ключ Fernet (32 байта в base64url)") from None
-
-
-def load() -> Config:
-    return core.service_configuration(os.environ, REQUIRED, _validate_key, Path, Config, _cleaner_oidc)
+_validate_key = core.studio_data_key_check
+load = core.studio_configuration

@@ -270,7 +270,7 @@ fn bridge_metadata_request<'py>(
 }
 
 #[pyfunction]
-fn bridge_metadata_access<'py>(
+pub(super) fn bridge_metadata_access<'py>(
     request: &Obj<'py>,
     aid: i64,
     links: &Dict<'py>,

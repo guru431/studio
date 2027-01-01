@@ -64,14 +64,8 @@ log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/trash")
 
 
-def forward() -> None:
-    """Вернуть включённые до отката защищённые MCP при запуске версии с их защитой."""
-    row = core.service_setting(state.DB, ROLLBACK_MCP_KEY)
-    if row is None:
-        return
-    with state.transaction(nested=False):
-        changed = core.recycle_reactivate(state.DB, ROLLBACK_MCP_KEY, row["value"])
-    log.info("корзина: после отката возвращено защищённых MCP %d", changed)
+#: Вернуть включённые до отката защищённые MCP при запуске версии с их защитой.
+forward = core.trash_forward
 
 
 @dataclass(frozen=True)
@@ -101,30 +95,22 @@ HEAD = 80                                         # знаков текста з
 KINDS: dict[str, Kind] = core.recycle_catalog(Kind)
 
 
-def _kind(name: str) -> Kind:
-    return core.recycle_kind(KINDS, name, HTTPException, GONE)
+_kind = core.trash_kind
 
-
-def _members(kind: Kind, uid: int, item_id: str, live: str = "") -> list[str]:
-    """id строк записи корзины `item_id`: она сама, а у вида с `group` — все строки её группы (тот же столбец группы
-    и та же отметка `deleted`). Чужая, не в корзине или часть записи другого вида (`Kind.part`) — []."""
-    return core.recycle_members(state.DB, kind, uid, item_id, live)
+#: id строк записи корзины `item_id`: она сама, а у вида с `group` — все строки её группы (тот же столбец группы
+#: и та же отметка `deleted`). Чужая, не в корзине или часть записи другого вида (`Kind.part`) — [].
+_members = core.trash_members
 
 
 @router.get("")
 async def list_trash(request: Request, details: bool = False):
     """Группа (`Kind.group`) — одна строка: id и название первой записи, объём — всех."""
-    hidden = lock_policy.hidden(request.state.digest)
-    return core.recycle_page(state.DB, request.state.user.id, hidden, KINDS, HEAD, details, TRASH_SEC)
+    return core.trash_list(request, details)
 
 
 @router.post("/{kind}/{item_id}/restore", status_code=204)
 async def restore(kind: str, item_id: str, request: Request):
-    uid, found = request.state.user.id, _kind(kind)
-    count = core.recycle_restore_item(state.DB, uid, kind, found, item_id,
-                                      (operations.check, _members, chat_projects.access, search.reindex_item),
-                                      (HTTPException, GONE))
-    log.info("корзина: %s %s возвращено, строк %d", kind, item_id[:8], count)
+    core.trash_restore(request, kind, item_id)
     return Response(status_code=204)
 
 
@@ -157,28 +143,18 @@ FAILED = core.RECYCLE_FAILED
 FAILED_SECTIONS = {KINDS[table].section: table for table in FAILED}
 
 
-def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
-    """`heaviest` — без разделов, закрытых блокировкой (названия — содержимое); медиа диалога — в весе диалога."""
-    return core.recycle_usage(state.DB, user_id, hidden, KINDS, FAILED, (images.MCP_PHOTOS, videos.MCP_VIDEOS),
-                              (HEAD, HEAVIEST))
+#: `heaviest` — без разделов, закрытых блокировкой (названия — содержимое); медиа диалога — в весе диалога.
+storage = core.trash_storage
 
-
-def move_failed(user_id: int, sections: list[str]) -> int:
-    """Неудачные и отменённые записи разделов без содержимого (FAILED) — в корзину (кончившиеся: идущих среди них
-    нет). Итог — сколько."""
-    moved = core.recycle_move_failed(state.DB, user_id, sections, FAILED_SECTIONS, FAILED, clock.NOW())
-    log.info("пользователь %d: неудачные в корзину — %d", user_id, moved)
-    return moved
+#: Неудачные и отменённые записи разделов без содержимого (FAILED) — в корзину (кончившиеся: идущих среди них
+#: нет). Итог — сколько.
+move_failed = core.trash_move_failed
 
 
 # ---- уборка ---------------------------------------------------------------------
 
-def last_purge() -> "dict | None":
-    return core.cleanup_report(state.DB, PURGE_KEY)
-
-
-def purge_due_now() -> bool:
-    return core.cleanup_due(last_purge(), clock.NOW, PURGE_EVERY_SEC)
+last_purge = core.trash_last_purge
+purge_due_now = core.trash_due
 
 
 async def purge_expired() -> int:

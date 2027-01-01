@@ -181,7 +181,7 @@ fn chat_read_summary<'py>(request: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Bound
 }
 
 #[pyfunction]
-fn chat_turn_receipt<'py>(
+pub(crate) fn chat_turn_receipt<'py>(
     chat: &Obj<'py>,
     id: &Obj<'py>,
     body: &Obj<'py>,

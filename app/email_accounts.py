@@ -18,7 +18,6 @@ import auth
 import clock
 import db
 import security
-import site_https
 import security_log
 import state
 from studio_native import core, execute
@@ -45,10 +44,7 @@ BAD_EMAIL = "Укажите корректный адрес электронно
 
 
 def email_address(value: str) -> str:
-    address = core.email_address(value)
-    if address is None:
-        raise BadEmail(BAD_EMAIL)
-    return address
+    return core.mail_checked_address(value)
 
 
 class InviteIn(BaseModel):
@@ -85,124 +81,63 @@ class NoticeIn(BaseModel):
     enabled: bool
 
 
-def has_email(uid: int) -> bool:
-    row = core.mail_recipient(state.DB, uid)
-    return bool(row and row[0])
+has_email = core.mail_has_address
 
 
 LIMITS_PRUNED_AT = float("-inf")
 
 
-def throttle(scope: str, value: str, maximum: int, seconds: int, cost: int = 1) -> None:
-    """Попытка резервируется до await; паузы переживают перезапуск службы."""
-    global LIMITS_PRUNED_AT
-    now = clock.NOW()
-    key = security.digest(scope + ":" + value)
-    LIMITS_PRUNED_AT, allowed = core.mail_reserve(state.DB, now, LIMITS_PRUNED_AT, key, cost, seconds, maximum)
-    if not allowed:
-        raise HTTPException(429, {"code": "locked", "message": "Слишком много запросов. Попробуйте позже."})
+#: Попытка резервируется до await; паузы переживают перезапуск службы.
+throttle = core.mail_throttle
 
+#: Вернуть попытку `throttle`: письмо не ушло (отказ SMTP) — пауза не копится, пока почта лежит.
+refund = core.mail_return_attempt
+limit_recipients = core.mail_recipient_limits
 
-def refund(scope: str, value: str) -> None:
-    """Вернуть попытку `throttle`: письмо не ушло (отказ SMTP) — пауза не копится, пока почта лежит."""
-    core.mail_refund(state.DB, security.digest(scope + ":" + value))
-
-
-def limit_recipients(request, count=1):
-    throttle("recipient-user", str(request.state.user.id), 100, 900, count)
-    throttle("recipient-ip", auth.client_ip(request), 300, 900, count)
-
-
-def mail_ready() -> None:
-    """Ненастроенная почта — отказ до пауз (как у приглашений): попытка не тратится. Слова — общие, как у `send`."""
-    if not account_mail.configured(account_mail.settings()):
-        raise HTTPException(503, {"code": "smtp_unset", "message": account_mail.FAILED_MESSAGE})
-
-
-def new_token(uid: int, kind: str, email: str, seconds: int, *, code: str | None = None, next_: str = "") -> str:
-    token = core.mail_issue(state.DB, uid, kind, email, (clock.NOW(), seconds),
-                            lambda password: core.mail_token_values(password, kind, code, security, hmac),
-                            lambda: auth.login_target(next_))
-    if token is None:
-        raise invalid_token()
-    return token
+#: Ненастроенная почта — отказ до пауз (как у приглашений): попытка не тратится. Слова — общие, как у `send`.
+mail_ready = core.mail_require_transport
+new_token = core.mail_new_token
 
 
 def invalid_token() -> HTTPException:
     return HTTPException(400, {"code": "expired", "message": "Ссылка или код недействительны. Запросите новые."})
 
 
-def token_row(token: str, kind: str):
-    import totp
-    row = core.mail_token_lookup(state.DB, token, kind, clock.NOW, CODE_ATTEMPTS, security.digest, totp.enabled)
-    if row is None:
-        raise invalid_token()
-    return row
+token_row = core.mail_token_row
+delete_token = core.mail_delete_token
 
-
-def delete_token(token: str) -> None:
-    core.mail_consume(state.DB, security.digest(token))
-
-
-def reserve_code_attempt(digest: str) -> int:
-    """Возвращает оставшееся число попыток после атомарного списания одной."""
-    left = core.mail_code_attempt(state.DB, digest, CODE_ATTEMPTS, clock.NOW())
-    if left is None:
-        raise invalid_token()
-    return left
+#: Возвращает оставшееся число попыток после атомарного списания одной.
+reserve_code_attempt = core.mail_use_attempt
 
 
 async def public_data(request: Request) -> dict:
-    if auth.foreign_origin(request):
-        raise HTTPException(403, {"code": "origin", "message": "Запрос пришёл с чужого сайта"})
-    return core.mail_read_form(await auth.small_body(request, auth.LOGIN_BODY_MAX), HTTPException)
+    return await execute(core.mail_public_form(request))
 
 
-def link(kind: str, token: str, origin: str | None = None) -> str:
-    return (origin or state.CFG.origin.rstrip("/")) + "/account/" + kind + "#" + token
-
-
-def mail_link(kind: str, token: str, requested_origin: str | None) -> str:
-    return link(kind, token, site_https.origin() or requested_origin)
+link = core.mail_account_link
+mail_link = core.mail_current_link
 
 
 async def login_code(uid: int, request: Request, next_: str, kind: str = "login") -> str:
     return await execute(core.mail_login_code(uid, request, next_, kind))
 
 
-def _verify_code(row, token, code, kind, ip):
-    hooks = reserve_code_attempt, security, hmac, security_log.record
-    core.mail_verify_attempt(state.DB, row, token, code, (kind, ip), hooks, (HTTPException, invalid_token))
-
-
-def check_code(token: str, code: str, kind: str = "login", *, ip: str | None = None):
-    row = token_row(token, kind)
-    _verify_code(row, token, code, kind, ip)
-    return row
-
-
-def bridge_code(uid: int, code: str, *, ip: str | None = None) -> None:
-    row = core.mail_bridge_record(state.DB, uid, clock.NOW, CODE_ATTEMPTS, security.digest)
-    if row is None:
-        raise invalid_token()
-    _verify_code(row, None, code, "bridge", ip)
+_verify_code = core.mail_confirm_code
+check_code = core.mail_check_login_code
+bridge_code = core.mail_check_bridge_code
 
 
 @router.api_route("/account/{screen}", methods=["GET", "HEAD"])
 async def account_page(screen: str):
-    if screen not in ("invite", "forgot", "reset", "code", "totp", "email", "verify"):
-        raise HTTPException(404)
-    return HTMLResponse(auth.page("account.html"), headers=PUBLIC_HEADERS)
+    return core.mail_account_page(screen)
 
 
-def invitation(row) -> dict:
-    return core.mail_invitation(row, clock.NOW)
+invitation = core.mail_invitation_info
 
 
 @router.get("/api/admin/invitations", dependencies=[Depends(auth.require_admin)])
 async def invitations():
-    rows = core.mail_invitation_rows(state.DB)
-    return {"items": core.mail_invitations(rows, clock.NOW)}
+    return core.mail_list_invites()
 
 
 @router.post("/api/admin/invitations", status_code=201)
@@ -214,9 +149,8 @@ async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(au
                     headers={"Cache-Control": "no-store"})
 
 
-def invite_links(token: str) -> list[str]:
-    """Ссылка приглашения и, если задан, та же на другой адрес — для письма и для показа администратору."""
-    return core.mail_invite_links(token, site_https.origin(), state.CFG.origin, state.CFG.alternate_origin)
+#: Ссылка приглашения и, если задан, та же на другой адрес — для письма и для показа администратору.
+invite_links = core.mail_invitation_links
 
 
 @router.post("/api/admin/smtp/test")
@@ -227,18 +161,14 @@ async def smtp_test(admin: auth.User = Depends(auth.require_admin)):
 
 @router.patch("/api/admin/invitations/{iid}", dependencies=[Depends(auth.require_admin)])
 async def comment(iid: str, body: CommentIn):
-    row = core.invite_comment(state.DB, iid, body.comment)
-    if row is None:
-        raise HTTPException(404)
-    return invitation(row)
+    return core.mail_edit_invite(iid, body)
 
 
 @router.delete("/api/admin/invitations/{iid}", dependencies=[Depends(auth.require_admin)], status_code=204)
 async def revoke(iid: str):
     """Ожидающее приглашение отзывается (ссылка гаснет, строка — «Отозвано»); отозванное, просроченное,
     неотправленное и принятое удалённой учёткой — удаляется вместе с адресом и комментарием. Живой учётки — 409."""
-    if not core.invite_revoke(state.DB, iid, clock.NOW()):
-        raise HTTPException(409, {"code": "accepted", "message": "Приглашение уже принято или удалено"})
+    core.mail_revoke_invite(iid)
     return Response(status_code=204)
 
 
@@ -252,16 +182,9 @@ async def show_link(iid: str, body: PasswordIn, request: Request, admin: auth.Us
     return Response(core.json_encode(result), media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
-def revoke_invited_by(uid: int) -> None:
-    """Ожидающие приглашения держатся на правах пригласившего: разжалование, отключение и удаление их отзывают."""
-    core.mail_cancel_invitations(state.DB, clock.NOW(), uid)
-
-
-def invite_row(token: str):
-    row = core.mail_active_invitation(state.DB, security.digest(token), clock.NOW())
-    if row is None:
-        raise invalid_token()
-    return row
+#: Ожидающие приглашения держатся на правах пригласившего: разжалование, отключение и удаление их отзывают.
+revoke_invited_by = core.mail_revoke_by
+invite_row = core.mail_invitation_row
 
 
 @router.post("/account/invite/check")
@@ -299,8 +222,7 @@ async def complete_login(request: Request):
     return await execute(core.mail_complete_login(request))
 
 
-def finish_challenge(request: Request, row) -> Response:
-    return core.mail_finish_challenge(request, row, CHALLENGE_COOKIE, auth.finish_login)
+finish_challenge = core.mail_end_challenge
 
 
 def challenge_cookie(response: Response, token: str) -> None:
@@ -338,17 +260,13 @@ async def email_codes(body: CodesIn, request: Request):
 @router.put("/api/me/login-notice")
 async def set_login_notice(body: NoticeIn, request: Request):
     """«Письмо о входе с нового устройства» (по умолчанию включено)."""
-    core.mail_set_notice(state.DB, int(body.enabled), request.state.user.id)
-    return {"enabled": body.enabled}
+    return core.mail_update_notice(request, body.enabled)
 
 
-def notice_due(uid: int, device: str | None, browser: str | None, ip: str) -> bool:
-    """Слать ли письмо о входе: опция включена, почта есть и SMTP настроен (иначе молча нет), у учётки были входы за
-    LOGIN_NOTICE_SEC (самый первый вход — сам владелец), и ни один из них не совпал видом устройства, браузером без
-    версии и адресом. Входы до выпуска браузера не помнят (`detail` NULL) — совпадают с любым."""
-    return core.mail_notice_due(state.DB, uid, device, browser, ip,
-                                lambda: account_mail.configured(account_mail.settings()),
-                                lambda: clock.NOW() - LOGIN_NOTICE_SEC)
+#: Слать ли письмо о входе: опция включена, почта есть и SMTP настроен (иначе молча нет), у учётки были входы за
+#: LOGIN_NOTICE_SEC (самый первый вход — сам владелец), и ни один из них не совпал видом устройства, браузером без
+#: версии и адресом. Входы до выпуска браузера не помнят (`detail` NULL) — совпадают с любым.
+notice_due = core.mail_should_notify
 
 
 async def login_notice(uid: int, when: float, device: str | None, browser: str | None, system: str | None,

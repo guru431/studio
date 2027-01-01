@@ -10,7 +10,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn archive_settings<'py>(
+pub(super) fn archive_settings<'py>(
     db: &Obj<'py>,
     user_id: i64,
     list_memory: &Obj<'py>,
@@ -65,7 +65,7 @@ fn archive_settings<'py>(
 }
 
 #[pyfunction]
-fn archive_chat<'py>(
+pub(super) fn archive_chat<'py>(
     db: &Obj<'py>,
     user_id: i64,
     chat_id: &Obj<'py>,

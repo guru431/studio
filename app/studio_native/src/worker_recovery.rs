@@ -248,7 +248,10 @@ pub(super) fn library_measure<'py>(prepared: &Dict<'py>) -> PyResult<Dict<'py>> 
 }
 
 #[pyfunction]
-fn worker_archive_files<'py>(path: &Value<'py>, contents: &Dict<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn worker_archive_files<'py>(
+    path: &Value<'py>,
+    contents: &Dict<'py>,
+) -> PyResult<Dict<'py>> {
     let py = path.py();
     let archives = PyDict::new(py);
     let kwargs = obj!(py, "encoding" => "utf-8");

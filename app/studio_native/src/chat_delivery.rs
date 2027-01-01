@@ -600,7 +600,13 @@ fn chat_create_turn(chat: Value, body: Value, request: Value) -> Task {
 /// Идемпотентная доставка прямого ответа. После записи файлов другая вкладка
 /// уже могла сохранить тот же ответ, тогда достаточно сверить содержимое.
 #[pyfunction]
-fn chat_put_answer(chat: Value, message: Value, body: Value, request: Value, guard: Value) -> Task {
+pub(super) fn chat_put_answer(
+    chat: Value,
+    message: Value,
+    body: Value,
+    request: Value,
+    guard: Value,
+) -> Task {
     Task::new(move |io| async move {
         let pending = Python::attach(|py| -> PyResult<_> {
             let uid = request

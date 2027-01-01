@@ -18,7 +18,7 @@ fn execute<'py>(db: &Obj<'py>, query: Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_invalidate_summary<'py>(
+pub(super) fn dialog_invalidate_summary<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     created: &Obj<'py>,
@@ -241,7 +241,7 @@ pub(super) fn checked_receipt<'py>(
 }
 
 #[pyfunction]
-fn dialog_finalize<'py>(
+pub(super) fn dialog_finalize<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     mid: &Obj<'py>,
@@ -278,7 +278,7 @@ pub(crate) fn dialog_stream_limit<'py>(
 }
 
 #[pyfunction]
-fn dialog_stop_unstarted<'py>(
+pub(super) fn dialog_stop_unstarted<'py>(
     db: &Obj<'py>,
     chats: &Obj<'py>,
     message_id: &Obj<'py>,

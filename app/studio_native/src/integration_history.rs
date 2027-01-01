@@ -76,7 +76,7 @@ async fn status(io: &Io, session: &Value, section: Value, jid: Value) -> PyResul
 }
 
 #[pyfunction]
-fn mcp_section_status(session: Value, section: Value, jid: Value) -> Task {
+pub(crate) fn mcp_section_status(session: Value, section: Value, jid: Value) -> Task {
     Task::new(move |io| async move {
         let reply = status(&io, &session, section, jid).await;
         close(&io, &session, reply).await

@@ -57,7 +57,7 @@ pub(super) fn provider_remove_preset<'py>(
 }
 
 #[pyfunction]
-fn linked_section_rows<'py>(
+pub(super) fn linked_section_rows<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     connection: &Obj<'py>,
@@ -83,7 +83,11 @@ pub(super) fn linked_model_options<'py>(
 }
 
 #[pyfunction]
-fn linked_default<'py>(db: &Obj<'py>, uid: &Obj<'py>, section: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn linked_default<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    section: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT connection_id, model FROM section_defaults WHERE user_id = ? AND section = \
         ?",

@@ -13,7 +13,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn knowledge_setting<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn knowledge_setting<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
     let row = db.one("SELECT value FROM settings WHERE key = ?", (key,))?;
     if row.is_none() {
         return Ok(None);
@@ -27,7 +27,7 @@ fn knowledge_setting<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<Option<Obj<
 }
 
 #[pyfunction]
-fn knowledge_attachment_private<'py>(
+pub(super) fn knowledge_attachment_private<'py>(
     db: &Obj<'py>,
     doc: &Obj<'py>,
     routed: &Obj<'py>,
@@ -44,7 +44,7 @@ fn knowledge_attachment_private<'py>(
 }
 
 #[pyfunction]
-fn knowledge_shared_catalog<'py>(db: &Obj<'py>) -> PyResult<List<'py>> {
+pub(super) fn knowledge_shared_catalog<'py>(db: &Obj<'py>) -> PyResult<List<'py>> {
     let rows=db.run("SELECT * FROM knowledge_bases WHERE user_id IS NULL AND deleted IS NULL ORDER BY created, rowid",())?;
     knowledge_catalog(db, &rows, true)
 }
@@ -60,7 +60,7 @@ pub(crate) fn knowledge_attachment_index<'py>(
 }
 
 #[pyfunction]
-fn knowledge_document_start<'py>(
+pub(super) fn knowledge_document_start<'py>(
     db: &Obj<'py>,
     doc: &str,
     name: &Obj<'py>,
@@ -75,7 +75,11 @@ fn knowledge_document_start<'py>(
 }
 
 #[pyfunction]
-fn knowledge_attachment_heads<'py>(db: &Obj<'py>, ids: &List<'py>, k: i64) -> PyResult<Dict<'py>> {
+pub(super) fn knowledge_attachment_heads<'py>(
+    db: &Obj<'py>,
+    ids: &List<'py>,
+    k: i64,
+) -> PyResult<Dict<'py>> {
     let out = PyDict::new(db.py());
     if ids.is_empty() {
         return Ok(out);
@@ -167,7 +171,7 @@ pub(super) fn knowledge_attachment_doc<'py>(
 }
 
 #[pyfunction]
-fn knowledge_adopt<'py>(
+pub(super) fn knowledge_adopt<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     attachment: &Obj<'py>,
@@ -192,7 +196,7 @@ fn knowledge_adopt<'py>(
 }
 
 #[pyfunction]
-fn knowledge_release_docs<'py>(db: &Obj<'py>, ids: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn knowledge_release_docs<'py>(db: &Obj<'py>, ids: &Obj<'py>) -> PyResult<i64> {
     db.run(
         "DELETE FROM kb_documents WHERE attachment_id IN (SELECT value FROM json_each(?))",
         (ids,),
@@ -302,7 +306,7 @@ fn knowledge_active_chat<'py>(
 }
 
 #[pyfunction]
-fn knowledge_replace_bases<'py>(
+pub(super) fn knowledge_replace_bases<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

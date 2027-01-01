@@ -86,7 +86,7 @@ GALLERY_FEEDS = {"images": images.MCP_PHOTOS, "videos": videos.MCP_VIDEOS}
 #: не знает и ссылку не открывает; `item_id` — "<owui_accounts.id>:<id чата>"
 OWUI = "owui"
 #: вид записи ссылки → раздел (блокировка, «Доступы и ссылки», журнал)
-SECTIONS = {kind: section for kind, (section, _) in ITEMS.items()} | {OWUI: "owui"}
+SECTIONS = core.chat_share_sections(ITEMS, OWUI)
 
 
 async def public_guard(request: Request, call_next):
@@ -128,74 +128,44 @@ class FileIn(ReadIn):
     file: str = Field(pattern=r"^[0-9a-f]{32}$", max_length=32)
 
 
-def _refuse(status=404, code="share_gone", message="ссылка недоступна или отключена"):
-    return HTTPException(status, {"code": code, "message": message}, headers=PUBLIC_HEADERS)
+_refuse = core.chat_share_refusal
 
 
-def _gone():
-    """«Обновить снимок» без ссылки: её отключили или она истекла — создать новую."""
-    raise _refuse(404, "share_gone", "ссылка отключена или истекла — создайте новую")
+# «Обновить снимок» без ссылки: её отключили или она истекла — создать новую.
+_gone = core.chat_share_missing
 
 
-def _owner_open(request: Request, section: str) -> None:
-    core.dialog_share_owner(request, section, auth, lock_policy.locked, operations.check, _refuse)
+_owner_open = core.chat_share_owner
 
 
-def _expire() -> None:
-    """Истёкшие ссылки — прочь вместе со снимком, читателями и списком файлов (каскад)."""
-    core.dialog_expire_links(state.DB, clock.NOW())
+# Истёкшие ссылки — прочь вместе со снимком, читателями и списком файлов (каскад).
+_expire = core.chat_expire_links
 
 
-def seal() -> int:
-    """При старте: снимки открытым текстом — шифром, на их место — заглушка. secure_delete на время записи: SQLite
-    обнулит освобождённые страницы с прежним текстом, а не оставит их в файле базы и её копиях."""
-    return core.chat_seal_snapshots()
+# При старте: снимки открытым текстом — шифром, на их место — заглушка. secure_delete на время записи: SQLite
+# обнулит освобождённые страницы с прежним текстом, а не оставит их в файле базы и её копиях.
+seal = core.chat_seal_snapshots
 
 
-def disown() -> int:
-    """При старте: ссылки на агентские чаты, созданные не владельцем компьютера (участник проекта прежним кодом
-    или до отката), — прочь. Владелец их не видел и не мог отключить, а уникальный индекс `chat_shares_agent`
-    не давал ему поделиться тем же чатом."""
-    return core.chat_disown_snapshots()
+# При старте: ссылки на агентские чаты, созданные не владельцем компьютера (участник проекта прежним кодом
+# или до отката), — прочь. Владелец их не видел и не мог отключить, а уникальный индекс `chat_shares_agent`
+# не давал ему поделиться тем же чатом.
+disown = core.chat_disown_snapshots
 
 
-def _own_computer(request: Request, aid: int) -> None:
-    """Ссылку на агентский чат создаёт и отзывает только владелец компьютера: участник проекта видит его чаты,
-    но публиковать их наружу от своего имени не может (docs/architecture/access.md «Данные и журнал»)."""
-    core.dialog_agent_owner(request, aid, claude_code.own_agent, _refuse)
+# Ссылку на агентский чат создаёт и отзывает только владелец компьютера: участник проекта видит его чаты,
+# но публиковать их наружу от своего имени не может (docs/architecture/access.md «Данные и журнал»).
+_own_computer = core.chat_share_computer
+_owned = core.chat_owned_link
 
 
-def _owned(request: Request, *, chat_id=None, agent_id=None, project=None, session_id=None, engine=None,
-           item_kind=None, item_id=None):
-    source = chat_id, agent_id, project, session_id, engine, item_kind, item_id
-    return core.dialog_owned_link(state.DB, request.state.user.id, source, clock.NOW())
-
-
-def _detail(agent_id, item_kind) -> str:
-    """Код подробности журнала: `chat`, `code` или раздел записи (`SECTIONS`)."""
-    return core.dialog_share_detail(agent_id, item_kind, SECTIONS)
-
-
+# Код подробности журнала: `chat`, `code` или раздел записи (`SECTIONS`).
+_detail = core.chat_share_detail
 _inventory = core.share_inventory
-
-
-def _published(row):
-    return core.dialog_published(row, security.decrypt)
-
-
-def share_url(request: Request, token: str) -> str:
-    import site_https
-
-    origin = auth.request_origin(request) or site_https.origin() or state.CFG.origin.rstrip("/")
-    return origin + "/share#" + token
-
-
-def _out(row, request: Request) -> dict:
-    return core.dialog_link_card(row, request, security.decrypt, InvalidToken, share_url, _inventory)
-
-
-def _encode(snapshot: dict) -> str:
-    return core.chat_encode_snapshot(snapshot)
+_published = core.chat_published
+share_url = core.chat_share_url
+_out = core.chat_link_card
+_encode = core.chat_encode_snapshot
 
 
 async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, files=(), *, refresh=False, **source):
@@ -204,9 +174,7 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
     return await execute(core.chat_save_share(request, body, snapshot, expected, files, refresh, source))
 
 
-def _journal(request: Request, kind: str, source: dict) -> None:
-    security_log.record(request.state.user.id, kind, detail=_detail(source.get("agent_id"), source.get("item_kind")),
-                        digest=request.state.digest, ip=auth.client_ip(request))
+_journal = core.chat_share_journal
 
 
 @router.get("/api/chats/{chat_id}/share")
@@ -214,10 +182,9 @@ async def chat_share(chat_id: str, request: Request):
     return core.chat_owned_share(request, chat_id, None, False)
 
 
-def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tuple[dict, list[str]]:
-    """Снимок обычного чата; `reasoning=False` — без рассуждения модели (ссылка по умолчанию). Диалог, где сработал
-    защищённый источник, — 409 `protected` (`chat.unprotected`): ни ссылки, ни экспорта, ни архива."""
-    return core.chat_regular_snapshot(user_id, chat_id, reasoning)
+# Снимок обычного чата; `reasoning=False` — без рассуждения модели (ссылка по умолчанию). Диалог, где сработал
+# защищённый источник, — 409 `protected` (`chat.unprotected`): ни ссылки, ни экспорта, ни архива.
+regular_snapshot = core.chat_snapshot_for_user
 
 
 @router.post("/api/chats/{chat_id}/share", status_code=201)
@@ -235,8 +202,7 @@ async def revoke_chat_share(chat_id: str, request: Request):
     core.chat_owned_share(request, chat_id, None, True)
 
 
-def _agent_source(request, aid, pid, session_id):
-    return core.chat_share_agent_source(request, aid, pid, session_id)
+_agent_source = core.chat_share_agent_source
 
 
 @router.get("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/share")
@@ -258,10 +224,8 @@ UNREADABLE = "Историю этой версии DeepSeek Harness студия
 OTHER_FOLDER = "Папка этого чата DeepSeek Harness не совпадает с проектом — историю студия не показывает"
 
 
-def unreadable(data) -> None:
-    """Мост не прочёл историю (`notice`, DeepSeek Harness): пустой снимок не делаем — 409 со словами заметки."""
-    if notice := core.dialog_share_notice(data, OTHER_FOLDER, UNREADABLE):
-        raise _refuse(409, "history_unavailable", notice)
+# Мост не прочёл историю (`notice`, DeepSeek Harness): пустой снимок не делаем — 409 со словами заметки.
+unreadable = core.chat_share_readable
 
 
 async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, title: str, *,
@@ -286,17 +250,14 @@ async def revoke_agent_share(aid: int, pid: str, session_id: str, request: Reque
     await execute(core.chat_agent_link(request, aid, pid, session_id, True))
 
 
-def _media(uid: int, media_id) -> "dict | None":
-    """Файл записи для снимка — `{file, name, mime}` (получатель берёт его `/share/file` по read-токену); нет — None."""
-    return core.dialog_shared_media(state.DB, uid, media_id)
+# Файл записи для снимка — `{file, name, mime}` (получатель берёт его `/share/file` по read-токену); нет — None.
+_media = core.chat_shared_media
 
 
-def _not_ready(message: str) -> HTTPException:
-    return HTTPException(409, {"code": "running", "message": message})
+_not_ready = core.chat_share_not_ready
 
 
-def _shareable_row(kind, uid, item_id):
-    return core.chat_shareable(kind, uid, item_id)
+_shareable_row = core.chat_share_item
 
 
 async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False) -> tuple[dict, list[str]]:
@@ -337,11 +298,10 @@ for _kind in ITEMS:
 
 @router.api_route("/share", methods=["GET", "HEAD"])
 async def share_page():
-    return HTMLResponse(auth.page("share.html"), headers=PUBLIC_HEADERS)
+    return core.chat_public_page(False)
 
 
-def _same_origin(request):
-    core.chat_share_origin(request)
+_same_origin = core.chat_share_origin
 
 
 #: ссылка обычного чата в корзине «недоступна», после «Вернуть» — снова открывается (строка и снимок — на месте);
@@ -352,36 +312,29 @@ def _same_origin(request):
 _ALIVE, LIVE = core.share_live_filter(GALLERY_FEEDS, protected_policy.record_sql)
 
 
-def _public_share(token_hash):
-    return core.chat_share_access(token_hash)
+_public_share = core.chat_share_access
 
 
-def _open(row, pin: str) -> "dict | None":
-    """В потоке: верен ли PIN и, если да, снимок (scrypt и расшифровка многомегабайтного шифра — мимо цикла
-    событий). Снимок не расшифровать (сменили STUDIO_DATA_KEY) — `_refuse`, как отозванную ссылку."""
-    return core.dialog_share_open(row, pin, security.verify_password, _published, InvalidToken, _refuse)
+# В потоке: верен ли PIN и, если да, снимок (scrypt и расшифровка многомегабайтного шифра — мимо цикла
+# событий). Снимок не расшифровать (сменили STUDIO_DATA_KEY) — `_refuse`, как отозванную ссылку.
+_open = core.chat_share_open
 
 
-def _wrong_pin(request: Request, row, reserved: int) -> None:
-    """Неверный PIN: в журнал владельца (повторы свернёт security_log), общий счёт ссылки; FAILS_MAX — отзыв."""
-    core.chat_share_pin_failed(request, row, reserved)
+# Неверный PIN: в журнал владельца (повторы свернёт security_log), общий счёт ссылки; FAILS_MAX — отзыв.
+_wrong_pin = core.chat_share_pin_failed
 
 
 @router.post("/share/unlock")
 async def unlock(body: UnlockIn, request: Request):
-    result = await execute(core.chat_unlock_share(request, body, (VIEW_SEC, LOCK_SEC, IP_ATTEMPTS, PIN_FAILS)))
-    return JSONResponse(result, headers=PUBLIC_HEADERS)
+    return await execute(core.chat_unlock_request(request, body))
 
 
-def _visitor(access):
-    return core.chat_share_visitor(access)
+_visitor = core.chat_share_visitor
 
 
 @router.post("/share/check", status_code=204)
 async def check_access(body: ReadIn, request: Request):
-    _same_origin(request)
-    _visitor(body.access)
-    return Response(status_code=204, headers=PUBLIC_HEADERS)
+    return core.chat_verify_visitor(request, body.access)
 
 
 @router.post("/share/file")

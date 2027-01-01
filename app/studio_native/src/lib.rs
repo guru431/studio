@@ -130,6 +130,7 @@ mod contracts;
 mod conversation;
 mod conversation_flows;
 mod conversation_services;
+mod conversations_api;
 mod copies;
 mod counters;
 mod creation;
@@ -271,6 +272,7 @@ mod inputs;
 mod instructions;
 mod integration_flows;
 mod integration_services;
+mod integrations_api;
 mod job_activity;
 mod job_board;
 mod job_panels;
@@ -451,6 +453,7 @@ mod phrases;
 mod picture_pipeline;
 mod preferences;
 mod probes;
+mod processing_api;
 mod processing_flows;
 mod processing_services;
 mod progress;
@@ -548,6 +551,7 @@ mod section_store;
 mod section_tools;
 mod sections;
 mod selection;
+mod server_api;
 mod server_fields;
 mod service_http;
 mod service_inputs;
@@ -2436,5 +2440,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     owui_exchange::register(m)?;
     scan_requests::register(m)?;
     translation_service::register(m)?;
-    m.add("API", 19)
+    server_api::register(m)?;
+    conversations_api::register(m)?;
+    integrations_api::register(m)?;
+    processing_api::register(m)?;
+    m.add("API", 20)
 }

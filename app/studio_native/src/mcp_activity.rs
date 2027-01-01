@@ -6,7 +6,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 #[pyfunction]
-fn mcp_dialog_media<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
+pub(super) fn mcp_dialog_media<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+) -> PyResult<Bound<'py, PyList>> {
     let rows = db.run(
         "SELECT id, name, mime, size, created FROM chat_media WHERE chat_id = ? \
         AND deleted IS NULL ORDER BY created, rowid",
@@ -112,7 +115,7 @@ pub(crate) fn mcp_retry_budget<'py>(
 }
 
 #[pyfunction]
-fn mcp_trash_gallery<'py>(
+pub(super) fn mcp_trash_gallery<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     section: &Obj<'py>,

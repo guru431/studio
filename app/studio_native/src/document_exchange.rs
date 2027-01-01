@@ -41,7 +41,7 @@ pub(super) fn translation_rejection(reply: &Obj<'_>, conn: &Obj<'_>, routed: boo
 // Внешние ошибки транспорта могут содержать адрес, заголовки и тело запроса.
 // Передаём в задание только разрешённую причину или имя класса ошибки.
 #[pyfunction]
-fn document_transport_error<'py>(
+pub(super) fn document_transport_error<'py>(
     error: &Obj<'py>,
     conn: &Obj<'py>,
     scan: bool,

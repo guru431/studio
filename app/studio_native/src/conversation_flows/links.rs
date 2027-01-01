@@ -330,7 +330,7 @@ fn capture_link(server: Value, request: Value, uid: i64, path: Value) -> Task {
 }
 
 #[pyfunction]
-fn personal_create_link(uid: i64, sid: i64, path: Value, request: Value) -> Task {
+pub(crate) fn personal_create_link(uid: i64, sid: i64, path: Value, request: Value) -> Task {
     Task::new(move |io| async move {
         let result = io
             .wait(|py| {

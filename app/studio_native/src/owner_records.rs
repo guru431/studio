@@ -92,7 +92,7 @@ pub(super) fn owner_access_view<'py>(
 }
 
 #[pyfunction]
-fn restricted_media_rows<'py>(
+pub(super) fn restricted_media_rows<'py>(
     db: &Obj<'py>,
     assets: &Obj<'py>,
     closed: &Obj<'py>,

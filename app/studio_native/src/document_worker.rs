@@ -263,7 +263,7 @@ pub(super) fn office_reader(
 }
 
 #[pyfunction]
-fn table_objects<'py>(
+pub(super) fn table_objects<'py>(
     text: &Value<'py>,
     delimiter: &Value<'py>,
     maximum: usize,

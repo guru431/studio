@@ -27,6 +27,97 @@ fn refused(py: Python<'_>, error: &PyErr) -> PyResult<bool> {
 }
 
 #[pyfunction]
+fn video_drop_request(row: Value) -> Task {
+    Task::new(move |io| async move {
+        let lookup = Python::attach(|py| -> PyResult<_> {
+            let conn = py.import("videos")?.call_method1("_connection", (&row,))?;
+            if conn.is_none() {
+                return Ok(None);
+            }
+            let gateway = row.bind(py).get_item("gateway_id")?;
+            if !gateway.is_truthy()? {
+                return Ok(None);
+            }
+            Ok(Some(video_remove_gateway(
+                conn.unbind(),
+                gateway.unbind(),
+                None,
+            )))
+        })?;
+        match lookup {
+            Some(task) => super::workers::nested(&io, task).await,
+            None => Ok(Python::attach(|py| py.None())),
+        }
+    })
+}
+
+#[pyfunction]
+fn receive_video(response: Value, row: Value, conn: Value, name: Value) -> Task {
+    super::delivery::video_receive_download(row, conn, name, response)
+}
+
+#[pyfunction]
+fn read_video(_timer: Value, row: Value, conn: Value, name: Value, url: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("videos")?;
+            let options = obj!(py,"timeout"=>app.getattr("VIDEO_TIMEOUT_SEC")?);
+            let stream = app.getattr("upstream")?.call_method(
+                "stream",
+                (&conn, "GET", url),
+                Some(&options),
+            )?;
+            let receive = wrap_pyfunction!(receive_video, py)?;
+            py.import("studio_native")?
+                .call_method1("within", (stream, receive, row, conn, name))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn video_download_request(row: Value, conn: Value, name: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let app = py.import("videos")?;
+            let url = app.call_method1(
+                "_url",
+                (&conn, row.bind(py).get_item("gateway_id")?, "/content"),
+            )?;
+            let timer = app
+                .getattr("clock")?
+                .call_method1("TIMEOUT", (app.getattr("FETCH_SEC")?,))?;
+            let read = wrap_pyfunction!(read_video, py)?;
+            py.import("studio_native")?
+                .call_method1("within", (timer, read, row, conn, name, url))
+        })
+        .await
+    })
+}
+
+#[pyfunction]
+fn photo_release_before(deadline: f64, operation: Value, args: Vec<Value>) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            let aio = py.import("images")?.getattr("asyncio")?;
+            if aio
+                .call_method0("get_running_loop")?
+                .call_method0("time")?
+                .ge(deadline)?
+            {
+                return Err(PyTimeoutError::new_err(()));
+            }
+            let timer = aio.call_method1("timeout_at", (deadline,))?.unbind();
+            let mut fields = vec![timer, operation];
+            fields.extend(args);
+            py.import("studio_native")?
+                .call_method1("scoped", PyTuple::new(py, fields)?)
+        })
+        .await
+    })
+}
+
+#[pyfunction]
 fn video_remove_gateway(conn: Value, gateway: Value, quiet: Option<String>) -> Task {
     Task::new(move |io| async move {
         let reply = io
@@ -419,6 +510,9 @@ fn video_repeat_upload(uid: i64, id: Value, request: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(video_drop_request, m)?)?;
+    m.add_function(wrap_pyfunction!(video_download_request, m)?)?;
+    m.add_function(wrap_pyfunction!(photo_release_before, m)?)?;
     m.add_function(wrap_pyfunction!(photo_release_slots, m)?)?;
     m.add_function(wrap_pyfunction!(photo_release_description, m)?)?;
     m.add_function(wrap_pyfunction!(photo_translate_prompt, m)?)?;

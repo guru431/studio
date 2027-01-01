@@ -72,7 +72,7 @@ impl CardEntries {
 }
 
 #[pyfunction]
-fn card_median(
+pub(super) fn card_median(
     kind: &Value<'_>,
     model: &Value<'_>,
     history: &Dict<'_>,
@@ -117,7 +117,7 @@ pub(super) fn card_tick<'py>(
 }
 
 #[pyfunction]
-fn card_mark<'py>(
+pub(super) fn card_mark<'py>(
     item: Dict<'py>,
     section: &Value<'py>,
     row: &Value<'py>,

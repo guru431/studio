@@ -31,7 +31,7 @@ fn missing<T>(error: &V<'_>) -> PyResult<T> {
 }
 
 #[pyfunction]
-fn disk_member(request: &V<'_>, group: &V<'_>, error: &V<'_>) -> PyResult<i64> {
+pub(super) fn disk_member(request: &V<'_>, group: &V<'_>, error: &V<'_>) -> PyResult<i64> {
     let uid = request
         .getattr("state")?
         .getattr("user")?
@@ -49,13 +49,13 @@ fn disk_member(request: &V<'_>, group: &V<'_>, error: &V<'_>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn disk_account_rows<'py>(db: &V<'py>, uid: i64) -> PyResult<V<'py>> {
+pub(super) fn disk_account_rows<'py>(db: &V<'py>, uid: i64) -> PyResult<V<'py>> {
     let (sql, args) = disk_connection_query(uid, &db.py().None().into_bound(db.py()))?;
     db.all(sql, args)
 }
 
 #[pyfunction]
-fn disk_account_row<'py>(
+pub(super) fn disk_account_row<'py>(
     db: &V<'py>,
     uid: i64,
     id: &V<'py>,
@@ -74,7 +74,7 @@ fn disk_account_row<'py>(
 }
 
 #[pyfunction]
-fn disk_remove_account(db: &V<'_>, uid: i64, id: &V<'_>, error: &V<'_>) -> PyResult<()> {
+pub(super) fn disk_remove_account(db: &V<'_>, uid: i64, id: &V<'_>, error: &V<'_>) -> PyResult<()> {
     let deleted = db.run(
         "DELETE FROM yandex_disk_connections WHERE user_id = ? AND id = ?",
         (uid, id),
@@ -86,7 +86,7 @@ fn disk_remove_account(db: &V<'_>, uid: i64, id: &V<'_>, error: &V<'_>) -> PyRes
 }
 
 #[pyfunction]
-fn disk_credentials<'py>(
+pub(super) fn disk_credentials<'py>(
     blob: &V<'py>,
     decrypt: &V<'py>,
     validate: &V<'py>,
@@ -107,7 +107,7 @@ fn disk_credentials<'py>(
 }
 
 #[pyfunction]
-fn disk_account_auth<'py>(
+pub(super) fn disk_account_auth<'py>(
     row: &V<'py>,
     credentials: &V<'py>,
     auth: &V<'py>,
@@ -219,7 +219,7 @@ pub(super) fn disk_account_finish<'py>(
 }
 
 #[pyfunction]
-fn disk_path<'py>(
+pub(super) fn disk_path<'py>(
     parent: &V<'py>,
     name: &V<'py>,
     empty: bool,
@@ -248,7 +248,7 @@ fn disk_path<'py>(
 }
 
 #[pyfunction]
-fn disk_validate_connection(
+pub(super) fn disk_validate_connection(
     request: &V<'_>,
     row: &V<'_>,
     recheck: &V<'_>,

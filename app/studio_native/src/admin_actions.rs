@@ -49,7 +49,7 @@ fn access_shared_filter<'py>(
 }
 
 #[pyfunction]
-fn admin_local_user<'py>(
+pub(super) fn admin_local_user<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     require: &Obj<'py>,
@@ -266,7 +266,7 @@ fn validate_tools(tools: &Obj<'_>, pattern: &Obj<'_>, exception: &Obj<'_>) -> Py
 }
 
 #[pyfunction]
-fn admin_mcp_access<'py>(
+pub(super) fn admin_mcp_access<'py>(
     db: &Obj<'py>,
     sid: &Obj<'py>,
     body: &Obj<'py>,
@@ -284,7 +284,7 @@ fn admin_mcp_access<'py>(
 }
 
 #[pyfunction]
-fn admin_mcp_policy<'py>(
+pub(super) fn admin_mcp_policy<'py>(
     db: &Obj<'py>,
     sid: i64,
     tools: &Dict<'py>,
@@ -306,7 +306,7 @@ fn admin_address_comments<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn admin_save_addresses<'py>(
+pub(super) fn admin_save_addresses<'py>(
     db: &Obj<'py>,
     body: &Obj<'py>,
     upstream: &Obj<'py>,
@@ -335,7 +335,10 @@ fn admin_save_addresses<'py>(
 }
 
 #[pyfunction]
-fn admin_smtp_edit<'py>(mail: &Obj<'py>, body: &Obj<'py>) -> PyResult<(Obj<'py>, Obj<'py>, bool)> {
+pub(super) fn admin_smtp_edit<'py>(
+    mail: &Obj<'py>,
+    body: &Obj<'py>,
+) -> PyResult<(Obj<'py>, Obj<'py>, bool)> {
     let previous = mail.call_method0("settings")?;
     let config = mail.call_method1("prepare_settings", (body,))?;
     let confirm = previous.get_item("host")?.is_truthy()?
@@ -378,7 +381,7 @@ fn admin_save_cleaner<'py>(
 }
 
 #[pyfunction]
-fn admin_storage_probe<'py>(
+pub(super) fn admin_storage_probe<'py>(
     media_dir: &Obj<'py>,
     pattern: &str,
     usage: &Obj<'py>,

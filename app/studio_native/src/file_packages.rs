@@ -57,7 +57,7 @@ pub(super) fn office_zip_copy<'py>(source: &Value<'py>) -> PyResult<Bound<'py, P
 }
 
 #[pyfunction]
-fn office_zip_edit<'py>(
+pub(super) fn office_zip_edit<'py>(
     source: &Value<'py>,
     suffix: &str,
     rich: bool,

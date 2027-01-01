@@ -87,7 +87,7 @@ fn cleaner_grant<'py>(
 /// Workspace tickets are handed to Cleaner directly. The manual API also needs
 /// a proof of origin, while only the ticket digest is stored for redemption.
 #[pyfunction]
-fn cleaner_access_grant<'py>(
+pub(super) fn cleaner_access_grant<'py>(
     db: &Obj<'py>,
     cfg: &Obj<'py>,
     session: &Obj<'py>,
@@ -120,7 +120,7 @@ fn cleaner_access_grant<'py>(
 type Exchange<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn cleaner_exchange<'py>(
+pub(super) fn cleaner_exchange<'py>(
     db: &Obj<'py>,
     code: &Obj<'py>,
     verifier: &Obj<'py>,

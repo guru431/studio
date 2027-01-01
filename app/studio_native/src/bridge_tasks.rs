@@ -184,7 +184,7 @@ impl CliIncoming {
 }
 
 #[pyfunction]
-fn bridge_turn_reservation<'py>(
+pub(super) fn bridge_turn_reservation<'py>(
     records: &Dict<'py>,
     key: &Obj<'py>,
     mine: &Obj<'py>,
@@ -434,7 +434,7 @@ fn bridge_check_finished(link: &Obj<'_>, _task: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn bridge_dispatch<'py>(
+pub(super) fn bridge_dispatch<'py>(
     link: &Obj<'py>,
     frame: &Dict<'py>,
     links: &Dict<'py>,
@@ -487,7 +487,7 @@ fn bridge_dispatch<'py>(
 }
 
 #[pyfunction]
-fn bridge_phone_delivery<'py>(
+pub(super) fn bridge_phone_delivery<'py>(
     db: &Obj<'py>,
     link: &Obj<'py>,
     item: &Dict<'py>,
@@ -514,7 +514,7 @@ fn bridge_phone_delivery<'py>(
 }
 
 #[pyfunction]
-fn cli_busy_reply<'py>(relay: &Obj<'py>, rejected: Pair<'py>) -> PyResult<()> {
+pub(super) fn cli_busy_reply<'py>(relay: &Obj<'py>, rejected: Pair<'py>) -> PyResult<()> {
     let (rid, action) = rejected;
     if action.ne("busy")? {
         return Err(PyValueError::new_err(()));

@@ -189,7 +189,10 @@ pub(super) fn broker_http_ok(reply: &[u8]) -> bool {
 }
 
 #[pyfunction]
-fn broker_tunnel_tasks<'py>(tunnels: &Dict<'py>, token: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn broker_tunnel_tasks<'py>(
+    tunnels: &Dict<'py>,
+    token: &Value<'py>,
+) -> PyResult<List<'py>> {
     let tasks = PyList::empty(tunnels.py());
     for (task, job) in tunnels {
         if job.eq(token)? {

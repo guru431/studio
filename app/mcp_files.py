@@ -107,44 +107,17 @@ def upload_tool(found) -> dict:
 _consent = core.mcp_dialog_consent
 
 
-def consent_state(uid: int, row) -> dict:
-    """Согласие диалога для страницы: {sid: "allowed" | "refused"} — только для серверов учётки с тем же stamp
-    (сменился адрес или ключ — согласия нет)."""
-    return core.mcp_file_permissions(uid, _consent(row), REFUSED, mcp_client.servers, mcp_sources.stamp)
+consent_state = core.mcp_consent_state
 
 
-def media_of(chat_id: str) -> list[dict]:
-    """Звук и видео диалога для страницы (без id файла учётки); корзина — мимо."""
-    return core.mcp_dialog_media(state.DB, chat_id)
+media_of = core.mcp_dialog_media_rows
 
 
-def _candidates(task) -> list[dict]:
-    """Файлы диалога для серверов: PER_TURN новейших вложений (кроме ходов, отклонённых моделью хода) и PER_TURN
-    новейших медиа диалога; строки без файла учётки пропускаются."""
-    return core.mcp_file_candidates(state.DB, task, PER_TURN, chat._messages, chat._refused_turns)
-
-
-def _blocked(item, tool, row) -> "str | None":
-    """Слова отказа, если инструмент загрузки не предлагается при нынешних «Интернете» и явно включённых
-    инструментах диалога — та же классификация, что у хода (`mcp_client.Tools._offered`).
-    Загрузку делает сама Studio, без карточки
-    «Запустить»: «с подтверждением» — только явно включённая в диалоге (`mcp_tools_on`), иначе `CONFIRM`. Байты
-    идут на сервер мимо Cleaner, поэтому при флажке «Веб только через Cleaner» (`cleaner_route.web_only`) веб-загрузка
-    закрыта в любом диалоге, и через Cleaner тоже — `CLEANER`."""
-    handlers = mcp_sources, cleaner_route.web_only, mcp_client.Tools._offered
-    return core.mcp_upload_issue(item, tool, row, handlers, (mcp_client.WEB_OFF, CLEANER, CONFIRM))
-
-
-def _allowed(task, sid: int, stamp: str, *tools, file=None) -> bool:
-    """Перед загрузкой — заново: сервер открыт учётке и включён, его адрес и ключ прежние, он в действующем наборе
-    диалога, инструменты загрузки не выключены и предлагаются при нынешних «Интернете» и подтверждении
-    (`_blocked`), согласие на тот же stamp."""
-    try:
-        item = mcp_client.row(task.user_id, sid)
-    except HTTPException:
-        return False
-    checks = cleaner_route, protected_policy, mcp_sources, _consent, access.tool_allowed, _blocked
-    return core.mcp_file_allowed(state.DB, task, sid, stamp, item, (tools, file), checks)
+# Перед отправкой заново сверяем группы, назначение, отметку Cleaner,
+# политику инструмента и согласие для того же отпечатка подключения.
+_candidates = core.mcp_upload_candidates
+_blocked = core.mcp_upload_blocked
+_allowed = core.mcp_upload_allowed
 
 
 def _line(name: str, path: str, aid: str) -> str:
@@ -156,9 +129,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
     """Файлы диалога на серверы хода `task` (`chat.StreamTask`); `servers` — (строка, сессия, каталог) ответивших
     серверов (`mcp_client.Tools.found`). Итог — строки для модели (кусок 5, `chat_system.mcp_block`) и шаги ленты
     (ошибки загрузки; запрос согласия — шаг с `consent: {server_id, files}`)."""
-    lookups = limit_of, cleaner_route.dialog_routed, _candidates, _consent
-    limits = UPLOAD_TTL_SEC, SYNC_BYTES, SYNC_SEC
-    return await execute(core.mcp_sync(task, servers, lookups, limits))
+    return await execute(core.mcp_sync_attachments(task, servers))
 
 
 def result_files(result: dict) -> list[dict]:
@@ -176,18 +147,8 @@ def document_result(tool, text):
     return core.document_result(tool, text, DOCUMENT_TOOLS)
 
 
-def chat_result(uid, row, step, *, servers=None, with_previews=False):
-    """Результаты старых сообщений: привязать текстовый путь к единственному действующему серверу диалога."""
-    if with_previews:
-        from my_files import stored_preview_kind
-    else:
-        stored_preview_kind = None
-    handlers = chat_result_servers, access.tool_allowed, mcp_sources.stamp
-    return core.mcp_step_files(uid, row, step, servers, stored_preview_kind, DOCUMENT_TOOLS, handlers)
-
-
-def chat_result_servers(uid, row):
-    return core.mcp_chat_servers(uid, row, chat._chat_connection, mcp_sources.dialog_servers, mcp_client.servers)
+chat_result = core.mcp_chat_result
+chat_result_servers = core.mcp_chat_result_servers
 
 
 _NO_RANGE = SimpleNamespace(headers={})
@@ -198,8 +159,7 @@ async def _result_response(uid, server, tool, entry, request):
     return await execute(core.mcp_result_response(uid, server, tool, entry, request))
 
 
-def _copy_server(task, step):
-    return core.mcp_copy_source(task, step, access.tool_allowed, chat._chat_row, mcp_client.row, mcp_sources.stamp)
+_copy_server = core.mcp_copy_server
 
 
 async def keep_results(task, step):
@@ -225,9 +185,7 @@ async def media_limit(uid: int, row) -> "int | None":
     """Наибольший предел (`limit_of`: `max_bytes`, не больше MEDIA_MAX) серверов действующего набора диалога с
     пометкой `studio/chat-files`, согласием и `artifact_upload`, который предлагается при нынешних «Интернете» и
     подтверждении (`_blocked`); каталог — из кэша `mcp_sources`, не ответивший сервер пропускается; таких нет — None."""
-    checks = mcp_sources, mcp_client.row, HTTPException, protected_policy.mcp_model_trusted, access.tool_allowed
-    items = core.mcp_media_targets(uid, row, chat._chat_connection, UPLOAD, checks)
-    return await execute(core.mcp_catalog_limit(uid, row, items))
+    return await execute(core.mcp_chat_upload_limit(uid, row))
 
 
 @router.post("/chats/{chat_id}/media", status_code=201)

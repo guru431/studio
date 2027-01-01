@@ -30,7 +30,6 @@ import clock
 import code_chats
 import code_files
 import code_git
-import code_transport
 import code_visualizations
 import mirror_groups
 import project_access
@@ -82,16 +81,12 @@ async def projects(aid: int, request: Request):
 
 @router.get("/agents/{aid}/project-roots")
 async def project_roots(aid: int, request: Request):
-    project_access.owner(request, aid)
-    require_capability(aid, "project_create")
-    return _relay(await code_transport.ask(request, aid, "project_roots"))
+    return await execute(core.workspace_project_setup(request, aid, None))
 
 
 @router.post("/agents/{aid}/projects", status_code=201)
 async def project_create(aid: int, body: NewProject, request: Request):
-    project_access.owner(request, aid)
-    require_capability(aid, "project_create")
-    return _BridgeJSON(await code_transport.ask(request, aid, "project_create", root=body.root, name=body.name), status_code=201)
+    return await execute(core.workspace_project_setup(request, aid, body))
 
 
 @router.get("/agents/{aid}/projects/{pid}/summary")
@@ -143,9 +138,7 @@ async def terminal_exchange(aid: int, body: TerminalFrame, request: Request):
 
 
 async def _phone(request, aid, op, **args):
-    REMOTE.phone(request, aid, op, args, (project_access.owner, require_capability))
-    data = await code_transport.ask(request, aid, op, **args)
-    return _BridgeJSON(data, status_code=REMOTE.phone_status(op, data), headers={"Cache-Control": "no-store"})
+    return await execute(core.workspace_phone_request(request, aid, op, args))
 
 
 @router.get("/agents/{aid}/android/status")

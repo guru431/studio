@@ -364,7 +364,7 @@ pub(super) fn mirror_digest(value: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn bridge_json_bytes<'py>(value: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn bridge_json_bytes<'py>(value: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
     Ok(PyBytes::new(
         value.py(),
         ascii(value, Format::HTTP)?.as_bytes(),

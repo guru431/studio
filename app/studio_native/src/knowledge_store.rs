@@ -77,7 +77,7 @@ pub(super) fn knowledge_change_source<'py>(
 }
 
 #[pyfunction]
-fn knowledge_store_index<'py>(
+pub(super) fn knowledge_store_index<'py>(
     db: &Obj<'py>,
     doc: &str,
     text: &str,
@@ -354,7 +354,7 @@ pub(super) fn knowledge_citations<'py>(
 }
 
 #[pyfunction]
-fn knowledge_read_chunk<'py>(
+pub(super) fn knowledge_read_chunk<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

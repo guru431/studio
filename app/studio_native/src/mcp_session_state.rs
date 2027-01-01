@@ -1,11 +1,18 @@
 //! Согласование версии MCP, проверка ответов и выбор доступных каталогов хода.
 use crate::async_task::{Task, Value};
+use crate::dialog_state::dialog_current;
 use crate::discovery::{mcp_prompt_text, mcp_resource_text, prompt_valid};
 use crate::mcp_catalogue::{McpReply, mcp_full_card};
 use crate::mcp_delivery::{mcp_contract_flags, rpc_initialized, rpc_payload};
 use crate::mcp_exchange::mcp_enabled_sources;
-use crate::mcp_registry::mcp_catalog_selection;
-use crate::mcp_session::mcp_session_valid;
+use crate::mcp_invocation::mcp_request_headers;
+use crate::mcp_permissions::{
+    mcp_adopt_search, mcp_confirm_contract, mcp_confirmation_hint, mcp_reached_private,
+};
+use crate::mcp_registry::{mcp_catalog_selection, mcp_permitted_source};
+use crate::mcp_session::{mcp_session_valid, mcp_without_specs};
+use crate::mcp_source_rules::{mcp_observe_tools, mcp_offer_status};
+use crate::mcp_transfer_policy::mcp_check_invocation;
 use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
 use pyo3::class::{PyTraverseError, PyVisit};
@@ -78,6 +85,114 @@ impl McpTools {
         })
     }
 
+    fn adopt_search<'py>(slf: &Bound<'py, Self>, kinds: &Obj<'py>) -> PyResult<Obj<'py>> {
+        mcp_adopt_search(slf.as_any(), kinds)
+    }
+
+    fn _chat<'py>(&self, py: Python<'py>) -> PyResult<Obj<'py>> {
+        dialog_current(
+            &py.import("state")?.getattr("DB")?,
+            &self.chat_id.as_str().into_bound_py_any(py)?,
+            &self.uid.into_bound_py_any(py)?,
+        )
+    }
+
+    fn _allowed_source(&self, item: &Obj<'_>, chat: &Obj<'_>) -> PyResult<bool> {
+        let py = item.py();
+        let policy = py.import("protected_policy")?;
+        let app = py.import("mcp_client")?;
+        let checks = (
+            policy.getattr("mcp_model_trusted")?,
+            policy.getattr("api_model_trusted")?,
+            app.getattr("row")?,
+            app.getattr("HTTPException")?,
+        );
+        mcp_permitted_source(
+            &self.uid.into_bound_py_any(py)?,
+            self.conn.bind(py),
+            item,
+            chat,
+            checks,
+        )
+    }
+
+    #[staticmethod]
+    fn _offered<'py>(
+        item: &Obj<'py>,
+        tool: &Obj<'py>,
+        rules: &Obj<'py>,
+        web: &Obj<'py>,
+    ) -> PyResult<(Obj<'py>, Option<Obj<'py>>)> {
+        let py = item.py();
+        mcp_offer_status(
+            item,
+            tool,
+            rules,
+            web,
+            &py.import("mcp_sources")?.getattr("effective")?,
+            &py.import("mcp_client")?.getattr("WEB_OFF")?,
+        )
+    }
+
+    fn reached_protected(&self, py: Python<'_>) -> PyResult<bool> {
+        mcp_reached_private(
+            &py.import("state")?.getattr("DB")?,
+            self.reached.bind(py),
+            self.protected.bind(py).as_any(),
+        )
+    }
+
+    fn lock(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.specs =
+            mcp_without_specs(self.specs.bind(py), self.open_world.bind(py).as_any())?.unbind();
+        Ok(())
+    }
+
+    fn confirm_hint<'py>(slf: &Bound<'py, Self>, name: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+        let py = slf.py();
+        let message = "Каталог инструментов MCP изменился. Запустить этот вызов?";
+        mcp_confirmation_hint(
+            slf.as_any(),
+            name,
+            py.import("mcp_sources")?.as_any(),
+            &message.into_bound_py_any(py)?,
+        )
+    }
+
+    fn catalog_confirmation(&self, name: &Obj<'_>) -> PyResult<Option<String>> {
+        let py = name.py();
+        mcp_confirm_contract(
+            &py.import("state")?.getattr("DB")?,
+            self.calls.bind(py),
+            name,
+        )
+    }
+
+    fn _check_call<'py>(
+        slf: &Bound<'py, Self>,
+        session: Obj<'py>,
+        tool: Obj<'py>,
+        spec: Obj<'py>,
+        unified_search: bool,
+    ) -> PyResult<Obj<'py>> {
+        let py = slf.py();
+        let app = py.import("mcp_client")?;
+        let checks = (
+            py.import("mcp_sources")?.into_any(),
+            py.import("access")?.getattr("tool_allowed")?,
+            app.getattr("row")?,
+            py.import("cleaner_route")?.getattr("web_allowed")?,
+        );
+        mcp_check_invocation(
+            slf.as_any(),
+            (session, tool, spec, unified_search),
+            checks,
+            &app.getattr("refused")?,
+            &app.getattr("TOOL_OFF")?,
+            &app.getattr("WEB_OFF")?,
+        )
+    }
+
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.conn)?;
         visit.call(&self.model)?;
@@ -135,6 +250,36 @@ impl McpSession {
             trimmed: false,
             seq: 0,
         })
+    }
+
+    #[pyo3(signature=(*, rpc=true))]
+    fn headers<'py>(slf: &Bound<'py, Self>, rpc: bool) -> PyResult<Dict<'py>> {
+        let py = slf.py();
+        let app = py.import("mcp_client")?;
+        let callbacks = (
+            app.getattr("secret")?,
+            py.import("access")?.getattr("studio_user")?,
+            py.import("httpx")?.getattr("Headers")?,
+        );
+        mcp_request_headers(
+            slf.as_any(),
+            rpc,
+            &app.getattr("FORBIDDEN")?,
+            callbacks,
+            &app.getattr("row")?,
+            &app.getattr("refused")?,
+        )
+    }
+
+    fn _observe_tools<'py>(slf: &Bound<'py, Self>, tools: &Obj<'py>) -> PyResult<Obj<'py>> {
+        let py = slf.py();
+        mcp_observe_tools(
+            slf.as_any(),
+            tools,
+            py.import("mcp_catalog_policy")?.as_any(),
+            &py.import("mcp_sources")?.getattr("forget")?,
+            &py.import("mcp_client")?.getattr("refused")?,
+        )
     }
 
     fn checked_headers<'py>(
@@ -349,7 +494,7 @@ fn mcp_session_handshake<'py>(
 }
 
 #[pyfunction]
-fn mcp_cache_key<'py>(
+pub(super) fn mcp_cache_key<'py>(
     session: &Obj<'py>,
     studio_user: &Obj<'py>,
     stamp: &Obj<'py>,

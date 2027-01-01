@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import bridge
 import claude_code
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/code")
 
@@ -110,15 +110,9 @@ class ResetResult(BaseModel):
 
 @router.post("/agents/{aid}/usage/reset")
 async def reset_usage(aid: int, body: ResetRequest, request: Request):
-    options = core.device_reset_usage(request, aid, body, bridge.LINKS, claude_code)
-    raw = await claude_code.ask(request, aid, "usage_reset", **options)
-    return claude_code.REMOTE.usage_reset(raw, ResetResult.model_validate, ValidationError)
+    return await execute(core.workspace_reset_request(request, aid, body))
 
 
 @router.get("/agents/{aid}/usage")
 async def usage(aid: int, request: Request, engine: str = "claude", refresh: bool = False, model: str | None = None):
-    claude_code.own_agent(request, aid)
-    extra, ignored = claude_code.REMOTE.usage_request(bridge.LINKS.get(aid), aid, engine, model, (LINKS, MODELS),
-                                                     claude_code.require_engine)
-    raw = await claude_code.ask(request, aid, "usage", engine=engine, refresh=refresh, **extra)
-    return claude_code.REMOTE.usage_view(raw, Usage.model_validate, engine, ignored, LINKS)
+    return await execute(core.workspace_usage_request(request, aid, engine, refresh, model))

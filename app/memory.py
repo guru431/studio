@@ -38,25 +38,18 @@ class MemoryIn(BaseModel):
 INVALID = {"code": "invalid", "message": f"запись памяти — от 1 до {ITEM_MAX} знаков"}
 
 
-def list_for(uid: int, project_id: str | None = None) -> list[dict]:
-    """Записи учётки, новые первыми: `{id, text, created}`; не расшифровавшаяся (сменили ключ) — UNREADABLE."""
-    return core.library_memory_items(state.DB, uid, project_id, security.decrypt,
-                                     (InvalidToken, TypeError, ValueError), UNREADABLE)
+# Записи учётки, новые первыми: `{id, text, created}`; не расшифровавшаяся (сменили ключ) — UNREADABLE.
+list_for = core.chat_memory_list
+entry_ids = core.chat_memory_ids
 
 
-def entry_ids(uid: int, project_id: str | None = None) -> list[str]:
-    return core.library_memory_ids(state.DB, uid, project_id)
+# Новая запись шифром; итог — её id. Пустая или длиннее ITEM_MAX — 422 `invalid`, уже MAX_ITEMS — 409
+# `memory_full`. Проверка числа и вставка — без await между ними.
+save = core.chat_memory_save_item
 
 
-def save(uid: int, text: str, project_id: str | None = None) -> str:
-    """Новая запись шифром; итог — её id. Пустая или длиннее ITEM_MAX — 422 `invalid`, уже MAX_ITEMS — 409
-    `memory_full`. Проверка числа и вставка — без await между ними."""
-    return core.chat_memory_add(uid, text, project_id)
-
-
-def forget(uid: int, item_id: str, project_id: str | None = None) -> bool:
-    """Удалить свою запись; чужой или нет — False."""
-    return core.chat_memory_forget(uid, item_id, project_id)
+# Удалить свою запись; чужой или нет — False.
+forget = core.chat_memory_delete_item
 
 
 def clear(uid: int) -> int:
@@ -64,14 +57,12 @@ def clear(uid: int) -> int:
     return core.chat_memory_clear(uid)
 
 
-def enabled(uid: int, project_id: str | None = None) -> bool:
-    return core.library_memory_enabled(state.DB, uid, project_id)
+enabled = core.chat_memory_enabled
 
 
 @router.get("")
 async def get_memory(request: Request):
-    uid = request.state.user.id
-    return {"on": enabled(uid), "items": list_for(uid)}
+    return core.chat_memory_view(request)
 
 
 @router.post("", status_code=201)
@@ -81,12 +72,9 @@ async def post_memory(body: MemoryIn, request: Request):
 
 @router.delete("", status_code=204)
 async def delete_memory(request: Request):
-    clear(request.state.user.id)
-    return Response(status_code=204)
+    return core.chat_memory_remove(request, None)
 
 
 @router.delete("/{item_id}", status_code=204)
 async def delete_item(item_id: str, request: Request):
-    if not forget(request.state.user.id, item_id):
-        raise HTTPException(404, {"code": "not_found", "message": "такой записи памяти нет"})
-    return Response(status_code=204)
+    return core.chat_memory_remove(request, item_id)

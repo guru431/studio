@@ -112,13 +112,51 @@ fn worker_stage_sources(
     library: &V<'_>,
     copy: &V<'_>,
 ) -> PyResult<()> {
+    stage_inputs(path, job, spool, library, Some(copy))
+}
+
+#[pyfunction]
+fn worker_prepare_sources(path: &V<'_>, job: &V<'_>) -> PyResult<()> {
+    let py = path.py();
+    let spool = py.import("media_spool")?;
+    let library = py.import("media_library")?;
+    stage_inputs(path, job, &spool, &library, None)
+}
+
+fn stage_inputs(
+    path: &V<'_>,
+    job: &V<'_>,
+    spool: &V<'_>,
+    library: &V<'_>,
+    copy: Option<&V<'_>>,
+) -> PyResult<()> {
     if !job.call_method1("get", ("sources",))?.is_truthy()? {
         return Ok(());
     }
     let root = path.getattr("parent")?;
     let entries = library.call_method1("read", (&root, job.get_item("owner")?))?;
     let inputs = child(&spool.call_method1("work", (path,))?, "inputs")?;
-    worker_copy_sources(job, entries.cast()?, &inputs, &root, library, copy)
+    if let Some(copy) = copy {
+        return worker_copy_sources(job, entries.cast()?, &inputs, &root, library, copy);
+    }
+    let cancel = child(path, "cancel")?;
+    let usage = path.py().import("shutil")?.getattr("disk_usage")?;
+    crate::spool_files::copy_sources(
+        job,
+        entries.cast()?,
+        &inputs,
+        &root,
+        library,
+        |source, target| {
+            crate::worker_files::worker_input_file(
+                source.extract()?,
+                target,
+                cancel.extract()?,
+                &usage,
+                spool.getattr("DISK_FLOOR")?.extract()?,
+            )
+        },
+    )
 }
 
 #[pyfunction]
@@ -416,6 +454,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(worker_tracks, m)?)?;
     m.add_function(wrap_pyfunction!(worker_edit_setup, m)?)?;
     m.add_function(wrap_pyfunction!(worker_stage_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(worker_prepare_sources, m)?)?;
     m.add_function(wrap_pyfunction!(worker_outputs, m)?)?;
     m.add_function(wrap_pyfunction!(worker_output_records, m)?)?;
     m.add_function(wrap_pyfunction!(worker_problem, m)?)?;

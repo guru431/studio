@@ -16,4 +16,4 @@ router = APIRouter(prefix="/api")
 
 @router.get("/chats/{chat_id}/messages/{message_id}/sources/{step}/{n}")
 async def source(chat_id: str, message_id: str, step: int, n: int, request: Request):
-    return core.chat_source_chunk(state.DB, request.state.user.id, chat_id, message_id, step, n)
+    return core.chat_chunk_request(request, chat_id, message_id, step, n)

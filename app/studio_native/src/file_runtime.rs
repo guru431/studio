@@ -2,7 +2,7 @@
 use crate::async_task::{Task, Value};
 use pyo3::exceptions::PyProcessLookupError;
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyTuple};
 
 fn cancelled(py: Python<'_>, e: &PyErr) -> PyResult<bool> {
     Ok(e.is_instance(py, &py.import("asyncio")?.getattr("CancelledError")?))
@@ -57,6 +57,37 @@ fn file_run_blocking(action: Value, args: Vec<Value>, dispose: Value) -> Task {
 }
 
 #[pyfunction]
+fn discard_reader(file: &Bound<'_, PyAny>) -> PyResult<()> {
+    file.call_method0("close")?;
+    Ok(())
+}
+
+#[pyfunction]
+fn file_open_context(path: Value) -> Task {
+    Task::new(move |io| async move {
+        let reader = io
+            .wait(|py| {
+                let options = obj!(py, "dispose"=>wrap_pyfunction!(discard_reader, py)?);
+                py.import("async_file")?.call_method(
+                    "file_io",
+                    (path.getattr(py, "open")?, "rb"),
+                    Some(&options),
+                )
+            })
+            .await?;
+        let result = io.emit(Python::attach(|py| reader.clone_ref(py))).await;
+        // Закрываем файл также при GeneratorExit и отмене клиента.
+        io.wait(|py| {
+            py.import("async_file")?
+                .call_method1("file_io", (reader.getattr(py, "close")?,))
+        })
+        .await?;
+        result?;
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+#[pyfunction]
 fn process_communicate(process: Value, timeout: Value) -> Task {
     Task::new(move |io| async move {
         let result = io
@@ -91,6 +122,7 @@ fn process_communicate(process: Value, timeout: Value) -> Task {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(file_open_context, m)?)?;
     m.add_function(wrap_pyfunction!(file_run_blocking, m)?)?;
     m.add_function(wrap_pyfunction!(process_communicate, m)?)?;
     Ok(())

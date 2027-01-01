@@ -97,71 +97,35 @@ TASKS: set[asyncio.Task] = set()
 
 
 b64u = core.url64
-
-
 unb64u = core.unurl64
 
+#: Адрес подписки — https служб `HOSTS`, без порта и пользователя, не длиннее `ENDPOINT_MAX`.
+allowed = core.webpush_target
+_point = core.webpush_point
 
-def allowed(endpoint: str) -> bool:
-    """Адрес подписки — https служб `HOSTS`, без порта и пользователя, не длиннее `ENDPOINT_MAX`."""
-    return core.push_target(endpoint, ENDPOINT_MAX, HOSTS)
-
-
-def _point(key: ec.EllipticCurvePublicKey) -> bytes:
-    return key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-
-
-def encrypt(payload: bytes, p256dh: bytes, auth: bytes, *, salt: bytes | None = None,
-            private: ec.EllipticCurvePrivateKey | None = None) -> bytes:
-    """Тело push: RFC 8291 + RFC 8188 (aes128gcm) одной записью."""
-    as_key = private or ec.generate_private_key(ec.SECP256R1())
-    as_pub = _point(as_key.public_key())
-    shared = as_key.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), p256dh))
-    return core.push_record(payload, p256dh, as_pub, (auth, shared), salt or os.urandom(16), RECORD_SIZE,
-                            (HKDF, hashes.SHA256(), AESGCM))
+#: Тело push: RFC 8291 + RFC 8188 (aes128gcm) одной записью.
+encrypt = core.webpush_encrypt
 
 
 # ---- ключ VAPID ----------------------------------------------------------------
 
-def _new_key() -> ec.EllipticCurvePrivateKey:
-    key = ec.generate_private_key(ec.SECP256R1())
-    raw = key.private_numbers().private_value.to_bytes(32, "big")
-    core.service_put_setting(state.DB, "vapid", security.encrypt(b64u(raw)).decode("ascii"))
-    return key
+_new_key = core.webpush_new_key
 
+#: Ключ VAPID: из `settings` (шифром), нет — новый; не расшифровать — новый и подписки стираются.
+vapid_key = core.webpush_vapid_key
+public_key = core.webpush_public_key
 
-def vapid_key() -> ec.EllipticCurvePrivateKey:
-    """Ключ VAPID: из `settings` (шифром), нет — новый; не расшифровать — новый и подписки стираются."""
-    global KEY
-    if KEY is not None:
-        return KEY
-    KEY, replaced = core.push_vapid_key(state.DB, security.decrypt, InvalidToken, _new_key, ec)
-    if replaced:
-        log.warning("push: ключ VAPID заменён, подписки сброшены")
-    return KEY
-
-
-def public_key() -> str:
-    return b64u(_point(vapid_key().public_key()))
-
-
-def vapid_header(endpoint: str) -> str:
-    """`Authorization` запроса к службе push: JWT ES256 (RFC 8292) и открытый ключ."""
-    signing = core.push_signing_input(urlsplit(endpoint), clock.NOW(), JWT_SEC, state.CFG.origin)
-    r, s = decode_dss_signature(vapid_key().sign(signing.encode(), ec.ECDSA(hashes.SHA256())))
-    return core.push_authorization(signing, r, s, public_key())
+#: `Authorization` запроса к службе push: JWT ES256 (RFC 8292) и открытый ключ.
+vapid_header = core.webpush_header
 
 
 # ---- отправка ------------------------------------------------------------------
 
-def screen(digest: str, visible: bool) -> None:
-    """Страница сессии на экране (`visible`) или ушла с него; заодно — прочь отметки старше SCREEN_SEC."""
-    core.notice_visible(ON_SCREEN, clock.NOW(), SCREEN_SEC, digest, visible)
+#: Страница сессии на экране (`visible`) или ушла с него; заодно — прочь отметки старше SCREEN_SEC.
+screen = core.notification_screen
 
-
-def on_screen() -> frozenset[str]:
-    """Сессии, чья страница сейчас на экране."""
-    return frozenset(core.notice_screens(ON_SCREEN, clock.NOW(), SCREEN_SEC, expired=False))
+#: Сессии, чья страница сейчас на экране.
+on_screen = core.notification_visible
 
 
 async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, *,
@@ -176,14 +140,11 @@ def _local_minute(now: float, zone: str) -> int:
     return moment.hour * 60 + moment.minute
 
 
-def muted(user_id: int, kind: str) -> frozenset[str]:
-    """Сессии учётки, которым вид `kind` сейчас не слать: снята его галочка или идут тихие часы устройства."""
-    return core.notify_muted(state.DB, user_id, kind, clock.NOW(), _local_minute)
+#: Сессии учётки, которым вид `kind` сейчас не слать: снята его галочка или идут тихие часы устройства.
+muted = core.notification_muted
 
-
-def reminders(user_id: int) -> dict[str, int]:
-    """Живые сессии учётки → интервал напоминания о ждущей карточке, с (0 — не напоминать; нет строки — умолчание)."""
-    return core.notify_reminders(state.DB, user_id, REMIND_DEFAULT, clock.NOW())
+#: Живые сессии учётки → интервал напоминания о ждущей карточке, с (0 — не напоминать; нет строки — умолчание).
+reminders = core.notification_reminders
 
 
 def notify_later(user_id: int, body: str | dict[str, str], href: str, tag: str, *,
@@ -195,11 +156,10 @@ def notify_later(user_id: int, body: str | dict[str, str], href: str, tag: str, 
     core.notify_schedule(user_id, body, href, tag, title, (quiet, kind, skip))
 
 
-def unread_scans(scan_ids) -> set:
-    """Из документов «Сканов» — те, где не прочитана ни одна страница (есть `failed`, нет `done`/`layer`, как пусто у
-    `ocr._readable`): push, ntfy и «Готово за час» (`jobs._ocr`) называют такой «готовый» документ неудачей, а не
-    готовностью. Один запрос на любое число документов — «В работе» опрашивается часто."""
-    return core.notify_unread(state.DB, scan_ids)
+#: Из документов «Сканов» — те, где не прочитана ни одна страница (есть `failed`, нет `done`/`layer`, как пусто у
+#: `ocr._readable`): push, ntfy и «Готово за час» (`jobs._ocr`) называют такой «готовый» документ неудачей, а не
+#: готовностью. Один запрос на любое число документов — «В работе» опрашивается часто.
+unread_scans = core.notification_unread
 
 
 def job_finished(table: str, item_id: str, *, tag: str | None = None, failed: bool = False) -> None:
@@ -232,20 +192,17 @@ class Subscription(BaseModel):
     lang: ntfy.Lang | None = None        # язык интерфейса; служебный работник его не знает — `ntfy.session_lang`
 
 
-def _keys(keys: Keys) -> tuple[bytes, bytes] | None:
-    return core.push_subscription_keys(keys, ec)
+_keys = core.webpush_keys
 
-
-def endpoint_mark(endpoint: str) -> str:
-    """Признак адреса подписки для сверки страницей (push-sync.js): не сам адрес — он и есть доступ к устройству."""
-    return core.sha256_hex(endpoint.encode())[:16]
+#: Признак адреса подписки для сверки страницей (push-sync.js): не сам адрес — он и есть доступ к устройству.
+endpoint_mark = core.notification_handle
 
 
 @router.get("/me/push")
 async def get_push(request: Request):
     """`endpoint` — признак адреса подписки этой сессии (или null): страница сверяет его с подпиской браузера и после
     отпирания отправляет новую, если служебный работник не смог (pushsubscriptionchange под блокировкой)."""
-    return core.push_current_device(state.DB, request.state.digest, public_key, endpoint_mark)
+    return core.webpush_device(request)
 
 
 @router.post("/me/push", status_code=204)
@@ -276,8 +233,7 @@ class Prefs(BaseModel):
         return self
 
 
-def prefs(user_id: int, digest: str) -> dict:
-    return core.notify_preferences(state.DB, user_id, digest, KINDS, REMIND_DEFAULT)
+prefs = core.notification_settings
 
 
 @router.get("/me/notify")

@@ -27,7 +27,6 @@
 """
 import asyncio
 import logging
-import unicodedata
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -97,17 +96,8 @@ class Hit:
     doc_id: str = ""             # id документа (`kb_documents`) — источник под ответом (`hits_view`, `chunk`)
 
 
-# ---- куски ----------------------------------------------------------------------
-
-def chunks(text: str) -> list[str]:
-    """Куски по CHUNK_CHARS, соседние перекрываются на OVERLAP; вместе (без перекрытий) — весь текст."""
-    return core.chunks(text, CHUNK_CHARS, OVERLAP)
-
-
-# ---- источник -------------------------------------------------------------------
-
-def source() -> "dict | None":
-    return core.knowledge_setting(state.DB, SOURCE_KEY)
+chunks = core.knowledge_split_text
+source = core.knowledge_current_source
 
 
 class SourceIn(BaseModel):
@@ -121,41 +111,15 @@ def set_source(body: SourceIn) -> "dict | None":
     return core.knowledge_set_source(body)
 
 
-def _shared(conn_id: int):
-    return core.dialog_visible_connection(None, conn_id, connections.get, HTTPException)
-
-
-def _source_blocked(conn) -> bool:
-    return conn.routed or (cleaner_route.forced() and cleaner_route.is_external(conn))
-
-
-def _source_conn(*, internal=False) -> "tuple[dict, object] | None":
-    """Источник, которым можно пользоваться. Внешний адрес при принудительном Cleaner (или общее подключение с
-    переключателем «Через Cleaner») даёт только BM25: Cleaner не проводит эмбеддинги и переранжирование."""
-    return core.knowledge_active_source(source(), internal, _shared, _source_blocked, protected_policy.api_model_trusted)
-
-
-def source_off() -> bool:
-    """Источник задан, но не используется: он внешний, а Cleaner обязателен (панель предупреждает)."""
-    return core.knowledge_disabled_source(source(), _shared, _source_blocked)
-
-
-def vectors_for(conn, *, protected=False) -> bool:
-    """Запросы, куски и вложения защищённого диалога обрабатывает только внутренний источник векторов."""
-    return core.knowledge_vector_access(conn, protected, _source_conn, protected_policy.api_model_trusted)
-
-
-def _private_attachment(doc_id: str) -> bool:
-    return core.knowledge_attachment_private(state.DB, doc_id, cleaner_route.attachment_routed,
-                                             protected_policy.media_is_protected)
-
-
-def _pack(values) -> bytes:
-    """Вектор → float32 единичной длины."""
-    try:
-        return core.knowledge_unit_vector(values)
-    except (TypeError, ValueError, OverflowError):
-        raise SourceError("shape") from None
+# Для защищённого диалога или диалога через Cleaner ядро проверяет
+# доверие к источнику до отправки запроса, вложений и выдержек.
+_shared = core.knowledge_shared_source
+_source_blocked = core.knowledge_blocked_source
+_source_conn = core.knowledge_connection
+source_off = core.knowledge_source_off
+vectors_for = core.knowledge_vectors_allowed
+_private_attachment = core.knowledge_private_attachment
+_pack = core.knowledge_pack_vector
 
 
 async def _post(conn, path: str, body: dict, timeout: float) -> dict:
@@ -176,13 +140,7 @@ async def rerank(query: str, docs: list[str], *, internal=False) -> list[float]:
 
 # ---- индекс ---------------------------------------------------------------------
 
-def index(doc_id: str, text: str, vectors: bool = True) -> bool:
-    """Куски документа — сразу (BM25 находит их тотчас); векторы — фоновый обработчик (`kick`): `queued` →
-    `ready` / `error`. Без источника (или `vectors` False — вложение диалога через Cleaner при внешнем источнике) —
-    сразу `ready`."""
-    count, queued = core.knowledge_store_index(state.DB, doc_id, text, (CHUNK_CHARS, OVERLAP), vectors, _source_conn)
-    log.info("знания: документ %s — кусков %d", doc_id[:8], count)
-    return queued
+index = core.knowledge_index_text
 
 
 def kick() -> None:
@@ -203,8 +161,7 @@ async def _drain() -> None:
     await execute(core.knowledge_drain())
 
 
-def complete_text(doc_id: str, conn=None) -> bool:
-    return core.knowledge_check_index(conn or state.DB, doc_id, CHUNK_CHARS, OVERLAP)
+complete_text = core.knowledge_complete_text
 
 
 async def _vectors(doc_id: str) -> None:
@@ -217,9 +174,7 @@ def resume() -> None:
     core.knowledge_resume_worker()
 
 
-def queue_missing_vectors() -> None:
-    """После отключения обязательного Cleaner дополнить индексы баз. Вложения диалогов не переотправляем."""
-    core.knowledge_queue_missing(state.DB, _source_conn, kick)
+queue_missing_vectors = core.knowledge_queue_vectors
 
 
 async def settle() -> None:
@@ -231,61 +186,25 @@ async def settle() -> None:
 
 # ---- доступ ---------------------------------------------------------------------
 
-def visible_ids(uid: int, kb_ids) -> list[str]:
-    """Из `kb_ids` — базы, которые учётка видит (порядок сохраняется)."""
-    return core.knowledge_visible_ids(state.DB, uid, access.is_admin(uid), kb_ids)
-
-
-def _documents(ident: str) -> list[dict]:
-    return core.knowledge_document_views(state.DB, ident)
-
-
-def bases(uid: int) -> list[dict]:
-    """Базы учётки: свои и открытые ей общие (свои — первыми)."""
-    return core.knowledge_owner_bases(state.DB, uid, access.is_admin(uid))
-
-
-def shared_bases() -> list[dict]:
-    return core.knowledge_shared_catalog(state.DB)
-
-
-def chat_kbs(uid: int, chat_id: str) -> list[str]:
-    """Базы диалога, которые учётка видит сейчас (доступ мог закрыться, база — уйти в корзину)."""
-    return core.knowledge_linked_bases(state.DB, uid, chat_id, visible_ids)
-
-
-def big_attachments(chat_id: str) -> dict[str, str]:
-    """Большие вложения диалога, которые модель получает выдержками (документ знаний есть): id вложения → id
-    документа."""
-    return core.knowledge_attachment_index(state.DB, chat_id)
-
-
-def offered(uid: int, chat_id: str) -> bool:
-    """Инструмент `knowledge_search` в ходе: у учётки есть видимые базы или у диалога — большие вложения."""
-    return core.knowledge_available(state.DB, uid, access.is_admin(uid), chat_id)
+visible_ids = core.knowledge_visible_bases
+_documents = core.knowledge_documents_for
+bases = core.knowledge_list_bases
+shared_bases = core.knowledge_list_shared
+chat_kbs = core.knowledge_chat_sources
+big_attachments = core.knowledge_big_attachments
+offered = core.knowledge_can_search
 
 
 # ---- поиск ----------------------------------------------------------------------
 
-def _scope(uid: int, kb_ids, attachment_ids) -> dict[str, str]:
-    """Документы поиска: живые документы видимых баз и большие вложения учётки; id → имя."""
-    return core.knowledge_load_scope(state.DB, uid, kb_ids, attachment_ids, visible_ids)
-
-
-def _match(query: str) -> str:
-    """Запрос FTS5: слова (буквы и цифры, «ё» → «е», как в индексе) — каждое началом слова, через OR; синтаксис
-    FTS5 не проходит (кавычки удваиваются, прочее — разделитель)."""
-    return core.fts_query(unicodedata.normalize("NFC", query), QUERY_WORDS, True)
+_scope = core.knowledge_document_scope
+_match = core.knowledge_match
 
 
 async def _nearest(vector: bytes, queries: tuple) -> list[int]:
     """Поиск по близости векторов с отдельным соединением в потоке чтения."""
     import db
-    reader = db.reader(state.DB)
-    def nearest():
-        with reader() as conn:
-            return core.knowledge_vector_matches(conn, vector, queries, CANDIDATES)
-    return await asyncio.to_thread(nearest)
+    return await asyncio.to_thread(core.knowledge_nearest, db.reader(state.DB), vector, queries)
 
 
 async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors: bool = True, *, internal=False) -> list[Hit]:
@@ -302,20 +221,11 @@ async def search(uid: int, query: str, *, kb_ids=(), attachment_ids=(), k: int =
                          internal=internal)
 
 
-def hits_view(hits: list[Hit]) -> list[dict]:
-    """Источники шага «Знания» под ответом (спека 2026-11-25, п. 28): `[{doc, n, id}]` — имя документа, номер куска
-    и id источника, без повторов пары (id, n). Ссылка на кусок вложения переживает снятие отметки «выдержки»."""
-    return core.knowledge_citations(state.DB, hits, _chunk_hash)
-
-
-def _chunk_hash(text: str) -> str:
-    return core.sha256_hex(text.encode("utf-8"))
-
-
-def chunk(uid: int, chat_id: str, doc_id: str, n: int) -> "dict | None":
-    """Кусок `n` для источника под ответом: действующий документ видимой базы или неизменившийся кусок своего
-    вложения в этом диалоге. Прежний id документа большого вложения читается, пока его индекс существует."""
-    return core.knowledge_read_chunk(state.DB, uid, chat_id, doc_id, n, visible_ids, (CHUNK_CHARS, OVERLAP))
+# Источники под ответом остаются доступны по id и номеру куска,
+# пока видна база или сохранилось исходное вложение этого диалога.
+hits_view = core.knowledge_hits_view
+_chunk_hash = core.knowledge_chunk_hash
+chunk = core.knowledge_chunk
 
 
 def render(hits: list[Hit]) -> str:
@@ -333,15 +243,8 @@ def excerpts(hits: list[Hit]) -> str:
     return core.knowledge_snippets(hits, True, False)
 
 
-def _head(doc_id: str, name: str, k: int) -> list[Hit]:
-    """Начало документа — когда по сообщению ничего не нашлось (модель хотя бы знает, о чём он)."""
-    return core.knowledge_document_start(state.DB, doc_id, name, k, Hit)
-
-
-def heads(att_ids) -> dict[str, str]:
-    """Начало больших вложений `att_ids` (первые TOP_K кусков, `excerpts`): id вложения → текст. Не зависит от
-    вопроса — запрос следующего хода повторяет старые сообщения байт в байт (спека п. 34)."""
-    return core.knowledge_attachment_heads(state.DB, list(att_ids), TOP_K)
+_head = core.knowledge_doc_head
+heads = core.knowledge_heads
 
 
 async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
@@ -358,22 +261,8 @@ async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
     return await execute(core.knowledge_turn(inputs, query, cache, found, vectors, internal, TOP_K))
 
 
-def adopt(uid: int, att_id: str, name: str, text: str, vectors: bool = True) -> str:
-    """Вложение, которое ход отдаёт модели выдержками, — документ знаний (повтор — тот же документ). Итог — id
-    документа. `vectors` False — без векторов (диалог через Cleaner при внешнем источнике, `vectors_for`)."""
-    handlers = uuid.uuid4, clock.NOW, index, kick
-    doc_id, added = core.knowledge_adopt(state.DB, uid, att_id, (name, text, vectors), handlers)
-    if added:
-        log.info("знания: вложение %s — документ %s", att_id[:8], doc_id[:8])
-    return doc_id
-
-
-def release(att_ids) -> None:
-    """Вложения, которые ход отдаёт модели целиком: их документы знаний не нужны (куски — каскадом); отметка
-    «модель видит выдержки» (`big_attachments`) снимается."""
-    count = core.knowledge_release_docs(state.DB, core.json_encode(list(att_ids)))
-    if count:
-        log.info("знания: документов вложений целиком — %d", count)
+adopt = core.knowledge_adopt_attachment
+release = core.knowledge_release_attachments
 
 
 # ---- базы -----------------------------------------------------------------------
@@ -386,11 +275,7 @@ class ChatKbsIn(BaseModel):
     kb_ids: list[str] = Field(max_length=32)
 
 
-def _name(text: str) -> str:
-    clean = core.knowledge_title(text)
-    if not clean:
-        raise HTTPException(422, {"code": "name", "message": NAME_WORDS})
-    return clean
+_name = core.knowledge_base_name
 
 
 def create_base(owner: "int | None", name: str) -> dict:
@@ -411,10 +296,7 @@ def _doc(owner: "int | None", kb_id: str, doc_id: str):
     return core.knowledge_require_base(owner, kb_id, doc_id)
 
 
-def retry_document(owner, kb_id, doc_id):
-    core.knowledge_retry_checked(state.DB, owner, kb_id, doc_id, (CHUNK_CHARS, OVERLAP),
-                                 (_doc, _source_conn, kick), HTTPException)
-    return _documents(doc_id)[0]
+retry_document = core.knowledge_retry_document
 
 
 @router.post("/knowledge/{kb_id}/documents/{doc_id}/retry")
@@ -439,13 +321,11 @@ def set_access(kb_id: str, groups: "list[int] | None") -> list[int]:
 
 async def purge_base(user_id: "int | None", kb_id: str) -> None:
     """Окончательно (корзина): база с документами и кусками — каскадом."""
-    if core.knowledge_purge_base(state.DB, kb_id, user_id):
-        log.info("знания: база %s удалена окончательно", kb_id[:8])
+    core.knowledge_purge(user_id, kb_id, False)
 
 
 async def purge_document(user_id: "int | None", doc_id: str) -> None:
-    if core.knowledge_purge_doc(state.DB, doc_id, user_id):
-        log.info("знания: документ %s удалён окончательно", doc_id[:8])
+    core.knowledge_purge(user_id, doc_id, True)
 
 
 @router.get("/knowledge", response_model=dict[str, Any])
@@ -480,7 +360,4 @@ async def delete_document(kb_id: str, doc_id: str, request: Request):
 @router.put("/chats/{chat_id}/knowledge")
 async def put_chat_kbs(chat_id: str, body: ChatKbsIn, request: Request):
     """Базы диалога — полной заменой; база, которой учётка не видит, — 404."""
-    uid = request.state.user.id
-    wanted = core.knowledge_replace_bases(state.DB, uid, chat_id, body.kb_ids, visible_ids, HTTPException, GONE)
-    log.info("чат %s: баз знаний %d", chat_id[:8], len(wanted))
-    return {"kb_ids": wanted}
+    return core.knowledge_assign_bases(request.state.user.id, chat_id, body.kb_ids)

@@ -141,16 +141,12 @@ def check_path(path: object) -> str:
 
 @router.post("/agents/{aid}/projects/{pid}/files")
 async def files(aid: int, pid: str, body: PathBody, request: Request):
-    code_transport.project_request(request, aid, pid)
-    return _relay(await code_transport.ask(request, aid, "files", project=pid, path=check_path(body.path)))
+    return await execute(core.workspace_file_listing(request, aid, pid, body, False))
 
 
 @router.post("/agents/{aid}/projects/{pid}/files/stats")
 async def file_stats(aid: int, pid: str, body: PathBody, request: Request):
-    code_transport.project_request(request, aid, pid)
-    path = _files.stats_path(body.path, bridge.LINKS.get(aid))
-    data = await code_transport.ask(request, aid, "file_stats", project=pid, path=path)
-    return _files.stats(data, path)
+    return await execute(core.workspace_file_listing(request, aid, pid, body, True))
 
 
 @router.post("/agents/{aid}/projects/{pid}/files/operate", status_code=204)

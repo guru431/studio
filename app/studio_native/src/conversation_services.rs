@@ -1,20 +1,20 @@
 //! Прикладные операции чата, личных файлов и выгрузки истории.
 mod archive;
-mod context;
-mod file_links;
+pub(super) mod context;
+pub(super) mod file_links;
 mod folders;
-mod history;
-mod library;
-mod memory;
-mod pending;
-mod planning;
-mod printing;
+pub(super) mod history;
+pub(super) mod library;
+pub(super) mod memory;
+pub(super) mod pending;
+pub(super) mod planning;
+pub(super) mod printing;
 mod projects;
-mod settings;
-mod shares;
-mod stream;
-mod tools;
-mod turns;
+pub(super) mod settings;
+pub(super) mod shares;
+pub(super) mod stream;
+pub(super) mod tools;
+pub(super) mod turns;
 
 use crate::sqlite::Obj;
 use pyo3::prelude::*;
@@ -28,7 +28,7 @@ fn db(py: Python<'_>) -> PyResult<Obj<'_>> {
 }
 
 #[pyfunction]
-fn new_id(py: Python<'_>) -> PyResult<Obj<'_>> {
+pub(super) fn new_id(py: Python<'_>) -> PyResult<Obj<'_>> {
     py.import("uuid")?.call_method0("uuid4")?.getattr("hex")
 }
 

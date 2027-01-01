@@ -24,13 +24,13 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mirror_new_group<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mirror_new_group<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.run("INSERT INTO mirror_groups(user_id) VALUES(?)", (uid,))?
         .getattr("lastrowid")
 }
 
 #[pyfunction]
-fn mirror_set_policy<'py>(
+pub(super) fn mirror_set_policy<'py>(
     db: &Obj<'py>,
     grp: i64,
     paths: &List<'py>,
@@ -50,7 +50,7 @@ fn mirror_set_policy<'py>(
 }
 
 #[pyfunction]
-fn mirror_save_revisions<'py>(
+pub(super) fn mirror_save_revisions<'py>(
     db: &Obj<'py>,
     cid: i64,
     confirmed: &Obj<'py>,
@@ -65,7 +65,7 @@ fn mirror_save_revisions<'py>(
 }
 
 #[pyfunction]
-fn mirror_read_pair<'py>(
+pub(super) fn mirror_read_pair<'py>(
     db: &Obj<'py>,
     x: i64,
     y: i64,
@@ -80,7 +80,7 @@ fn mirror_read_pair<'py>(
 }
 
 #[pyfunction]
-fn mirror_last_sync<'py>(db: &Obj<'py>, x: i64, y: i64) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn mirror_last_sync<'py>(db: &Obj<'py>, x: i64, y: i64) -> PyResult<Option<Obj<'py>>> {
     let row = db.one(
         "SELECT synced FROM mirror_pairs WHERE a=? AND b=?",
         (x.min(y), x.max(y)),
@@ -93,7 +93,10 @@ fn mirror_last_sync<'py>(db: &Obj<'py>, x: i64, y: i64) -> PyResult<Option<Obj<'
 }
 
 #[pyfunction]
-fn mirror_decode_versions<'py>(blobs: &List<'py>, state: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mirror_decode_versions<'py>(
+    blobs: &List<'py>,
+    state: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     let py = state.py();
     let decode = |blob: Obj<'py>| -> PyResult<Obj<'py>> {
         let value = state.call1((blob,))?;
@@ -108,7 +111,7 @@ fn mirror_decode_versions<'py>(blobs: &List<'py>, state: &Obj<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn mirror_read_snapshot<'py>(db: &Obj<'py>, x: i64, y: i64) -> PyResult<Tuple<'py>> {
+pub(super) fn mirror_read_snapshot<'py>(db: &Obj<'py>, x: i64, y: i64) -> PyResult<Tuple<'py>> {
     let (sql, args) = mirror_snapshot_query(x, y);
     let row = db.one(&sql, args)?;
     (
@@ -121,7 +124,7 @@ fn mirror_read_snapshot<'py>(db: &Obj<'py>, x: i64, y: i64) -> PyResult<Tuple<'p
 }
 
 #[pyfunction]
-fn mirror_write_snapshot<'py>(
+pub(super) fn mirror_write_snapshot<'py>(
     db: &Obj<'py>,
     ids: (i64, i64),
     values: (Dict<'py>, Dict<'py>),
@@ -137,7 +140,7 @@ fn mirror_write_snapshot<'py>(
 }
 
 #[pyfunction]
-fn mirror_display_name<'py>(
+pub(super) fn mirror_display_name<'py>(
     row: &Obj<'py>,
     location: &Obj<'py>,
     invalid: &Obj<'py>,
@@ -158,7 +161,7 @@ fn mirror_display_name<'py>(
 }
 
 #[pyfunction]
-fn mirror_project_list<'py>(
+pub(super) fn mirror_project_list<'py>(
     db: &Obj<'py>,
     aid: i64,
     pid: &Obj<'py>,
@@ -272,7 +275,7 @@ pub(super) fn mirror_target_id<'py>(target: &Obj<'py>) -> PyResult<Option<Obj<'p
 }
 
 #[pyfunction]
-fn mirror_private<'py>(db: &Obj<'py>, aid: &Obj<'py>, pid: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn mirror_private<'py>(db: &Obj<'py>, aid: &Obj<'py>, pid: &Obj<'py>) -> PyResult<bool> {
     Ok(db
         .one(
             "SELECT 1 FROM project_members WHERE agent_id=? AND project=? LIMIT 1",

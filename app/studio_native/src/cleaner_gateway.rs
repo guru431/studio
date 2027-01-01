@@ -375,7 +375,7 @@ pub(super) fn cleaner_events_url<'py>(
 }
 
 #[pyfunction]
-fn cleaner_workspace_address<'py>(
+pub(super) fn cleaner_workspace_address<'py>(
     cfg: &Obj<'py>,
     address: &Obj<'py>,
     url: &Obj<'py>,
@@ -393,7 +393,7 @@ fn cleaner_workspace_address<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_credentials<'py>(
+pub(super) fn cleaner_manual_credentials<'py>(
     request: &Obj<'py>,
     uid: &Obj<'py>,
     automatic: &Obj<'py>,

@@ -259,7 +259,7 @@ pub(super) fn agent_notice(aid: i64, project: &str, chat: &str) -> (String, Stri
 }
 
 #[pyfunction]
-fn agent_notice_owner<'py>(
+pub(super) fn agent_notice_owner<'py>(
     initiators: &Dict<'py>,
     aid: &Value<'py>,
     owner: &Value<'py>,

@@ -17,7 +17,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mirror_insert_copy<'py>(
+pub(super) fn mirror_insert_copy<'py>(
     db: &Obj<'py>,
     grp: i64,
     agent: i64,
@@ -96,7 +96,7 @@ pub(super) fn mirror_write_policy<'py>(
 }
 
 #[pyfunction]
-fn mirror_merge_groups<'py>(
+pub(super) fn mirror_merge_groups<'py>(
     db: &Obj<'py>,
     into: i64,
     other: i64,
@@ -130,7 +130,7 @@ fn mirror_merge_groups<'py>(
 }
 
 #[pyfunction]
-fn mirror_remove_copy(db: &Obj<'_>, cid: i64, prune: bool) -> PyResult<()> {
+pub(super) fn mirror_remove_copy(db: &Obj<'_>, cid: i64, prune: bool) -> PyResult<()> {
     let row = db.one("DELETE FROM mirror_copies WHERE id=? RETURNING grp", (cid,))?;
     if prune && !row.is_none() {
         let grp = row.get_item(0)?;
@@ -140,7 +140,7 @@ fn mirror_remove_copy(db: &Obj<'_>, cid: i64, prune: bool) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn mirror_held_blobs<'py>(db: &Obj<'py>, cid: i64) -> PyResult<List<'py>> {
+pub(super) fn mirror_held_blobs<'py>(db: &Obj<'py>, cid: i64) -> PyResult<List<'py>> {
     let rows = db.run(
         "SELECT (SELECT held FROM mirror_copies WHERE id=?) \
          UNION ALL SELECT CASE WHEN a=? THEN state_a ELSE state_b END FROM mirror_pairs WHERE a=? OR b=?",
@@ -185,7 +185,7 @@ pub(super) fn mirror_commit_pair<'py>(
 }
 
 #[pyfunction]
-fn mirror_combine_copies<'py>(
+pub(super) fn mirror_combine_copies<'py>(
     db: &Obj<'py>,
     keep: &Obj<'py>,
     drop: &Obj<'py>,
@@ -257,7 +257,7 @@ fn mirror_combine_copies<'py>(
 }
 
 #[pyfunction]
-fn mirror_place<'py>(
+pub(super) fn mirror_place<'py>(
     db: &Obj<'py>,
     mut cid: i64,
     project: &Obj<'py>,
@@ -312,7 +312,7 @@ fn mirror_place<'py>(
 }
 
 #[pyfunction]
-fn mirror_adopt_row<'py>(
+pub(super) fn mirror_adopt_row<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     codec: (Obj<'py>, Obj<'py>),
@@ -389,7 +389,7 @@ fn mirror_adopt_row<'py>(
 }
 
 #[pyfunction]
-fn mirror_adopt(db: &Obj<'_>, adopt: &Obj<'_>) -> PyResult<(usize, Vec<String>)> {
+pub(super) fn mirror_adopt(db: &Obj<'_>, adopt: &Obj<'_>) -> PyResult<(usize, Vec<String>)> {
     let mut moved = 0;
     let mut failed = Vec::new();
     let rows = db.all(

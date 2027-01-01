@@ -13,7 +13,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::types::PyString;
 
 #[pyfunction]
-fn gateway_allowed(parsed: &Value<'_>, ports: &Dict<'_>, allowlist: &Value<'_>) -> PyResult<bool> {
+pub(super) fn gateway_allowed(
+    parsed: &Value<'_>,
+    ports: &Dict<'_>,
+    allowlist: &Value<'_>,
+) -> PyResult<bool> {
     if parsed.is_none() {
         return Ok(false);
     }

@@ -88,7 +88,7 @@ fn cleaner_jwks<'py>(numbers: &Obj<'py>, kid: &Obj<'py>) -> PyResult<Dict<'py>> 
 }
 
 #[pyfunction]
-fn cleaner_pending_flow<'py>(
+pub(super) fn cleaner_pending_flow<'py>(
     cfg: &Obj<'py>,
     token: &Obj<'py>,
     lifetime: i64,
@@ -107,7 +107,7 @@ fn cleaner_pending_flow<'py>(
 }
 
 #[pyfunction]
-fn cleaner_continuation_cookie<'py>(
+pub(super) fn cleaner_continuation_cookie<'py>(
     cfg: &Obj<'py>,
     flow: &Obj<'py>,
     cipher: &Obj<'py>,
@@ -160,7 +160,7 @@ fn cleaner_login_action<'py>(
 }
 
 #[pyfunction]
-fn cleaner_login_response<'py>(
+pub(super) fn cleaner_login_response<'py>(
     db: &Obj<'py>,
     cfg: &Obj<'py>,
     flow: &Obj<'py>,

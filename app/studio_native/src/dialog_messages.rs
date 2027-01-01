@@ -80,7 +80,7 @@ pub(super) fn dialog_browser_status<'py>(
 }
 
 #[pyfunction]
-fn dialog_open_cards<'py>(
+pub(super) fn dialog_open_cards<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     now: &Obj<'py>,
@@ -98,7 +98,7 @@ fn dialog_open_cards<'py>(
 }
 
 #[pyfunction]
-fn dialog_expire_card<'py>(
+pub(super) fn dialog_expire_card<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     now: &Obj<'py>,
@@ -114,7 +114,7 @@ fn dialog_expire_card<'py>(
 }
 
 #[pyfunction]
-fn dialog_request_text<'py>(db: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_request_text<'py>(db: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
     let empty = PyString::new(db.py(), "").into_any();
     let field = |key| match task.getattr(key) {
         Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(db.py()) => {
@@ -211,7 +211,7 @@ pub(super) fn dialog_message_sources<'py>(
 }
 
 #[pyfunction]
-fn dialog_recent_skill<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_recent_skill<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT skill FROM messages WHERE chat_id = ? AND unchosen = 0 AND skill IS NOT NULL ORDER \
         BY created DESC, rowid DESC LIMIT 1",
@@ -251,7 +251,7 @@ pub(super) fn dialog_latest_choice<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn dialog_new_transcript<'py>(
+pub(super) fn dialog_new_transcript<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     consent: &Obj<'py>,
@@ -264,7 +264,7 @@ fn dialog_new_transcript<'py>(
 }
 
 #[pyfunction]
-fn dialog_route_attachments<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_route_attachments<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE attachments SET cleaner_used = 1 WHERE cleaner_used = 0 AND message_id IN (SELECT id \
         FROM messages WHERE chat_id = ?)",

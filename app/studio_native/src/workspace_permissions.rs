@@ -60,7 +60,7 @@ fn workspace_apply_action<'py>(
 }
 
 #[pyfunction]
-fn workspace_expire_members(
+pub(super) fn workspace_expire_members(
     db: &Obj<'_>,
     clock: &Obj<'_>,
     wake: &Obj<'_>,
@@ -81,7 +81,7 @@ fn workspace_expire_members(
 }
 
 #[pyfunction]
-fn workspace_accessible_agent<'py>(
+pub(super) fn workspace_accessible_agent<'py>(
     db: &Obj<'py>,
     uid: i64,
     aid: i64,
@@ -126,7 +126,7 @@ pub(super) fn workspace_share_check<'py>(
 }
 
 #[pyfunction]
-fn workspace_withdraw<'py>(
+pub(super) fn workspace_withdraw<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     grant: (i64, &str, i64),
@@ -153,7 +153,7 @@ fn workspace_withdraw<'py>(
 }
 
 #[pyfunction]
-fn workspace_grants_removed<'py>(
+pub(super) fn workspace_grants_removed<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     grants: &Obj<'py>,
@@ -179,7 +179,7 @@ fn workspace_grants_removed<'py>(
 }
 
 #[pyfunction]
-fn workspace_depart<'py>(
+pub(super) fn workspace_depart<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     aid: i64,
@@ -204,7 +204,7 @@ fn workspace_depart<'py>(
 }
 
 #[pyfunction]
-fn workspace_invite<'py>(
+pub(super) fn workspace_invite<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     target: (i64, Obj<'py>),
