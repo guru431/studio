@@ -2339,6 +2339,10 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .code-agent-up, .code-agent-down { width: var(--h-touch); min-height: var(--h-touch); }
 }
 .code-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-2); }
+@media (max-width: 760px), (pointer: coarse) {
+  .code-panel > :is(.code-panel-agents, .code-panel-body) {
+    overflow-x: hidden; overscroll-behavior: none; touch-action: pan-y pinch-zoom; }
+}
 .code-panel-footer { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: var(--space-3); padding: var(--space-4) var(--space-5);
   border-top: 1px solid var(--line); background: var(--surface-side); }
 .code-panel-footer .input, .code-panel-footer .btn { width: 100%; min-width: 0; min-height: var(--h-sm); border-radius: var(--r-sm); }
@@ -2724,6 +2728,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 
 /* телефон: панель выезжает слева по ☰ (как список диалогов чата), переключатели — второй строкой */
 @media (max-width: 760px) {
+  :root:has(.code-ws.panel-open > .code-panel) { overscroll-behavior: none; }
   .code-panel { position: fixed; z-index: var(--z-drawer); top: 0; bottom: var(--tabs-h); left: 0; width: min(280px, calc(100 * var(--vw) - 12px)); height: auto; align-self: stretch;
     padding-top: env(safe-area-inset-top, 0px); transform: translateX(-100%); visibility: hidden;
     transition: transform .2s ease, visibility 0s linear .2s; box-shadow: none; }
@@ -2899,6 +2904,11 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-timeline > .code-step[data-state="running"]::before { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent); }
 .code-timeline-text:empty { display: none; }
 .code-timeline > .code-msg.user { align-self: flex-end; }
+@media (max-width: 760px), (pointer: coarse) and (max-height: 460px) and (orientation: landscape) {
+  .project-conversation .feed { gap: var(--space-6); padding-block: var(--space-6); }
+  .code-feed, .code-timeline { gap: var(--space-4); }
+  .code-step > summary { padding-block: var(--space-2); }
+}
 .code-step-state, .code-step-metrics { color: var(--text-2); font-size: var(--fs-xs); }
 .code-step-metrics { display: flex; align-items: baseline; gap: var(--space-4); white-space: nowrap; }
 .code-step-duration:empty, .code-step-file-count:empty { display: none; }

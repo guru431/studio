@@ -1068,6 +1068,12 @@ def test_code_phone_projects_fill_the_panel_and_accept_taps(iphone, tmp_path):
     box = panel.bounding_box()
     rail = page.locator("#rail").bounding_box()
     assert abs(box["height"] - rail["y"]) <= 1, (box, rail)
+    # Windows WebKit не реализует overscroll-behavior. Здесь проверяем ось жеста и прокрутку.
+    for selector in ('.code-panel-agents', '.code-panel-body'):
+        assert panel.locator(selector).evaluate("""e => {
+            const style = getComputedStyle(e);
+            return [style.overflowX, style.overflowY, style.touchAction];
+        }""") == ['hidden', 'auto', 'pan-y pinch-zoom']
     # Проверка попадания касания: наличие строк в DOM не означает, что они видны в обрезанной панели.
     alpha = page.locator(f"#code-projects li[data-pid='{pid('alpha')}'] .code-project-name")
     alpha.tap(trial=True)
@@ -1086,7 +1092,10 @@ def test_code_phone_projects_fill_the_panel_and_accept_taps(iphone, tmp_path):
     pw.expect(page.locator(".code-place-project")).to_have_text("beta")
     assert page.url.endswith(f"#/code/{aid}/{pid('beta')}")
     page.locator("#code-panel-toggle").tap()
-    page.locator(f"#code-projects li[data-pid='{pid('zulu')}'] .code-project-name").tap()
+    zulu = page.locator(f"#code-projects li[data-pid='{pid('zulu')}'] .code-project-name")
+    zulu.scroll_into_view_if_needed()
+    assert panel.locator('.code-panel-body').evaluate('e => e.scrollTop > 0')
+    zulu.tap()
     panel.wait_for(state="hidden")
     pw.expect(page.locator(".code-place-project")).to_have_text("zulu")
     fits(page)

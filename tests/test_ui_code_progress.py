@@ -122,6 +122,12 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert [value.strip() for value in page.locator('.code-timeline-text').all_text_contents()] == expected
             assert page.locator('.code-step').count() == 7
             assert page.locator('.code-step[open]').count() == 0
+            spacing = page.locator('.code-timeline').evaluate("""timeline => {
+              const [text, card] = timeline.children;
+              return [card.getBoundingClientRect().top - text.getBoundingClientRect().bottom,
+                parseFloat(getComputedStyle(card.querySelector('summary')).paddingBlockStart)];
+            }""")
+            assert spacing == ([8, 4] if width == 320 else [12, 6]), spacing
             assert page.locator('.code-step-input').count() == 0
             assert [value.strip() for value in page.locator('.code-step-launcher').all_text_contents()] == [
                 'powershell -NoProfile -c', 'powershell -NoProfile -c', 'powershell -c', '', '', '', '',

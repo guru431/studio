@@ -62,6 +62,8 @@ def test_update_shows_running_version_waits_and_observes_new_version(browser, li
     try:
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('code'),
             ('wait', "!!document.querySelector('#code-projects li')"),
+            ('eval', 'overscroll', """['html', '.code-panel-agents', '.code-panel-body']
+              .map(selector => getComputedStyle(document.querySelector(selector)).overscrollBehavior)"""),
             ('eval', 'before', f"document.querySelector('{row} .code-agent-version').textContent"),
             ('eval', 'available', f"document.querySelector('{row} .code-agent-update').title"),
             ('eval', 'noNote', f"document.querySelector('{row} .code-agent-update-status') === null"),
@@ -78,7 +80,8 @@ def test_update_shows_running_version_waits_and_observes_new_version(browser, li
     finally:
         server.stop()
     assert not result.get('failed'), result
-    assert result['values'] == {'go': '#/code', 'before': '0.10.0', 'geometry': True, 'disabled': True,
+    assert result['values'] == {'go': '#/code', 'overscroll': ['none' if width == 320 else 'auto'] * 3,
+                                'before': '0.10.0', 'geometry': True, 'disabled': True,
                                 'available': 'Обновить мост до 0.10.1', 'noNote': True,
                                 'complete': True, 'installer': None,
                                 'current': 'Уже установлена последняя версия моста'}

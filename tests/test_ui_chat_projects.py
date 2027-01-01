@@ -318,6 +318,7 @@ def test_project_chat_arrows_align_with_composer(browser, live, width):
           const arrows = [...document.querySelectorAll('#chat-message-up, #chat-message-down')];
           const nav = arrows[0].parentElement;
           const feed = document.querySelector('#messages');
+          const feedList = feed.querySelector('.feed');
           const pre = feed.querySelector('.md pre');
           const code = pre.querySelector('code');
           const stats = document.querySelector('#chat-stats-open');
@@ -336,6 +337,8 @@ def test_project_chat_arrows_align_with_composer(browser, live, width):
               navScrollbar: getComputedStyle(nav).scrollbarWidth,
               feedOverflowX: feed.scrollWidth - feed.clientWidth,
               feedOverflowY: feed.scrollHeight - feed.clientHeight,
+              feedGap: getComputedStyle(feedList).rowGap,
+              feedPadding: getComputedStyle(feedList).paddingBlockStart,
               codeOverflowX: Math.max(pre.scrollWidth - pre.clientWidth, code.scrollWidth - code.clientWidth),
               overlap: arrows.some(arrow => {
                 const box = arrow.getBoundingClientRect();
@@ -354,6 +357,7 @@ def test_project_chat_arrows_align_with_composer(browser, live, width):
         assert (layout["navOverflowX"], layout["navScrollbar"]) == ("hidden", "none"), layout
         assert layout["feedOverflowX"] == 0, layout
         assert layout["feedOverflowY"] > 0 and layout["codeOverflowX"] > 0, layout
+        assert (layout["feedGap"], layout["feedPadding"]) == (("12px", "12px") if width == 320 else ("18px", "20px")), layout
     assert not problems(result), problems(result)
 
 
