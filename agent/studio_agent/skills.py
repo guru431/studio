@@ -3,8 +3,6 @@
 Список — имя и описание из начала файла, без текста; текст — по одному навыку. Пути — как у чтения файлов
 (`files.resolve`): ссылка внутри проекта читается, выход за проект — запись пропущена или `outside`."""
 
-import codecs
-import json
 import os
 import re
 import stat
@@ -12,71 +10,24 @@ from pathlib import Path
 
 from . import events, files, limits
 from .errors import Refused
+from .native import core
 
 FOLDERS = (".agents/skills", ".claude/skills")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 DESCRIPTION_MAX = 200
 HEAD = 4096  # байт начала файла для описания в списке
-FOLDED = ("", ">", "|", ">-", "|-", ">+", "|+")  # описание — следующими строками с отступом
-
-
-def _value(raw: str) -> str:
-    """Значение строки заголовка: в двойных кавычках — JSON-строка, в одинарных — YAML-строка, иначе как есть."""
-    raw = raw.strip()
-    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
-        try:
-            value = json.loads(raw)
-        except ValueError:
-            return raw[1:-1]
-        return value if isinstance(value, str) else raw
-    if len(raw) >= 2 and raw[0] == raw[-1] == "'":
-        return raw[1:-1].replace("''", "'")
-    return raw
 
 
 def head(text: str) -> tuple[str, str]:
     """(описание, текст без заголовка). Заголовок — между первой строкой `---` и следующей `---`; описание — его
     `description:`; без заголовка — первая непустая строка без ведущих `#`. Описание — до `DESCRIPTION_MAX`."""
-    text = text.lstrip("﻿").replace("\r", "")
-    lines = text.split("\n")
-    close = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None) \
-        if lines[0].strip() == "---" else None
-    description = ""
-    if close is not None:
-        header, body = lines[1:close], "\n".join(lines[close + 1:])
-        for i, line in enumerate(header):
-            if not line.startswith("description:"):
-                continue
-            raw = line[len("description:"):].strip()
-            if raw in FOLDED:
-                folded = []
-                for more in header[i + 1:]:
-                    if more[:1] not in (" ", "\t"):
-                        break
-                    folded.append(more.strip())
-                description = " ".join(part for part in folded if part)
-            else:
-                description = _value(raw)
-            break
-    else:
-        body = text
-        for line in lines:
-            line = line.strip()
-            if line and line != "---":
-                description = line.lstrip("#").strip()
-                break
+    description, body = core.skill_head(text)
     return events.clip(" ".join(description.split()), DESCRIPTION_MAX), body
 
 
 def _head_text(data: bytes) -> str | None:
     """Начало файла текстом; NUL или не UTF-8 — `None`. Лишний байт отличает срез `HEAD` от конца файла."""
-    prefix = data[:HEAD]
-    if b"\0" in prefix:
-        return None
-    try:
-        return codecs.getincrementaldecoder("utf-8")().decode(prefix, final=len(data) <= HEAD)
-    except UnicodeDecodeError:
-        return None
+    return core.skill_prefix(data, HEAD)
 
 
 def _entry(project: Path, folder: str, name: str) -> dict | None:

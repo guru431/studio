@@ -1,12 +1,12 @@
 """Просмотр штатных дочерних сессий Claude без управления их исполнением."""
 
 import functools
-import json
 
 import claude_agent_sdk
 from claude_agent_sdk._internal.sessions import _collect_agent_files, _resolve_subagents_dir
 
-from . import limits, permissions, sessions, task_metrics
+from . import limits, sessions
+from .native import core
 from .errors import Refused
 
 TAIL_BYTES = 32 * 1024
@@ -15,36 +15,15 @@ TAIL_BYTES = 32 * 1024
 @functools.lru_cache(maxsize=256)
 def _metrics(path, stamp, size):
     """Читаем числовые поля, расход одного ответа учитываем один раз даже при нескольких блоках."""
-    rows, first, last, complete = {}, None, None, False
     try:
         with path.open("rb") as stream:
             data = stream.read(limits.HISTORY_BUDGET + 1)
-        complete = len(data) <= limits.HISTORY_BUDGET
-        for line in data[:limits.HISTORY_BUDGET].splitlines():
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict) or record.get("type") not in ("user", "assistant"):
-                continue
-            moment = task_metrics.timestamp(record.get("timestamp"))
-            if moment is not None:
-                first = moment if first is None else min(first, moment)
-                last = moment if last is None else max(last, moment)
-            message = record.get("message")
-            if record["type"] != "assistant" or not isinstance(message, dict):
-                continue
-            usage = permissions.token_usage(message.get("usage")) or {}
-            key = message.get("id") or record.get("uuid")
-            if isinstance(key, str) and "total" in usage:
-                rows[key] = max(rows.get(key, 0), usage["total"])
     except OSError:
         return {}
-    result = {"started_at": first} if first is not None else {}
-    if first is not None and last is not None and complete and _tail_status(path, stamp, size) == "completed":
-        result.update(ended_at=last, duration_ms=max(0, (last - first) * 1000))
-    if rows and complete:
-        result["total_tokens"] = sum(rows.values())
+    complete = len(data) <= limits.HISTORY_BUDGET
+    result = core.claude_child_metrics(data[:limits.HISTORY_BUDGET].splitlines(), complete)
+    if "ended_at" in result and _tail_status(path, stamp, size) != "completed":
+        del result["ended_at"], result["duration_ms"]
     return result
 
 
@@ -56,20 +35,8 @@ def _tail_status(path, stamp, size):
             start = max(0, size - TAIL_BYTES)
             stream.seek(start)
             lines = stream.read(TAIL_BYTES).splitlines()
-        if start:
-            lines = lines[1:]  # первая строка могла начаться до прочитанного хвоста
-        for line in reversed(lines):
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            if not isinstance(row, dict):
-                return "unknown"
-            if row.get("type") not in ("user", "assistant"):
-                continue
-            message = row.get("message")
-            return ("completed" if row["type"] == "assistant" and isinstance(message, dict)
-                    and message.get("stop_reason") == "end_turn" else "unknown")
-    except (OSError, ValueError):
+        return core.claude_tail(lines, bool(start))
+    except OSError:
         pass
     return "unknown"
 
@@ -101,16 +68,8 @@ def list_children(project, chat, *, choices=None, live=()):
     if not live and not sessions.exists(project, chat):
         raise Refused("not_found", "Сессия не найдена")
     details = choices.details(chat) if choices is not None else {}
-    saved = details.get("subagent_statuses")
-    saved = saved if isinstance(saved, dict) else {}
-    rows = {aid: {"id": aid, "title": f"Агент {aid}", "status": saved.get(aid, "unknown")}
-            for aid in claude_agent_sdk.list_subagents(chat, directory=str(project))}
-    metrics = details.get("subagent_metrics") or {}
-    for aid, row in rows.items():
-        if isinstance(metrics, dict) and isinstance(metrics.get(aid), dict):
-            row.update(task_metrics.numeric(metrics[aid]))
-    for row in live:
-        rows[row["id"]] = dict(row)
+    members = claude_agent_sdk.list_subagents(chat, directory=str(project))
+    rows = core.claude_children(members, details, live)
     unfinished = {aid for aid, row in rows.items() if row["status"] != "running"}
     for aid, status in _transcript_statuses(project, chat, unfinished).items():
         if status == "completed":

@@ -21,7 +21,8 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, CLIJSONDecod
                               SystemMessage, UserMessage)
 
 from . import attachments as attachment_input
-from . import cli, events, history_images, image_input, limits, mcp, permissions, sessions, store, task_metrics, timeline
+from . import cli, events, history_images, image_input, limits, mcp, permissions, sessions, store, task_metrics
+from .native import core
 from .claude_sdk import ClaudeSDKClient
 from .errors import Refused
 from . import studio_cli
@@ -242,16 +243,7 @@ class Runner:
             raise Refused("idle")
         async with t.input_lock:
             self.check_owner(pid, chat, owner)
-            if t.finishing or t.stopped or t.closing:
-                raise Refused("idle")
-            if t.queue_paused:
-                raise Refused("busy", "Сначала завершите редактирование очереди")
-            if not t.accepted:
-                raise Refused("busy", "Задание ещё запускается — отправьте уточнение через несколько секунд")
-            if len(t.followups) >= 20:
-                raise Refused("busy", "В одном ходе можно отправить до 20 уточнений")
-            if len(json.dumps(t.followups, ensure_ascii=True)) + len(json.dumps(text, ensure_ascii=True)) > limits.HISTORY_BUDGET // 4:
-                raise Refused("busy", "Уточнения заполнили текущий ход — дождитесь ответа")
+            core.check_followup(t, text, limits.HISTORY_BUDGET)
             message_id = secrets.token_hex(8)
             prompt = await self._attachment_text(t, text, attachments or [])
             if t.finishing or t.stopped or t.closing or self._turn(pid, chat) is not t:
@@ -259,49 +251,21 @@ class Runner:
             if mode not in ("steer", "queue"):
                 raise Refused("invalid")
             mode = self._queue_input(t, prompt, images, message_id) if mode == "queue" else await self._steer_input(t, prompt, images, message_id)
-            if mode == "queue":
-                t.queue_meta[message_id] = {"suffix": prompt[len(text):], "version": 1,
-                                           "text": text, "images": len(images), "attachments": len(attachments or [])}
-                if actor is not None:
-                    t.queue_meta[message_id]["actor"] = actor
-            # В снимке нет повторных мегабайт картинок; оригиналы уже принял CLI.
-            item = {"id": message_id, "text": text + (f"\n[Images: {len(images)}]" if images else "") +
-                    (f"\n[Attachments: {len(attachments)}]" if attachments else ""),
-                    "mode": mode, "time": self.now()}
+            # В снимок попадают только ссылки, без локальных путей и байтов изображений.
+            event = core.followup(t, message_id, text, prompt, mode, actor, len(images),
+                                  len(attachments or []), self.now())
             if images:
-                image_message = f"followup:{message_id}"
-                self._live_images.remember(project=t.project, chat=chat, message=image_message, images=images)
-                item.update(image_message_id=image_message,
-                            images=[history_images.reference(index) for index in range(len(images))])
-            position = t.feed.position()
-            if position is not None:
-                item["position"] = position
-            t.followups.append(item)
-            self._send(t, {"k": "followup", **item,
-                           **({"version": 1, "input_text": text} if mode == "queue" else {})})
+                self._live_images.remember(project=t.project, chat=chat, message=event["image_message_id"], images=images)
+            self._send(t, event)
             return {"mode": mode, "id": message_id}
 
     def _queue_input(self, t, text, images, message_id):
-        size = sum(len(image["data"]) * 3 // 4 - (2 if image["data"].endswith("==") else 1 if image["data"].endswith("=") else 0)
-                   for _, _, shots in [*t.queued, (message_id, text, images)] for image in shots)
-        if size > limits.IMAGES_MAX:
-            raise Refused("too_large", "Вложения заполнили очередь — дождитесь выполнения заданий")
-        t.queued.append((message_id, text, images))
-        return "queue"
+        return core.queue_input(t, text, images, message_id, limits.IMAGES_MAX)
 
-    @staticmethod
-    def _queue_state(t):
-        pending = {row[0] for row in t.queued}
-        return [{**item, "version": t.queue_meta.get(item["id"], {}).get("version", 1),
-                 "input_text": t.queue_meta.get(item["id"], {}).get("text", item["text"])}
-                for item in t.followups if item["id"] in pending]
+    _queue_state = staticmethod(core.queue_state)
 
     def _queued_sent(self, t, message_id):
-        t.queued = [row for row in t.queued if row[0] != message_id]
-        t.queue_meta.pop(message_id, None)
-        for item in t.followups:
-            if item["id"] == message_id:
-                item["sent"] = True
+        core.queued_sent(t, message_id)
         self._send(t, {"k": "followup_sent", "id": message_id})
 
     async def pause_queue(self, pid, chat, paused, *, owner=None):
@@ -355,32 +319,9 @@ class Runner:
             raise Refused("gone", "Сообщение уже передано помощнику или задание завершилось")
         async with t.input_lock:
             self.check_owner(pid, chat, owner)
-            queued = next((row for row in t.queued if row[0] == message_id), None)
-            if queued is None or t.finishing or t.stopped or t.closing:
-                raise Refused("gone", "Сообщение уже передано помощнику или задание завершилось")
-            meta = t.queue_meta.get(message_id, {"version": 1, "suffix": ""})
-            if version != meta["version"]:
-                raise Refused("conflict", "Очередь изменена в другом окне — обновите её")
-            item = next(row for row in t.followups if row["id"] == message_id)
+            core.edit_queue(t, message_id, version, text, limits.HISTORY_BUDGET)
             if text is None:
-                t.queued.remove(queued)
-                t.followups.remove(item)
-                t.queue_meta.pop(message_id, None)
-                if not t.queued:
-                    t.queue_paused = False
-                    t.queue_wake.set()
                 self._send(t, {"k": "followup_removed", "id": message_id})
-            else:
-                if not text.strip() and not meta.get("images") and not meta.get("attachments"):
-                    raise Refused("invalid", "Задание пустое; используйте удаление сообщения")
-                if len(json.dumps(t.followups, ensure_ascii=True)) - len(json.dumps(item["text"], ensure_ascii=True)) + len(json.dumps(text, ensure_ascii=True)) > limits.HISTORY_BUDGET // 4:
-                    raise Refused("too_large", "Текст заполнил очередь — сократите сообщение")
-                t.queued[t.queued.index(queued)] = (message_id, text + meta["suffix"], queued[2])
-                meta["version"] += 1
-                meta["text"] = text
-                t.queue_meta[message_id] = meta
-                item["text"] = text + (f"\n[Images: {meta['images']}]" if meta.get("images") else "") + (
-                    f"\n[Attachments: {meta['attachments']}]" if meta.get("attachments") else "")
             t.queue_wake.set()  # правка — заново отсчитать срок паузы
             current = self._queue_state(t)
             self._send(t, {"k": "queue", "items": current, "paused": t.queue_paused})
@@ -478,24 +419,8 @@ class Runner:
     @classmethod
     def _snapshot(cls, t: _Turn, text: str, steps: list[dict], asks: list[dict], details=None) -> events.Ready:
         """В потоке: снимок в пределах `HISTORY_BUDGET` и его ASCII-JSON."""
-        followups = [dict(item) for item in (details or {}).get("followups", t.followups)]
-        room = limits.HISTORY_BUDGET - len(json.dumps(asks, ensure_ascii=True)) - len(json.dumps(followups, ensure_ascii=True)) - len(json.dumps(cls._queue_state(t), ensure_ascii=True))
-        extra = {k: v for k, v in (details or {}).items() if k in ("timeline", "progress") and v}
-        body = sessions.fit([timeline.compact({"text": text, "steps": steps, **extra})], room)[0]
-        if body["text"] != text or len(body["steps"]) != len(steps) or ("timeline" in extra and "timeline" not in body):
-            for item in followups:
-                item.pop("position", None)
-        return events.ready(cls._frame(t, {"k": "snapshot", "text": body["text"], "steps": body["steps"],
-                                           "asks": asks, **({"context": t.context} if t.context else {}),
-                                           **(details or {}).get("token_metrics", {}),
-                                           **({"settings": t.settings} if t.settings else {}),
-                                           **({"activity": t.activity} if t.activity else {}),
-                                           **{k: body[k] for k in ("timeline", "progress") if k in body},
-                                           **({"owner": t.owner, "accepted": t.accepted} if t.owner else {}),
-                                           **({"queue": cls._queue_state(t)} if t.queued else {}),
-                                           **({"queue_paused": True} if t.queue_paused else {}),
-                                           **({"remaining": details["remaining"]} if details and "remaining" in details else {}),
-                                           **({"followups": followups} if followups else {})}))
+        event = core.turn_snapshot(t, text, steps, asks, details or {}, limits.HISTORY_BUDGET, sessions.fit)
+        return events.ready(cls._frame(t, event))
 
     def answer(self, pid: str, chat: str, request_id: str, decision: str, message: str | None, answers) -> None:
         """Ответ на карточку; неверные поля — `invalid`, карточки нет (или ход другого проекта) — `gone`."""
@@ -573,26 +498,18 @@ class Runner:
 
     def live(self) -> dict[str, bool]:
         """Идущие ходы: чат → ждёт ли ход ответа на карточку."""
-        return {chat: bool(t.asks) for chat, t in self._turns.items()}
+        return core.runner_live(self._turns)
 
     def open_asks(self) -> list[dict]:
         """Открытые карточки ходов — студии при каждом новом канале (протокол §18, `welcome.open_asks`)."""
-        return [{"project": t.pid, "chat": t.chat, "project_name": t.project.name, "status": a.event["kind"],
-                 "request_id": rid}
-                for t in self._turns.values() for rid, a in t.asks.items()
-                if a.event.get("kind") in ("permission", "question")]
+        return core.runner_asks(self._turns)
 
     def live_image(self, project, chat, message_id, index):
         return self._live_images.get(project, chat, message_id, index)
 
     def activity(self) -> list[dict]:
         """Идентификаторы, модель и статус текущих ходов без запуска CLI."""
-        return [{"project": t.pid, "chat": t.chat, "running": True, "asking": bool(t.asks),
-                **({"model": model} if (model := (t.settings or {}).get("model")) else {}),
-                **({"queue_paused": True, "queue_count": len(t.queued),
-                    **({"queue_remaining": max(0, t.pause_until - self.monotonic())} if t.pause_until else {})}
-                   if t.queue_paused and t.queued else {})}
-                for t in self._turns.values()]
+        return core.runner_activity(self._turns, self.monotonic)
 
     def children(self, pid, chat):
         """Живые и уже завершённые подзадачи текущего хода, без чтения диска из цикла."""
@@ -670,30 +587,9 @@ class Runner:
                         if result_message or idle_message:
                             received_result = received_result or result_message
                             async with t.input_lock:
-                                # Ответ на уведомление не подтверждает отправленный пользователем ввод.
-                                # У старого CLI без origin фоновый ответ идёт после всего явного ввода.
-                                if result_message:
-                                    t.answered = True
-                                    origin = getattr(message, "origin", None)
-                                    if (origin or {}).get("kind") == "task-notification" or (origin is None and not t.pending):
-                                        if t.background_reply:
-                                            t.background_reply.clear()
-                                        else:
-                                            t.background_notices.clear()
-                                    else:
-                                        t.pending = max(0, t.pending - 1)
-                                    if message.is_error:
-                                        failure = _words(message.errors, message.result, message.subtype)
-                                        t.pending = 0
-                                if t.cli_state == "idle" and not t.unread and t.answered:
-                                    # CLI принял весь ввод хода, ответил после него и простаивает: на поглощённое
-                                    # идущим ответом уточнение (queued_command) отдельного ResultMessage не будет.
-                                    # Без ответа после повтора idle мог прийти раньше ResultMessage — ждём его.
-                                    t.pending = 0
-                                if t.cli_state == "idle" and not (t.pending or t.background_tasks):
-                                    # CLI мог поглотить уведомление текущим ответом без отдельного ResultMessage.
-                                    t.background_notices.clear()
-                                    t.background_reply.clear()
+                                core.settle_input(t, message if result_message else None)
+                                if result_message and message.is_error:
+                                    failure = _words(message.errors, message.result, message.subtype)
                             queue_sent = False
                             async with self._next_queue_input(t, wait=not t.waiting and failure is None):
                                 if (not t.waiting and t.queued and failure is None
@@ -778,80 +674,16 @@ class Runner:
 
     async def _child_hook(self, t, data):
         """Дети Workflow не обязаны иметь отдельное task_started; SDK сообщает их через хуки."""
-        child = data.get("agent_id")
-        if not isinstance(child, str) or not REQUEST_ID.fullmatch(child) or t.finishing:
-            return {}
-        previous = t.child_states.get(child)
-        row = dict(previous or {"id": child, "title": f"Агент {child}"})
-        # SubagentStop вызывается до записи финального ответа и допускает блокирующие хуки.
-        # Подтверждение completed берём из lifecycle или JSONL, не из самого вызова хука.
-        row["status"] = "running" if data.get("hook_event_name") == "SubagentStart" else "unknown"
-        if t.stopped or t.closing:
-            row["status"] = "stopped"
-        if previous and previous["status"] in ("completed", "failed", "stopped") and row["status"] == "unknown":
-            return {}
-        task_metrics.update(row, now=self.now(), started=data.get("hook_event_name") == "SubagentStart",
-                            ended=row["status"] == "stopped")
-        if row != previous:
-            t.child_states[child] = row
+        if core.child_hook(t, data, self.now):
             self._children_progress(t)
         return {}
 
     def _subtask(self, t, message):
-        """Штатные lifecycle-события SDK; фоновые Bash-задачи в счётчик агентов не попадают."""
-        if isinstance(message, UserMessage) and message.parent_tool_use_id is None and message.uuid in t.unread:
-            t.unread.discard(message.uuid)  # повтор своего ввода: CLI принял его в работу
-            t.answered = False
-            return
-        if isinstance(message, UserMessage) and message.parent_tool_use_id is None and (message.origin or {}).get("kind") == "task-notification":
-            # Несколько завершений CLI может объединить в один ввод и один ResultMessage.
-            t.background_reply.update(t.background_notices)
-            t.background_notices.clear()
-            t.cli_state = None
-            return
-        if isinstance(message, SystemMessage) and message.subtype == "session_state_changed":
-            state = message.data.get("state") if isinstance(message.data, dict) else None
-            if state in ("idle", "running", "requires_action"):
-                t.cli_state = state
-            return
-        if not isinstance(message, SystemMessage) or message.subtype not in (
-                "task_started", "task_progress", "task_notification", "task_updated"):
-            return
-        data = message.data if isinstance(message.data, dict) else {}
-        child = getattr(message, "task_id", None) or data.get("task_id")
-        if not isinstance(child, str) or not REQUEST_ID.fullmatch(child):
-            return
-        previous = t.child_states.get(child)
-        kind = getattr(message, "task_type", None) or data.get("task_type")
-        patch = getattr(message, "patch", None) or data.get("patch") or {}
-        status = getattr(message, "status", None) or data.get("status") or (patch.get("status") if isinstance(patch, dict) else None)
-        task_kind = t.background_tasks.get(child) or kind
-        if message.subtype == "task_started" and kind in ("local_agent", "local_workflow", "local_bash"):
-            t.background_tasks[child] = kind
-        if status in ("completed", "failed", "stopped", "killed"):
-            t.background_tasks.pop(child, None)
-            if message.subtype == "task_notification":
-                t.background_notices.add(child)
-                t.cli_state = None
-        if task_kind == "local_workflow":
-            return  # Workflow — контейнер; счётчик и история относятся к его дочерним агентам.
-        if previous is None and (message.subtype != "task_started" or kind not in ("local_agent", "remote_agent", "agent", "subagent")):
-            return
-        row = dict(previous or {"id": child, "title": f"Агент {child}", "status": "running"})
-        description = getattr(message, "description", None) or data.get("description")
-        if isinstance(description, str) and description:
-            row["title"] = description[:200]
-        if status in ("running", "completed", "failed", "stopped", "killed"):
-            row["status"] = "stopped" if status == "killed" else status
-        elif message.subtype == "task_started":
-            row["status"] = "running"
-        task_metrics.update(row, now=self.now(), started=message.subtype == "task_started",
-                            ended=row["status"] in ("completed", "failed", "stopped"), patch=patch,
-                            usage=getattr(message, "usage", None) or data.get("usage"))
-        if row == previous:
-            return
-        t.child_states[child] = row
-        self._children_progress(t)
+        """Повторы ввода и жизненный цикл фоновых задач SDK."""
+        if isinstance(message, UserMessage) and message.parent_tool_use_id is None:
+            core.observe_input(t, message)
+        elif isinstance(message, SystemMessage) and core.task_event(t, message, self.now):
+            self._children_progress(t)
 
     def _observe_answer(self, t, message):
         """Модель и кэш из ответа главного агента; повторные блоки не обновляют оценку кэша."""
@@ -866,22 +698,8 @@ class Runner:
             return
         if (actual := sessions.answer_model(model)) is not None:
             t.answer_model = actual
-        if not t.context or not isinstance(model, str) or model == "<synthetic>" or not isinstance(message_id, str):
-            return
-        previous = t.context.get("cache") or {}
-        ttl = permissions.claude_cache_ttl(usage)
-        if (previous.get("message_id") == message_id and previous.get("model") == model
-                and previous.get("updated_at") is not None):
-            if ttl is not None and previous.get("ttl_seconds") != ttl:
-                t.context = {**t.context, "cache": {**previous, "ttl_seconds": ttl}}
-                self._send(t, {"k": "context", **t.context})
-            return
-        cached = (permissions.token_usage(usage) or {}).get("cached", 0)
-        if ttl is None and cached > 0 and previous.get("model") == model:
-            ttl = previous.get("ttl_seconds")
-        t.context = {**t.context, "cache": {"updated_at": self.now(), "model": model,
-                     "message_id": message_id, "ttl_seconds": ttl}}
-        self._send(t, {"k": "context", **t.context})
+        if event := core.answer_cache(t, model, message_id, usage, permissions, self.now):
+            self._send(t, event)
 
     async def _usage(self, t, model, effort):
         """Числа самого CLI; без подмены приблизительным подсчётом длины текста."""
@@ -985,36 +803,7 @@ class Runner:
             log.info("ход %s: время сессии: %s", t.turn, type(e).__name__)
 
     def _done(self, t: _Turn, failure: str | None) -> dict:
-        if t.closing:
-            done = {"k": "done", "status": "error", "message": BRIDGE_STOPPED}
-        elif t.stopped:
-            done = {"k": "done", "status": "stopped"}
-        elif failure is not None:
-            done = {"k": "done", "status": "error", "message": failure}
-        else:
-            done = {"k": "done", "status": "done"}
-        if not t.accepted and not t.start_attempted:
-            done["not_started"] = True
-        if t.times:
-            done.update(t.times)
-        done.update(self._token_metrics(t))
-        if t.answer_model is not None:
-            done["model"] = t.answer_model
-        if t.queued:
-            originals = {item["id"]: item["text"] for item in t.followups}
-            unsent = []
-            for message_id, text, _ in t.queued:
-                item = {"id": message_id, "text": originals.get(message_id, text)}
-                meta = t.queue_meta.get(message_id, {})
-                actor = meta.get("actor")
-                if actor is not None:
-                    item.update(actor=actor, version=meta["version"], input_text=meta["text"])
-                if count := meta.get("images", 0) + meta.get("attachments", 0):
-                    item["attachments"] = count
-                if meta.get("uncertain"):
-                    item["uncertain"] = True
-                unsent.append(item)
-            done["unsent"] = unsent
+        done = core.done_event(t, failure, BRIDGE_STOPPED)
         log.info("ход %s: %s", t.turn, done["status"])
         return done
 
@@ -1074,51 +863,20 @@ class Runner:
 
     # --- кадры ---
 
-    @staticmethod
-    def _token_metrics(t: _Turn) -> dict:
-        return {key: value for key in ("turn_tokens", "turn_output_tokens", "token_elapsed_ms")
-                if (value := getattr(t, key)) is not None}
+    _token_metrics = staticmethod(core.token_metrics)
+    _frame = staticmethod(core.turn_frame)
 
     def _add_turn_tokens(self, t: _Turn, usage: dict | None) -> None:
-        if not usage:
-            return
-        before = self._token_metrics(t)
-        if "total" in usage:
-            t.turn_tokens = (t.turn_tokens or 0) + usage["total"]
-        if "output" in usage:
-            t.turn_output_tokens = (t.turn_output_tokens or 0) + usage["output"]
-        if before != self._token_metrics(t):
-            if t.turn_output_tokens is not None:
-                t.token_elapsed_ms = max(0, int((self.monotonic() - t.started) * 1000))
-            self._send(t, {"k": "context", **self._token_metrics(t)})
+        if event := core.add_turn_tokens(t, usage, self.monotonic):
+            self._send(t, event)
 
     def _activity(self, t: _Turn, state: str, tool: str | None = None) -> None:
-        """Только стадия из событий CLI; повторные дельты не создают одинаковые события."""
-        current = {"state": "waiting" if t.asks else state}
-        if current["state"] == "tool" and tool:
-            current["tool"] = events.clip(tool, 200)
-        if current != t.activity:
-            t.activity = current
-            self._send(t, {"k": "activity", **current})
-
-    @staticmethod
-    def _frame(t: _Turn, e: dict) -> dict:
-        frame = {"t": "ev", "project": t.pid, "chat": t.chat, "turn": t.turn, "e": e}
-        if e.get("k") in ("ask", "done") or e.get("waiting") is True:
-            frame["project_name"] = t.project.name
-        return frame
+        if event := core.turn_activity(t, state, tool):
+            self._send(t, event)
 
     def _send(self, t: _Turn, e: dict) -> None:
         """Событие в канал (готовится снимок `watch` — за него); сбой канала ход не роняет."""
-        t.feed.note(e)
-        if e.get("k") in ("step", "result"):
-            for step in t.feed.steps:
-                if step["id"] == e.get("id"):
-                    step.setdefault("status", "running")
-                    if e["k"] == "result":
-                        step["status"] = e.get("status", "failed" if e.get("error") else "completed")
-                    break
-        frame = self._frame(t, e)
+        frame = core.record_event(t, e)
         if t.held is not None:
             t.held.append(frame)
         else:
@@ -1131,8 +889,4 @@ class Runner:
             log.warning("ход %s: событие не ушло: %s", t.turn, type(exc).__name__)
 
 
-def _answers_ok(answers) -> bool:
-    """Ответы на вопрос: словарь «вопрос → строка или список строк»."""
-    return isinstance(answers, dict) and all(
-        isinstance(k, str) and (isinstance(v, str) or (isinstance(v, list) and all(isinstance(s, str) for s in v)))
-        for k, v in answers.items())
+_answers_ok = core.answers_ok

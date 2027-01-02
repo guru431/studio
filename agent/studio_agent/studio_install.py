@@ -1,6 +1,5 @@
 """Добровольная установка Studio CLI и Python. Состав комплекта зафиксирован выпуском моста."""
 import asyncio
-import hashlib
 import logging
 import os
 import secrets
@@ -18,6 +17,7 @@ from . import host, limits
 from .atomic import write_atomic
 from .errors import Refused
 from .i18n import tr
+from .native import core
 
 log = logging.getLogger(__name__)
 PYTHON = "3.13.18"
@@ -74,17 +74,8 @@ class Redirect(urllib.request.HTTPRedirectHandler):
 
 
 def download(url, target, expected, stop):
-    digest = hashlib.sha256()
     with urllib.request.build_opener(Redirect()).open(url, timeout=15) as source, target.open("xb") as output:
-        while chunk := source.read(1024 * 1024):
-            if stop.is_set():
-                raise InterruptedError()
-            if output.tell() + len(chunk) > 200 * 1024 * 1024:
-                raise ValueError("size")
-            digest.update(chunk)
-            output.write(chunk)
-    if digest.hexdigest() != expected:
-        raise ValueError("checksum")
+        core.studio_download(source, output, expected, stop)
 
 
 def binaries(folder):
@@ -159,7 +150,7 @@ class Installation:
                 self.state = "error"
 
     def welcome(self, info):
-        self.info = info if isinstance(info, dict) and info.get("allowed") is True else None
+        self.info = info if core.studio_allowed(info) else None
         if self.info and self.state == "outdated" and self.arch in PACKAGES:
             self.start()
 
@@ -187,7 +178,7 @@ class Installation:
             if self.send({"t": "studio_check", "id": rid, "probe": self.state == "ready"}) is False:
                 return
             self.info = await asyncio.wait_for(pending, 40)
-            if self.info and self.info.get("allowed") is True and (self.install_requested or self.state == "outdated" and self.arch in PACKAGES):
+            if core.studio_allowed(self.info) and (self.install_requested or self.state == "outdated" and self.arch in PACKAGES):
                 self.start()
         except TimeoutError:
             self.info = {"warning": "network"} if self.state == "ready" else None
@@ -196,17 +187,7 @@ class Installation:
             self.checks.pop(rid, None)
 
     def checked(self, frame):
-        rid = frame.get("id")
-        future = self.checks.get(rid) if isinstance(rid, str) else None
-        if future and not future.done():
-            info = frame.get("info")
-            if not isinstance(info, dict):
-                info = None
-            elif "model" in info:
-                if (not isinstance(info["model"], str) or not 1 <= len(info["model"]) <= 300
-                        or type(info.get("context")) is not int or info["context"] <= 0):
-                    info = {"warning": "network"}
-            future.set_result(info)
+        core.studio_checked(self.checks, frame)
 
     def _complete(self):
         return all(file.is_file() and os.access(file, os.X_OK) for file in binaries(self.home / self.version))

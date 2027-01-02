@@ -1,22 +1,22 @@
 """Проекты — подпапки первого уровня разрешённых папок проектов (протокол §5)."""
 
-import hashlib
 import os
 import stat
 import threading
 import time
 from pathlib import Path
 
-from . import limits
+from . import files, limits
 from .errors import Refused
-from .files import _parts, inside
+from .files import inside
+from .native import core
 
 HIDDEN = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM
 
 
 def pid(name: str) -> str:
     """Первые 16 знаков hex sha256 имени папки (UTF-8 как отдала ОС, одинокие суррогаты — как есть)."""
-    return hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return files.version(name.encode("utf-8", "surrogatepass"))[:16]
 
 
 def _key(path) -> str:
@@ -52,12 +52,7 @@ def project_id(config, root, name: str) -> str:
 
 def valid_name(name) -> bool:
     """Одна видимая папка Windows; путь и имена устройств не принимаются."""
-    if not isinstance(name, str) or not 1 <= len(name) <= 120 or name.startswith("."):
-        return False
-    try:
-        return len(_parts(name)) == 1
-    except Refused:
-        return False
+    return core.project_name(name, files.WINDOWS, limits.PATH_MAX, files._upload_folders)
 
 
 def list_roots(config) -> list[dict]:
@@ -116,18 +111,8 @@ def scan_catalog(config) -> tuple[list[tuple[dict, Path]], bool]:
                 complete = False
                 continue
             seen.add(key)
-            ident = project_id(config, root, entry.name)
-            row = {"pid": ident, "name": entry.name}
-            items.append((row, path))
-    counts = {}
-    for row, _ in items:
-        counts[row["name"].casefold()] = counts.get(row["name"].casefold(), 0) + 1
-    for row, path in items:
-        if counts[row["name"].casefold()] > 1:
-            # Последние знаки id различают и папки с одинаковым именем родителя, без передачи полного пути.
-            row["name"] += f" · {path.parent.name} · {row['pid'][-6:]}"
-    items.sort(key=lambda item: (item[0]["name"].casefold(), item[0]["name"]))
-    return items, complete
+            items.append((project_id(config, root, entry.name), entry.name, path))
+    return core.project_rows(items), complete
 
 
 def catalog(config) -> list[tuple[dict, Path]]:
@@ -160,10 +145,7 @@ class Catalog:
     def __init__(self, *, now=time.monotonic, ttl=5):
         self.now, self.ttl = now, ttl
         self.lock = threading.Lock()
-        self.signature = None
-        self.until = 0
-        self.items = []
-        self.complete = False
+        self.index = None
 
     def _read(self, config, refresh=False):
         paths = roots(config)
@@ -174,48 +156,36 @@ class Catalog:
             except OSError:
                 stamps.append((_key(root), None))
         signature = (tuple(stamps), getattr(config, "projects_legacy_root", ""))
-        if refresh or signature != self.signature or self.until <= self.now():
-            self.items, self.complete = scan_catalog(config)
-            self.signature, self.until = signature, self.now() + self.ttl
-        return self.items
+        if refresh or self.index is None or not self.index.fresh(signature, self.now):
+            items, complete = scan_catalog(config)
+            self.index = core.ProjectCatalog(items, complete, signature, self.now() + self.ttl)
+        return self.index
 
     def list(self, config, *, refresh=False, sizes=None):
         return self.snapshot(config, refresh=refresh, sizes=sizes)["items"]
 
     def snapshot(self, config, *, refresh=False, sizes=None):
         with self.lock:
-            items = []
-            for row, path in self._read(config, refresh):
-                # `dir` — настоящий путь папки для ссылок на файлы в ответах владельцу (протокол §5); участнику
-                # совместного проекта его убирает `Agent._dispatch`, в журнал он не идёт.
-                item = {**row, "dir": os.fspath(path)}
-                if sizes and (size := sizes.get(code_size_key(path))) is not None:
-                    item.update(last_code_bytes=size, code_size_version=limits.CODE_SIZE_VERSION)
-                items.append(item)
-            return {"items": items, "complete": self.complete}
+            return self._read(config, refresh).snapshot(sizes, code_size_key, limits.CODE_SIZE_VERSION)
 
     def create(self, config, root_id, name):
         with self.lock:
             row = create_project(config, root_id, name)
-            self.signature = None
+            self.index = None
             return row
 
     def find(self, config, project):
         with self.lock:
-            items = self._read(config)
-            for row, path in items:
-                if row["pid"] != project:
-                    continue
+            path = self._read(config).lookup(project)
+            if path is not None:
                 try:
                     attrs = path.lstat()
                     forbidden = HIDDEN | stat.FILE_ATTRIBUTE_REPARSE_POINT
-                    # `path` — настоящий путь (`catalog`), корень сверяется тоже настоящим: корень-ссылка, `subst`
-                    # и подключённый сетевой диск иначе давали «нет такого проекта» видимому проекту.
-                    if (not stat.S_ISDIR(attrs.st_mode) or getattr(attrs, "st_file_attributes", 0) & forbidden
-                            or not any(_key(path.parent) == _key(root) and inside(os.path.realpath(root), path)
-                                       for root in roots(config))):
-                        break
-                    return path
+                    # Корень сверяем по реальному пути, включая ссылку, subst и подключённый сетевой диск.
+                    if (stat.S_ISDIR(attrs.st_mode) and not getattr(attrs, "st_file_attributes", 0) & forbidden
+                            and any(_key(path.parent) == _key(root) and inside(os.path.realpath(root), path)
+                                    for root in roots(config))):
+                        return path
                 except OSError:
-                    break
+                    pass
         raise Refused("not_found", "нет такого проекта")

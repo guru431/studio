@@ -4,12 +4,12 @@
 Пароль студии уходит только в привязку и нигде не сохраняется."""
 
 import logging
-import unicodedata
 from pathlib import Path
 
 from . import enroll, store
 from .i18n import tr
-from .pin import PIN_RE, PinStore
+from .native import core
+from .pin import PinStore
 
 NAME_MAX = 64
 NO_FOLDER = "Папки нет"
@@ -26,17 +26,10 @@ def _text(form: dict, name: str) -> str:
 
 def name_ok(name: str) -> bool:
     """Как студия: после `strip` 1–64 знака без управляющих."""
-    name = name.strip()
-    return 1 <= len(name) <= NAME_MAX and not any(unicodedata.category(c).startswith("C") for c in name)
+    return core.bridge_name(name, NAME_MAX)
 
 
-def folders(form: dict) -> list[str]:
-    """Новая форма передаёт список; прежняя форма и консоль с одним полем продолжают работать."""
-    if "projects_roots" not in form:
-        root = _text(form, "projects_root").strip()
-        return [root] if root else []
-    roots = form["projects_roots"]
-    return [p.strip() for p in roots] if isinstance(roots, list) and all(isinstance(p, str) for p in roots) else []
+folders = core.setup_folders
 
 
 def folder_errors(roots: list[str]) -> list[str]:
@@ -50,10 +43,10 @@ def validate(form: dict, *, enrolled: bool) -> list[str]:
         enroll.base_url(_text(form, "url"))
     except enroll.EnrollError as e:
         errors.append(e.words)
-    login, password = _text(form, "login").strip(), _text(form, "password")
-    if (login or password or not enrolled) and not (login and password):
+    credentials_ok, valid_name = core.initial_setup(form, enrolled, NAME_MAX)
+    if not credentials_ok:
         errors.append(tr(enroll.LOGIN))
-    if not name_ok(_text(form, "name")):
+    if not valid_name:
         errors.append(tr(enroll.NAME))
     errors += folder_errors(folders(form))
     if not form.get("no_pin"):
@@ -63,7 +56,7 @@ def validate(form: dict, *, enrolled: bool) -> list[str]:
 
 def pin_errors(pin: str, pin2: str) -> list[str]:
     """Пусто (не трогать) или 4–8 цифр ASCII; повтор совпадает."""
-    if pin and not (pin.isascii() and PIN_RE.fullmatch(pin)):
+    if pin and not core.valid_pin(pin):
         return [tr(PIN_WORDS)]
     if pin != pin2:
         return [tr(PIN_MISMATCH)]

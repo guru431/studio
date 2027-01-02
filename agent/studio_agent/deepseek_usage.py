@@ -1,7 +1,6 @@
 """Баланс DeepSeek для панели лимитов «DeepSeek Harness»: ключ уходит только на `api.deepseek.com`."""
 
 import json
-import math
 import os
 import re
 import time
@@ -10,6 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from . import deepseek_settings, limits, subscription
+from .native import core
 
 URL = f"https://{limits.HOSTS['deepseek']}/user/balance"
 OFFICIAL_PROVIDER = "deepseek-official"
@@ -28,31 +28,11 @@ REASONS = {
 NO_WINDOWS = "У DeepSeek нет окон лимита — расходуется баланс"
 
 KEY = re.compile(r"[\x21-\x7e]{1,512}")
-REFS = re.compile(r"refs\s*:\s*(?:#.*)?")
-ENTRY = re.compile(r"[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*(.*)")
 
 
 def _refs_key(text: str, name: str = KEY_NAME) -> str | None:
-    """`refs.<name>` из `.credentials.yaml`: файл DSH — `refs:` с парами `ИМЯ: значение` на одну строку
-    (проба, фикстура `credentials.example.yml`); блоки, списки и якоря YAML не разбираются — тогда значения «нет»."""
-    inside = False
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if not line[0].isspace():
-            inside = REFS.fullmatch(line.rstrip()) is not None
-            continue
-        match = ENTRY.fullmatch(line.rstrip()) if inside else None
-        if match is None or match.group(1) != name:
-            continue
-        value = match.group(2).strip()
-        if value[:1] in ("\"", "'"):
-            end = value.find(value[0], 1)
-            value = value[1:end] if end > 0 else ""
-        else:
-            value = re.split(r"\s#", value, maxsplit=1)[0].strip()
-        return value if KEY.fullmatch(value) and value[0] not in "|>[{&*!%@`" else None
-    return None
+    """Простое значение refs без списков, блоков и других конструкций YAML."""
+    return core.deepseek_reference(text, name)
 
 
 def _small(path: Path) -> str | None:
@@ -66,15 +46,7 @@ def _small(path: Path) -> str | None:
 
 def _dotenv(path: Path, name: str) -> str | None:
     """Значение `name` из `$DSH_HOME/.env` (`ИМЯ=значение`, `export`, кавычки)."""
-    value = None
-    for line in (_small(path) or "").splitlines():
-        line = line.strip()
-        if line.startswith("export "):
-            line = line[7:].lstrip()
-        key_, sep, rest = line.partition("=")
-        if sep and key_.strip() == name:
-            value = rest.strip().strip("'\"") or None
-    return value
+    return core.deepseek_env_value(_small(path) or "", name)
 
 
 def _sources(home: Path, env, name: str) -> list[str]:
@@ -144,23 +116,6 @@ def _request(opener, token):
     return value
 
 
-def _amount(value) -> float:
-    number = float(value)
-    if not math.isfinite(number) or number < 0:
-        raise ValueError()
-    return number
-
-
-def _items(raw) -> list:
-    items = []
-    for row in raw["balance_infos"][:ITEMS]:
-        if not isinstance(row, dict) or not isinstance(row.get("currency"), str) or not 0 < len(row["currency"]) <= 8:
-            raise ValueError()
-        items.append({"currency": row["currency"], "total": _amount(row.get("total_balance")),
-                      "granted": _amount(row.get("granted_balance")), "topped_up": _amount(row.get("topped_up_balance"))})
-    return items
-
-
 def read(*, model=None, default=None, bases=(), home=None, environ=None, opener=None, now=time.time) -> dict:
     """Ответ `usage` для `deepseek`: окон нет, баланс — по валютам; сбой — причина в `balance.reason`.
     `default` — модель каталога по умолчанию, `bases` — `DeepSeekRunner.base_urls`."""
@@ -175,7 +130,7 @@ def read(*, model=None, default=None, bases=(), home=None, environ=None, opener=
     if reason is None:
         try:
             raw = _request(_opener() if opener is None else opener, token)
-            balance = {"available": raw.get("is_available") is True, "items": _items(raw)}
+            balance = {"available": raw.get("is_available") is True, "items": core.deepseek_balance(raw, ITEMS)}
         except (OSError, ValueError, TypeError, AttributeError):
             reason = "failed"
     if reason is not None:

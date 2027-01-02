@@ -19,6 +19,14 @@ PAYLOAD = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": 
 ]}}}
 
 
+def test_quota_labels_preserve_unpaired_surrogates_for_ascii_frames():
+    group = {"name": "Group \ud800", "buckets": [
+        {"id": "sample", "window": "custom", "name": "\udcff", "remaining_fraction": 0.125}]}
+    payload = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [group]}}}
+    window, = antigravity_usage.parse(payload, 123)["windows"]
+    assert json.loads(json.dumps(window, ensure_ascii=True))["label"] == "Group \ud800 · \udcff"
+
+
 async def test_antigravity_quota_reads_account_groups_once(monkeypatch, tmp_path):
     calls = []
 

@@ -1,7 +1,7 @@
 """Наложение настроек DeepSeek Harness человека на профиль `acp` (решение А, спека §6.1).
 
 Источник — патч профиля `web` или `desktop` (тот, что менялся последним). Из него берутся только строки
-известных видов (`KINDS`) и переводятся для `acp` по таблице «Строки наложения» отчёта пробы 2026-11-22;
+известных видов и переводятся для `acp` по таблице «Строки наложения» отчёта пробы 2026-11-22;
 остальное попадает в «не применено» — только имя строки и код причины (`REASONS`), без значений, путей и имён
 переменных окружения. YAML разбирает `js-yaml` из установки DSH (Node этой установки, без shell, с пределом
 времени): PyYAML мосту не нужен, наложение пишется JSON-файлом — DSH принимает его в `--patch`.
@@ -25,21 +25,18 @@ from typing import Literal
 
 from . import host, store
 from .deepseek_rpc import ACCESS, Install
+from .native import core
 
 PROFILES = ("web", "desktop")
 PATCH = "cordis.patch.yml"
 CREDENTIALS = ".credentials.yaml"
-MCP_MANAGER = "@deepseek-ai/dsh-mcp-manager"
-MCP_CLIENT = "@deepseek-ai/dsh-mcp-client"
-LLM = ("llm-pi-ai", "llm-deepseek", "llm-deepseek-account")
-KINDS = frozenset({*LLM, "agent-default-model", "mcp-manager", MCP_CLIENT, "permission"})
 REASONS = ("unknown", "acp_own", "env_key", "unreadable")
 NAME_MAX = 100
 LIST_MAX = 100
 FILE_MAX = 1024 * 1024
 OUTPUT_MAX = 8 * 1024 * 1024
 PARSE_SEC = 20
-JS = "\u0000js"  # маркер значения `!!js` из помощника Node
+JS = core.DEEPSEEK_JS  # маркер значения `!!js` из помощника Node
 
 # Помощник Node: js-yaml установки DSH (`createRequire` от входа CLI), `!!js` → маркер без вычисления; задание —
 # JSON в stdin (тексты, а не пути), ответ — JSON в stdout. Таблица `presets` профиля `acp` — из бандла dsh-base.
@@ -151,71 +148,13 @@ def _parse(install: Install | None, texts: list[str], environ: Mapping[str, str]
     return parsed, presets if isinstance(presets, dict) and presets else None
 
 
-def _has_js(value) -> bool:
-    if isinstance(value, dict):
-        return JS in value or any(_has_js(item) for item in value.values())
-    if isinstance(value, list):
-        return any(_has_js(item) for item in value)
-    return False
-
-
 def _dotenv(path: Path) -> set[str]:
     """Имена непустых переменных `$DSH_HOME/.env` (значения не нужны и не хранятся)."""
     try:
         text = _text(path) or ""
     except ValueError:
         return set()
-    names = set()
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("export "):
-            line = line[7:].lstrip()
-        name, sep, value = line.partition("=")
-        if sep and not name.startswith("#") and value.strip().strip("'\""):
-            names.add(name.strip())
-    return names
-
-
-def _entries(document) -> list[tuple[str, dict, bool]]:
-    """Строки патча: (имя, запись, вставка ли это) — для `insert` по одной на элемент."""
-    found = []
-    for entry in document if isinstance(document, list) else []:
-        if not isinstance(entry, dict):
-            found.append(("?", {}, False))
-        elif "insert" in entry:
-            items = entry["insert"] if isinstance(entry["insert"], list) else [entry["insert"]]
-            for item in items:
-                item = item if isinstance(item, dict) else {}
-                name = item.get("id") if isinstance(item.get("id"), str) else item.get("name")
-                found.append((name if isinstance(name, str) and name else "?", item, True))
-        else:
-            name = entry.get("id")
-            found.append((name if isinstance(name, str) and name else "?", entry, False))
-    return found
-
-
-def _own(document) -> set[str]:
-    """id строк и вставок, которые человек сам задал в `profiles/acp/cordis.patch.yml`."""
-    return {entry["id"] for _, entry, _ in _entries(document) if isinstance(entry.get("id"), str)}
-
-
-def _kind(name: str, entry: dict, inserted: bool) -> str | None:
-    if inserted:
-        return MCP_CLIENT if entry.get("name") == MCP_CLIENT else None
-    return name if name in KINDS and name != MCP_CLIENT else None
-
-
-def _targets(kind: str, name: str, entry: dict) -> set[str]:
-    """id строк профиля `acp`, которые запишет перевод строки."""
-    if kind == "agent-default-model":
-        return {kind, "acp"}
-    if kind == MCP_CLIENT:
-        return {entry["id"]} if isinstance(entry.get("id"), str) else set()
-    return {name}
-
-
-def _config(entry: dict) -> dict:
-    return entry["config"] if isinstance(entry.get("config"), dict) else {}
+    return core.deepseek_env_names(text)
 
 
 class _Summary:
@@ -234,94 +173,6 @@ class _Summary:
 
     def result(self) -> dict:
         return {"profile": self.profile, "applied": self.applied, "skipped": self.skipped}
-
-
-def _translate(entries, own: set[str], keys: Callable[[str], bool], presets: dict | None, summary: _Summary,
-               *, mcp: bool, permission: bool) -> list:
-    """Строки источника → строки наложения `acp` по таблице «Строки наложения»."""
-    entries = list(entries)
-    rows, dropped = [], set()
-    for name, entry, inserted in entries:
-        if _kind(name, entry, inserted) != "llm-pi-ai" or _has_js(entry) or name in own:
-            continue
-        providers = _config(entry).get("providers")
-        if isinstance(providers, dict):
-            for provider, spec in providers.items():
-                env = spec.get("apiKeyEnv") if isinstance(spec, dict) else None
-                if isinstance(env, str) and env and not keys(env):
-                    dropped.add((id(entry), provider))
-    unavailable = {provider for _, provider in dropped}
-    for name, entry, inserted in entries:
-        kind = _kind(name, entry, inserted)
-        if kind is None:
-            summary.skip(name, "unknown")
-            continue
-        if _has_js(entry):
-            summary.skip(name, "unreadable")
-            continue
-        if _targets(kind, name, entry) & own:
-            summary.skip(name, "acp_own")
-            continue
-        if kind == "llm-pi-ai":
-            config = _config(entry)
-            providers = config.get("providers")
-            if isinstance(providers, dict):
-                kept = {}
-                for provider, spec in providers.items():
-                    if (id(entry), provider) in dropped:
-                        summary.skip(f"{name}:{provider}", "env_key")
-                    else:
-                        kept[provider] = spec
-                if providers and not kept and set(config) == {"providers"}:
-                    continue
-                entry = {**entry, "config": {**config, "providers": kept}}
-            rows.append(entry)
-        elif kind == "agent-default-model":
-            config = _config(entry)
-            provider, model = config.get("provider"), config.get("model")
-            if isinstance(provider, str) and provider in unavailable:
-                summary.skip(name, "env_key")
-                continue
-            rows.append(entry)
-            if isinstance(provider, str) and isinstance(model, str):
-                rows.append({"id": "acp", "config": {"provider": provider, "model": model}})
-        elif kind == "mcp-manager":
-            if mcp:
-                item = {"id": "mcp-manager", "name": MCP_MANAGER, "inject": ["credentials"],
-                        "config": _config(entry)}
-                if isinstance(entry.get("disabled"), bool):
-                    item["disabled"] = entry["disabled"]
-                rows.append({"insert": [item]})
-        elif kind == MCP_CLIENT:
-            if mcp:
-                rows.append({"insert": [entry]})
-        elif kind == "permission":
-            config = _config(entry)
-            if isinstance(config.get("presets"), dict):
-                row = {"id": "permission", "config": config}
-            else:
-                default = config.get("defaultPreset")
-                if presets is None or not isinstance(default, str) or default not in presets:
-                    summary.skip(name, "unreadable")
-                    continue
-                row = {"id": "permission", "config": {"presets": presets, "defaultPreset": default}}
-            if permission:
-                rows.append(row)
-        else:  # llm-deepseek, llm-deepseek-account
-            rows.append(entry)
-        summary.apply(name)
-    return rows
-
-
-def _base_urls(*documents) -> list[str]:
-    """Явные `baseURL` строк `llm-deepseek`: свой адрес DeepSeek — ключ на `api.deepseek.com` не отправлять."""
-    found = []
-    for document in documents:
-        for name, entry, inserted in _entries(document):
-            value = _config(entry).get("baseURL")
-            if not inserted and name == "llm-deepseek" and isinstance(value, str) and value.strip():
-                found.append(value.strip())
-    return found
 
 
 def _profile_rows(home: Path, profile: str, environ: Mapping[str, str], install: Install | None, summary: _Summary,
@@ -355,8 +206,6 @@ def _profile_rows(home: Path, profile: str, environ: Mapping[str, str], install:
         if doc is _BROKEN or not isinstance(doc, (list, type(None))):
             summary.skip(name, "unreadable")
             return []
-    if notes is not None:
-        notes["base_urls"] = _base_urls(document, own_doc, shared_doc)
     refs = secrets_doc.get("refs") if isinstance(secrets_doc, dict) else None
     refs = refs if isinstance(refs, dict) else {}
     dotenv = None
@@ -369,8 +218,11 @@ def _profile_rows(home: Path, profile: str, environ: Mapping[str, str], install:
             dotenv = _dotenv(home / ".env")
         return name in dotenv
 
-    return _translate(_entries(document), _own(own_doc) | _own(shared_doc), keys, presets, summary,
-                      mcp=mcp, permission=permission)
+    rows, bases = core.deepseek_overlay((document, own_doc, shared_doc), keys, presets, summary,
+                                        mcp=mcp, permission=permission)
+    if notes is not None:
+        notes["base_urls"] = bases
+    return rows
 
 
 def build(home: Path, environ: Mapping[str, str], private: Path, install: Install | None, *,

@@ -14,6 +14,7 @@ import zlib
 
 from . import host, projects, store
 from .atomic import write_atomic
+from .native import core
 
 FORMAT = 1
 MANIFEST = "manifest.json"
@@ -113,26 +114,21 @@ def _mover(manifest: dict, roots: list[str]):
         if isinstance(manifest.get("roots"), list) else []
     flavour = PureWindowsPath if manifest.get("platform") == "win32" else PurePosixPath
 
-    pairs = {}
-    for root in old_roots:
-        matches = [Path(r) for r in roots if Path(r).name.casefold() == flavour(root).name.casefold()]
-        if len(roots) == len(old_roots) == 1:
-            matches = [Path(roots[0])]
-        if len(matches) == 1:
-            pairs[root] = matches[0]
-    pairs = {k: v for k, v in pairs.items() if list(pairs.values()).count(v) == 1}
+    local = [Path(r) for r in roots]
+    pairs = core.transfer_roots(old_roots, local, flavour)
+    old_roots.sort(key=len, reverse=True)
 
     def move(value):
         if not isinstance(value, str):
             return None
-        for root in sorted(old_roots, key=len, reverse=True):
+        for root in old_roots:
             try:
                 inner = flavour(value).relative_to(flavour(root))
             except ValueError:
                 continue
             if ".." in inner.parts:
                 return None
-            options = [pairs[root]] if root in pairs else [Path(r) for r in roots]
+            options = [pairs[root]] if root in pairs else local
             candidates = {c.resolve() for r in options if (c := r.joinpath(*inner.parts)).is_dir()
                           and c.resolve().is_relative_to(r.resolve())}
             if len(candidates) == 1:
@@ -153,61 +149,24 @@ def import_(h: Path, source: Path, *, preview=False, report=None, rebind=(), rep
         report = {}
     report["roots"] = {"matched": len(pairs), "unresolved": count - len(pairs)}
     catalog = {name: _read(h / name) or {} for name in found}
-    requested = set(rebind)
+
+    def available(project, session):
+        from .pi_agent import session_available
+        return session_available(h, Path(project), session)
+
+    merge = core.TransferCatalog(move, lambda p: Path(p).is_dir(), available, set(rebind),
+                                 count > 1 or len(cfg.projects_roots) > 1, store.CHOICES_MAX)
     added = 0
     for name, data in found.items():
         path = h / name
         current = catalog[name]
         engine = name.removesuffix("-chats.json") if name in ALIASES else name.removesuffix(store.CHOICES).rstrip("/")
-        stats = report.setdefault(engine or "claude",
-                                  dict(new=0, kept=0, skipped=0, missing=0, unknown=0, available=0))
-        stats["kept"] += len(data.keys() & current.keys())
-        fresh = {}
-        rebound = {}
-        for chat, item in data.items():
-            if chat in current:
-                previous = current[chat]
-                session = "thread" if name == "codex-chats.json" else "session"
-                if (name in ALIASES and isinstance(previous, dict) and isinstance(item, dict)
-                        and isinstance(previous.get("project"), str) and previous.get(session)
-                        and previous[session] == item.get(session) and not Path(previous["project"]).is_dir()
-                        and (new := move(item.get("project")))):
-                    if replacements is not None:
-                        replacements.append((chat, name, previous["project"], new))
-                    if chat in requested:
-                        rebound[chat] = {**previous, "project": new}
-                continue
-            if isinstance(item, dict) and name in ALIASES:
-                project = move(item.get("project"))
-                if project:
-                    item = {**item, "project": project}
-                    if name == "pi-chats.json":
-                        from .pi_agent import session_available
-                        stats["available" if session_available(h, Path(project), item.get("session")) else "missing"] += 1
-                    else:
-                        stats["unknown"] += 1
-                else:
-                    stats["missing"] += 1
-                    if count > 1 or len(cfg.projects_roots) > 1:
-                        stats["skipped"] += 1
-                        continue
-            if isinstance(item, dict) and name in CHOICES and item.get("additional_directories"):
-                dirs = item["additional_directories"]
-                mapped = [move(v) for v in dirs] if isinstance(dirs, list) else [None]
-                if None in mapped:
-                    stats["skipped"] += 1
-                    continue
-                item = {**item, "additional_directories": mapped}
-            fresh[chat] = item
-        if name in CHOICES:
-            room = max(0, store.CHOICES_MAX - len(current))
-            stats["skipped"] += max(0, len(fresh) - room)
-            fresh = dict(list(fresh.items())[-room:]) if room else {}
-        stats["new"] += len(fresh)
-        added += len(fresh)
-        if (fresh or rebound) and not preview:
+        stats = report.setdefault(engine or "claude", {})
+        amount, merged = merge.merge(name, data, current, stats, replacements)
+        added += amount
+        if merged is not None and not preview:
             host.private_dir(path.parent, parents=True, exist_ok=True)
-            write_atomic(path, json.dumps({**fresh, **current, **rebound}, ensure_ascii=True).encode("ascii"))
+            write_atomic(path, json.dumps(merged, ensure_ascii=True).encode("ascii"))
     for old, new in pairs.items():
         if isinstance(spaces.get(old), str):
             cfg.project_namespaces.setdefault(projects._key(new), spaces[old])

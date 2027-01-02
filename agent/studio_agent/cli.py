@@ -13,6 +13,7 @@ from claude_agent_sdk import ClaudeAgentOptions
 
 from . import VERSION, cli_paths, host, limits
 from .claude_sdk import ClaudeSDKClient
+from .native import core
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ DEFAULTS_MAX = 8
 # Сессия начата пользователем через Studio. VS Code исключает sdk-py/sdk-ts/sdk-cli из своего списка;
 # Штатное значение local-agent обозначает локальный мост; SDK по-прежнему управляет транспортом.
 ENV = {"CLAUDE_AGENT_SDK_CLIENT_APP": f"studio-agent/{VERSION}", "CLAUDE_CODE_ENTRYPOINT": "local-agent"}
-SUBAGENT_LIMITS = ("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH")
+SUBAGENT_LIMITS = core.SUBAGENT_LIMITS
 # Привязка к сессии того, кто запустил мост (Claude Code, терминал VS Code): ходам она чужая.
 SESSION_ENV = frozenset({"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
                          "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SSE_PORT", "CLAUDE_PID", "CLAUDE_CODE_EXECPATH",
@@ -40,11 +41,6 @@ SESSION_PREFIXES = ("CLAUDE_CODE_MESSAGING_", "VSCODE_", "CODEX_COMPANION_")
 # git VS Code: помощники в его папке; без `VSCODE_GIT_IPC_HANDLE` (он уходит с `VSCODE_*`) они не работают.
 VSCODE_GIT = frozenset({"GIT_ASKPASS", "GIT_EDITOR"})
 VSCODE_MARKS = ("\\resources\\app\\extensions\\git\\", "vs code", "vscode")
-
-
-def _vscode_path(value: str) -> bool:
-    v = value.lower().replace("/", "\\")
-    return any(mark in v for mark in VSCODE_MARKS)
 
 
 def find_clis(extensions: Path | None = None) -> list[Path]:
@@ -82,12 +78,7 @@ def drop_session_env(environ=os.environ) -> int:
     """Убрать из окружения моста привязку к чужой сессии (`SESSION_ENV`, `SESSION_PREFIXES`, `TERM_PROGRAM=vscode`,
     `GIT_ASKPASS`/`GIT_EDITOR` из папки VS Code); прочее окружение владельца (`ANTHROPIC_*`, настройки `CLAUDE_CODE_*`)
     не трогается. Итог — сколько убрано."""
-    names = [k for k, v in environ.items() if k.upper() in SESSION_ENV or k.upper().startswith(SESSION_PREFIXES)
-             or (k.upper() == "TERM_PROGRAM" and v.lower() == "vscode")
-             or (k.upper() in VSCODE_GIT and _vscode_path(v))]
-    for k in names:
-        del environ[k]
-    return len(names)
+    return core.cli_drop_session_env(environ, SESSION_ENV, SESSION_PREFIXES, VSCODE_GIT, VSCODE_MARKS)
 
 
 def cli_version(path: Path | None, *args: str | Path) -> str:
@@ -99,84 +90,42 @@ def cli_version(path: Path | None, *args: str | Path) -> str:
                            timeout=VERSION_SEC, creationflags=host.NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return ""
-    words = r.stdout.decode("utf-8", "replace").split()
-    if r.returncode != 0 or not words:
-        return ""
-    return words[0][:VERSION_MAX]
+    return core.software_cli_version(r.stdout, VERSION_MAX) if r.returncode == 0 else ""
 
 
 def models_from(info: dict | None) -> tuple[list[dict], list[str]]:
     """`models` ответа `get_server_info` → модели `{"id", "label"}` (без `default`) и усилия в порядке EFFORTS."""
-    raw = info.get("models") if isinstance(info, dict) else None
-    models, efforts = [], set()
-    for m in raw if isinstance(raw, list) else []:
-        if not isinstance(m, dict):
-            continue
-        value = m.get("value")
-        if value == "default" or not isinstance(value, str) or not limits.MODEL_ID.fullmatch(value):
-            continue
-        if len(models) < MODELS_MAX:
-            label = m.get("displayName")
-            models.append({"id": value, "label": (label if isinstance(label, str) and label else value)[:LABEL_MAX]})
-        levels = m.get("supportedEffortLevels")
-        if isinstance(levels, list):
-            efforts.update(level for level in levels if isinstance(level, str))
-    return models, [e for e in limits.EFFORTS if e in efforts]
+    return core.cli_models(info, limits.MODEL_ID, limits.EFFORTS, MODELS_MAX, LABEL_MAX)
 
 
 def _drop(_line: str) -> None:
     """stderr Claude Code — прочь: в журнал он не идёт."""
 
 
-def subagent_limits(root):
-    """Только лимиты запуска из окружения и штатных настроек; личный конфиг не меняется."""
-    values = {name: os.environ.get(name) for name in SUBAGENT_LIMITS}
+def _settings(root):
+    """Настройки владельца, проекта и локальные в порядке их применения."""
     for path in [Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "settings.json",
                  Path(root) / ".claude/settings.json", Path(root) / ".claude/settings.local.json"]:
         try:
-            env = json.loads(path.read_text("utf-8-sig")).get("env", {})
-            if isinstance(env, dict):
-                values.update({name: env[name] for name in SUBAGENT_LIMITS if name in env})
-        except (OSError, ValueError, AttributeError):
+            yield json.loads(path.read_text("utf-8-sig"))
+        except (OSError, ValueError):
             pass
-    return {name: value for name, value in values.items()
-            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value) and int(value) > 0}
+
+
+def subagent_limits(root):
+    """Только лимиты запуска из окружения и штатных настроек."""
+    return core.cli_subagent_limits(os.environ, _settings(root))
 
 
 def coding_prompt(limits):
     """Штатный Claude Code prompt и явное планирование в пределах настроек владельца."""
-    prompt = {"type": "preset", "preset": "claude_code"}
-    instructions = []
-    if SUBAGENT_LIMITS[0] in limits:
-        instructions.append(f"Run at most {int(limits[SUBAGENT_LIMITS[0]])} subagents concurrently. "
-                            "When all slots are occupied, wait for an existing subagent to finish before spawning another; "
-                            "do not treat the limit as a reason to skip the remaining work or increase it.")
-    if SUBAGENT_LIMITS[1] in limits:
-        instructions.append(f"The maximum subagent spawn depth is {int(limits[SUBAGENT_LIMITS[1]])} "
-                            "below the main agent. Include this limit when delegating; agents at the limit must do their work directly.")
-    if instructions:
-        prompt["append"] = "\n".join(instructions)
-    return prompt
+    return core.cli_coding_prompt(limits)
 
 
 def settings_from(info, root, context=None, *, model=None, effort=None, access=None):
-    """Конкретные значения от CLI; auto — штатное автоматическое усилие, если уровень не задан."""
-    context = context or {}
-    rows = info.get("models", []) if isinstance(info, dict) else []
-    rows = rows if isinstance(rows, list) else []
-    selected = next((r for r in rows if isinstance(r, dict) and r.get("value") == (model or "default")), {})
-    actual_model = context.get("model") or selected.get("resolvedModel") or model
-    level = None
-    for path in [Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "settings.json",
-                 Path(root) / ".claude/settings.json", Path(root) / ".claude/settings.local.json"]:
-        try:
-            value = json.loads(path.read_text("utf-8-sig")).get("effortLevel")
-            if isinstance(value, str):
-                level = value
-        except (OSError, ValueError, AttributeError):
-            pass
-    return {"model": actual_model, "effort": effort or os.environ.get("CLAUDE_CODE_EFFORT_LEVEL") or level or "auto",
-            "access": info.get("current_permission_mode") or access}
+    """Конкретные значения от CLI и штатное автоматическое усилие при отсутствии выбора."""
+    return core.cli_settings(info, context, _settings(root), model, effort, access,
+                             os.environ.get("CLAUDE_CODE_EFFORT_LEVEL"))
 
 
 async def probe(root: str, cli_path: Path | None, factory=ClaudeSDKClient) -> tuple[list[dict], list[str]]:

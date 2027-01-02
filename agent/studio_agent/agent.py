@@ -8,7 +8,6 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from pathlib import Path
 
 from . import (cli, computer_info, desktop, discovery, events, files, history_images, host, journal, limits, mcp,
                metadata, mirror, permissions, projects, selfcheck, sessions, skills, store, subscription, visualizations)
@@ -17,14 +16,13 @@ from .request_files import FileRequests
 from .request_projects import ProjectRequests
 from .request_chats import ChatRequests
 from .request_fields import (
-    ID, ID_MAX, NAMES, SESSION, STEER_RECEIPTS_MAX, STEER_RECEIPT_SEC, TURN_TEXT_MAX, UNSENT_MAX,
-    VERSION,
+    ID_MAX, NAMES, STEER_RECEIPTS_MAX, STEER_RECEIPT_SEC, TURN_TEXT_MAX, UNSENT_MAX,
 )
 from .errors import Refused
-from .software import INSTALLATION, PROGRAMS, Software
+from .software import PROGRAMS, Software
 from .native import core
 from .pin import OpenSessions, PinStore
-from .turns import REQUEST_ID, Runner
+from .turns import Runner
 
 log = logging.getLogger(__name__)
 
@@ -213,7 +211,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         self._link = 0  # поколение канала (`new_link`): открытие, начатое прежним каналом, сессию не открывает
         self._now = now
         self._steer_receipts: dict[tuple, tuple[float, asyncio.Future]] = {}
-        self._unsent: dict[tuple[str, str, int, str], dict] = {}
+        self._unsent = core.Unsent()
         self.replay = core.Replay(limits.COMPLETIONS_MAX)
 
     def set_max_turns(self, value: int) -> None:
@@ -321,10 +319,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         if event.get("k") == "done":
             self._metadata.invalidate(frame.get("project"))
             self._histories.clear()
-            for item in event.get("unsent", ()):
-                if (actor := item.get("actor")) is not None:
-                    self._unsent[(frame["project"], frame["chat"], actor, item["id"])] = {
-                        k: item[k] for k in ("text", "input_text", "version", "uncertain", "attachments") if k in item}
+            self._unsent.remember(frame, event.get("unsent", ()))
 
     def missed(self, frame) -> None:
         """Карточки и завершения без канала хранятся до следующего welcome (§18)."""
@@ -402,69 +397,8 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
             return await self._open(session, frame.get("pin"), idle_sec, passive=passive)
         _check(POLICY.busy(op, self.software.busy, self.software.state == "updating",
                            self.updater is not None and self.updater.busy))
-        if frame.get("window") is not None and not (
-                isinstance(frame["window"], str) and SESSION.fullmatch(frame["window"])):
-            raise Refused("invalid")
-        if (actor := frame.get("actor")) is not None and (type(actor) is not int or actor <= 0):
-            raise Refused("invalid")
+        backend = core.request_backend(self, frame, op, OPS[op], NAMES, permissions)
         engine = frame.get("engine", "claude")
-        if "replace_message_id" in frame:
-            if op != "turn" or engine != "codex" or not self._field(op, "message_id", frame["replace_message_id"]):
-                raise Refused("invalid")
-            if scope is not None:
-                raise Refused("closed")
-        if scope is not None and op in ("state", "turn") and frame.get("access") == "danger-full-access":
-            raise Refused("closed")
-        if not isinstance(engine, str) or engine not in self.backends:
-            raise Refused("invalid")
-        if engine == "pi" and op in ("subagents", "subagent_history", "usage"):
-            raise Refused("unsupported")
-        if op == "usage_reset" and frame.get("engine") not in ("claude", "codex"):
-            raise Refused("invalid")
-        if op == "models" and engine == "claude" and self.claude_probe is None:
-            raise Refused("unsupported")
-        backend = self._runner(frame)
-        if engine == "studio" and (backend.cli_path is None or op in ("models", "usage", "mcp_get", "mcp_save")):
-            raise Refused("unsupported", "Studio CLI не установлен или операция недоступна")
-        if engine not in ("claude", "studio") and (backend is None or (backend.catalog is None and op != "models")):
-            raise Refused("unsupported", _unavailable(backend) or f"{NAMES[engine]} не найден на компьютере")
-        if engine in ("antigravity", "pi"):
-            features = (backend.catalog or {}).get("features", ())
-            if op in ("subagents", "subagent_history"):
-                if scope is not None:
-                    raise Refused("closed")
-                if "subagents" not in features:
-                    raise Refused("unsupported")
-            if op in ("mcp_get", "mcp_save") and "mcp" not in features:
-                raise Refused("unsupported")
-            if frame.get("access") not in (None, "default") and "rights" not in features:
-                raise Refused("unsupported")
-            if scope is not None and frame.get("access") == "danger-full-access":
-                raise Refused("closed")
-        for name in OPS[op]:
-            if name == "access" and not permissions.valid(engine, frame.get(name)):
-                raise Refused("invalid")
-            if name in ("model", "effort") and engine == "studio":
-                continue  # сверяются с полученным профилем при входе в scope
-            if name in ("model", "effort") and engine != "claude":
-                value = frame.get(name)
-                allowed = {m["id"] for m in backend.models} if name == "model" else backend.efforts
-                if value is not None and (not isinstance(value, str) or value not in allowed):
-                    raise Refused("invalid")
-            elif not self._field(op, name, frame.get(name)):
-                raise Refused("invalid")
-        if op in ('state', 'turn'):
-            mode, directories = frame.get('agent_mode'), frame.get('additional_directories')
-            if (engine not in ('opencode', 'antigravity') and (mode is not None or directories is not None)
-                    or engine == 'antigravity' and (mode is not None
-                                                   or directories is not None and "directories" not in features)
-                    or mode is not None and not (isinstance(mode, str) and 0 < len(mode) <= 100 and not any(ord(c) < 32 for c in mode))
-                    or directories is not None and (scope is not None or not isinstance(directories, list) or len(directories) > 8
-                        or any(not isinstance(p, str) or not 1 <= len(p) <= 1024 or any(ord(c) < 32 or c in '*?' for c in p)
-                               or not Path(p).is_absolute() for p in directories))):
-                raise Refused('invalid')
-        if op.startswith("desktop_"):
-            self._desktop_fields(op, frame)
         if op == "mcp_save":
             mcp.validate(frame.get("config"), engine)
         with (store.choice_project(frame.get("project"), scope is not None),
@@ -492,31 +426,14 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
             if not passive and scope is None:
                 self.open.touch(session, idle_sec)
         if scope is not None and op in ("projects", "activity"):
-            key = "pid" if op == "projects" else "project"
-            result = {**result, "items": [{k: v for k, v in i.items() if k != "dir"}
-                                          for i in result.get("items", []) if i.get(key) in scope]}
+            result = core.scoped_response(op, result, scope)
         if op in ("turn", "save", "file_operation", "file_upload", "worktree_create", "chat_fork", "chat_rename",
                   "chat_delete"):
             self._metadata.invalidate(frame.get("project"))
         return result
 
-    @staticmethod
-    def _desktop_fields(op, frame):
-        fields = {"desktop_status": set(), "desktop_start": set(), "desktop_stop": {"control"},
-                  "desktop_frame": {"control", "monitor"}, "desktop_input": {"control", "events"},
-                  "desktop_clipboard": {"control", "text"}}[op]
-        common = {"t", "id", "op", "session", "idle_sec", "passive"}
-        supplied = set(frame) - common
-        if op == "desktop_frame":
-            supplied.discard("max_edge")
-        if supplied != fields:
-            raise Refused("invalid")
-        control = frame.get("control")
-        if "control" in fields and not (isinstance(control, str) and desktop.CONTROL.fullmatch(control)):
-            raise Refused("invalid")
-
     async def _desktop_request(self, op, frame):
-        """Поля проверены `_desktop_fields` до продления срока PIN."""
+        """Ядро проверило состав полей до продления срока PIN."""
         control = frame.get("control")
         session = frame["session"]
         if op == "desktop_status":
@@ -613,57 +530,18 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
             return value is None or mirror.valid_exclude(value)
         if name == "patterns":
             return value is None or mirror.valid_patterns(value)
-        if name == "ticket":
-            return isinstance(value, str) and SESSION.fullmatch(value) is not None
-        if name == "expected":
-            return (value is None and op == "read_part"
-                    or isinstance(value, str) and VERSION.fullmatch(value) is not None)
-        if name == "offset" and op == "read_part":
-            return type(value) is int and 0 <= value <= limits.FILE_PREVIEW_MAX
-        if name == "idempotency_key":
-            return isinstance(value, str) and limits.CHAT_ID.fullmatch(value) is not None
         if name == 'software':
             return value in (*PROGRAMS, 'all')
-        if name == 'installation':
-            return value is None or isinstance(value, str) and INSTALLATION.fullmatch(value) is not None
         if name == "source":
             return visualizations.valid_source(value)
-        if name == "operation":
-            return value in ("create_file", "create_dir", "move", "delete")
         if name == "destination" and value is None:
             return True
-        if name == "data":  # байты `file_upload` base64: предел до раскодирования, остальное — files.upload
-            return isinstance(value, str) and len(value) <= (limits.RAW_MAX + 2) // 3 * 4
-        if name == "replace":
-            return type(value) is bool
-        if name in ("refresh", "remote", "code_size", "metadata_only", "reasons", "revisions"):
-            return value is None or type(value) is bool
-        if name == "query":
-            return isinstance(value, str) and len(value) <= 200 and not any(ord(c) < 32 for c in value)
-        if name == "title":
-            return (isinstance(value, str) and 0 < len(value) <= sessions.TITLE_MAX and value == value.strip()
-                    and not any(ord(c) < 32 for c in value))
-        if name == "message_id":
-            return (value is None and op == "chat_fork" or isinstance(value, str)
-                    and 1 <= len(value) <= 100 and not any(ord(c) < 32 for c in value))
-        if name == "index":
-            return type(value) is int and 0 <= value < history_images.COUNT
         if name == "name":
             if op == "skill":
                 return isinstance(value, str) and skills.NAME.fullmatch(value) is not None
             return projects.valid_name(value)
         if name == "folder":
             return value in skills.FOLDERS
-        if name in ("project", "root"):
-            return isinstance(value, str) and ID.fullmatch(value) is not None
-        if name == "chat":
-            return isinstance(value, str) and limits.CHAT_ID.fullmatch(value) is not None
-        if name == "before":
-            return value is None or (type(value) is int and value >= 0)
-        if name == "limit":
-            return type(value) is int and 1 <= value <= 100
-        if name == "text":  # текст файла `save` — предел байтов сверяет files.save_text
-            return isinstance(value, str) and (op == "save" or len(value) <= TURN_TEXT_MAX)
         if name == "model":
             return value is None or value in {m["id"] for m in self.models}
         if name == "effort":
@@ -671,19 +549,13 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         if name == "access":
             return value is None or isinstance(value, str) and value in (
                 *permissions.CLAUDE, *permissions.CODEX, *permissions.OPENCODE, *permissions.DEEPSEEK)
-        if name == "version":
-            if op == "queue_edit":
-                return type(value) is int and value >= 1
-            return isinstance(value, str) and VERSION.fullmatch(value) is not None
-        if name == "request_id":
-            return isinstance(value, str) and REQUEST_ID.fullmatch(value) is not None
         if name in ("path", "destination"):
             try:
                 files._parts(value)
             except Refused:
                 return False
             return True
-        raise AssertionError(name)
+        return core.request_field(op, name, value, limits, sessions.TITLE_MAX, history_images.COUNT, TURN_TEXT_MAX)
 
     async def _open(self, session: str, pin, idle_sec: int = limits.OPEN_IDLE_SEC, *, passive: bool = False) -> dict:
         """Порядок — Ruling 4: без PIN — открыть; `null` открытой — продлить (фоновая — только проверить); блок;

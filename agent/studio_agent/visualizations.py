@@ -6,15 +6,11 @@ from pathlib import Path
 
 from . import files, image_input, limits
 from .errors import Refused
-
-
-IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.webp', '.gif')
+from .native import core
 
 
 def valid_source(source) -> bool:
-    return (isinstance(source, str) and 0 < len(source) <= limits.PATH_MAX
-            and source.lower().endswith(('.html', *IMAGE_SUFFIXES))
-            and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in source))
+    return core.visualization_source(source, limits.PATH_MAX)
 
 
 def _preview(root, relative):

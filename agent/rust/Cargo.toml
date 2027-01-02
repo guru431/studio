@@ -1,6 +1,6 @@
 [package]
 name = "studio-agent"
-version = "0.73.1"
+version = "0.73.2"
 edition = "2024"
 publish = false
 
@@ -9,8 +9,11 @@ name = "studio_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+data-encoding = "2"
 pyo3 = { version = "0.27.2", features = ["abi3-py311", "generate-import-lib"] }
+regex = "1"
 scrypt = { version = "0.11", default-features = false }
+sha2 = "0.10"
 tungstenite = "0.28"
 
 [profile.release]

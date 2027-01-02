@@ -9,6 +9,7 @@ from .acp import (EFFORT_ID, MODEL_ID, Aliases, AcpRunner, normalize, options, s
                   timestamp, values)
 from .codex import same_project
 from .errors import Refused
+from .native import core
 
 SESSION_ID = opencode_events.SESSION_ID
 NAMESPACE = uuid.UUID("9043b00c-91a9-485c-a679-91fa3607114e")
@@ -173,10 +174,7 @@ class OpenCodeRunner(AcpRunner):
                 items = await asyncio.to_thread(normalize, self._updates(rpc, target))
             finally:
                 await rpc.disconnect()
-            point = next((row for row in items if row['id'] == message_id and row['role'] == 'user'), None)
-            if point is None:
-                raise Refused('invalid', 'Точка ветвления отсутствует в истории')
-            draft = point['text'][:100_000]
+            draft = core.opencode_draft(items, message_id)
             target_new = await fork_at(await asyncio.to_thread(self.find_opencode), project, target, message_id)
         else:
             rpc = await self._connect(project)
@@ -203,23 +201,7 @@ class OpenCodeRunner(AcpRunner):
         listing = await children_of(await asyncio.to_thread(self.find_opencode), project, target)
         missing = [row for row in listing['items'] if row['status'] == 'unknown']
         saved = await asyncio.to_thread(self.choices.details, chat) if missing else {}
-        live = self._turns.get(chat)
-        for row in missing:
-            sid = row['id']
-            current = live.child_states.get(sid) if live is not None and live.project == project else None
-            if current:
-                row['status'] = current['status']
-                ended = current.get('ended_at')
-            elif saved.get('subagent_statuses', {}).get(sid) == 'stopped' and 'updated_at' in row:
-                # После остановки процесс может не записать idle. Более свежий запуск отменяет эту отметку.
-                ended = task_metrics.number(saved.get('subagent_metrics', {}).get(sid, {}).get('ended_at'))
-                if ended is None or ended < row['updated_at']:
-                    continue
-                row['status'] = 'stopped'
-            else:
-                continue
-            if ended is not None and row.get('started_at') is not None:
-                task_metrics.update(row, ended=True, now=ended)
+        core.opencode_missing(missing, saved, self._turns.get(chat), project)
         return listing
 
     async def subagent_history(self, project, chat, request_id):
@@ -239,16 +221,4 @@ class OpenCodeRunner(AcpRunner):
     def _adopt(t, update, step):
         """Дочерняя сессия инструмента `task` этого хода: OpenCode пишет её в metadata шага
         (`sessionId`, `parentSessionId`). Только такие сессии получают карточку «Подзадача»."""
-        output = update.get("rawOutput")
-        for source in (output.get("metadata"), output) if isinstance(output, dict) else ():
-            if not isinstance(source, dict):
-                continue
-            child = source.get("sessionId") or source.get("sessionID")
-            parent = source.get("parentSessionId") or source.get("parentSessionID")
-            if (isinstance(child, str) and SESSION_ID.fullmatch(child) and child != t.client.session
-                    and parent == t.client.session and (child in t.subtasks or len(t.subtasks) < 50)):
-                data = step.get("input") if isinstance(step.get("input"), dict) else {}
-                name = next((v.strip()[:200] for v in (step.get("tool"), data.get("description"),
-                             data.get("subagent_type")) if isinstance(v, str) and v.strip() and v != "Tool"), None)
-                t.subtasks[child] = name or t.subtasks.get(child)
-                return
+        core.opencode_adopt(update, step, t.client.session, t.subtasks)

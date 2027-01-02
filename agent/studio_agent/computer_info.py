@@ -13,6 +13,7 @@ import urllib.request
 from ctypes import wintypes
 
 from . import host, limits
+from .native import core
 
 
 def memory_status() -> dict | None:
@@ -82,36 +83,14 @@ def _external_ip() -> str | None:
         return None
 
 
-def _bytes(value) -> int | None:
-    return value if type(value) is int and value >= 0 else None
-
-
 def read(roots: list[str], *, now=time.time) -> dict:
     """Вызывать в потоке: CIM и внешний адрес имеют отдельные сроки ожидания."""
-    data = _system_data()
-    total, free = _bytes(data.get("memory_total")), _bytes(data.get("memory_free"))
-    memory = None
-    if total is not None and total > 0 and free is not None and free <= total:
-        memory = {"total": total * 1024, "available": free * 1024, "used": (total - free) * 1024}
-    addresses = []
-    for value in data.get("internal_ips", []):
-        try:
-            address = ipaddress.ip_address(value)
-        except ValueError:
-            continue
-        if not (address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast):
-            if str(address) not in addresses:
-                addresses.append(str(address))
-    disks = []
-    for disk in data.get("disks", []):
-        total, free = _bytes(disk.get("total")), _bytes(disk.get("free"))
-        disks.append({"path": disk["path"], "total": total,
-                      "free": free if total is not None and free is not None and free <= total else None})
+    snapshot = core.machine_snapshot(_system_data(), ipaddress.ip_address)
     try:
         username = getpass.getuser()
     except (OSError, KeyError):
         username = None
-    os_name = " ".join(value for value in (data.get("os"), data.get("version")) if value)
-    return {"hostname": socket.gethostname(), "username": username, "os": os_name or platform.platform(),
-            "internal_ips": addresses, "external_ip": _external_ip(), "memory": memory, "disks": disks,
+    return {"hostname": socket.gethostname(), "username": username, "os": snapshot["os"] or platform.platform(),
+            "internal_ips": snapshot["internal_ips"], "external_ip": _external_ip(),
+            "memory": snapshot["memory"], "disks": snapshot["disks"],
             "projects_roots": list(roots), "checked_at": now()}

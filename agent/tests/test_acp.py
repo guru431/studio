@@ -140,3 +140,18 @@ def test_runner_without_children_ignores_child_metadata(tmp_path):
     rpc = SimpleNamespace(inbox=asyncio.Queue())
     rpc.inbox.put_nowait({"method": "session/update", "params": {"sessionId": SESSION, "update": update}})
     assert runner._updates(rpc, SESSION) == [update]
+
+
+def test_replay_preserves_image_order_and_assistant_message_boundaries():
+    images = {}
+    blocks = [{"type": "image", "data": str(i)} for i in range(2)]
+    user, assistant = acp.normalize(iter([
+        *({"sessionUpdate": "user_message_chunk", "messageId": "msg_input", "content": block} for block in blocks),
+        *({"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}}
+          for mid, text in (("msg_a", "😀"), ("msg_a", "!"), ("msg_b", "Готово"))),
+    ]), image_blocks=images)
+    assert images == {"msg_input": blocks} and len(user["images"]) == 2
+    assert "data" not in str(user)
+    assert assistant["text"] == "😀!\n\nГотово"
+    assert [(p["block"], p["start"], p["end"]) for p in assistant["timeline"]] == [
+        ("msg_a", 0, 3), ("msg_b", 3, 11)]

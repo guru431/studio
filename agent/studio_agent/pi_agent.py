@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import acp, cli, cli_paths, host, limits, mcp, permissions
 from .codex import same_project
+from .native import core
 from .errors import Refused
 
 SESSION_FILE = re.compile(r"[A-Za-z0-9_.-]{1,128}\.jsonl")
@@ -35,33 +36,15 @@ def native_directory(project):
 
 
 def find_clis():
-    default_home = Path.home() / ".pi" / "agent"
-    agent_home = Path(os.environ.get("PI_CODING_AGENT_DIR") or default_home)
-    bins = (agent_home / "bin", default_home / "bin")
-    if host.LINUX or host.MACOS:
-        return [[path] for path in cli_paths.files([*cli_paths.on_path("pi"), *(folder / "pi" for folder in bins)])
-                if os.access(path, os.X_OK)]
-    native = [[path] for path in cli_paths.on_path("pi.exe")]
-    node = cli_paths.on_path("node.exe")
-    if not node:
-        return native
-    launchers = cli_paths.on_path("pi.cmd")
-    managed = [path.with_name("pi-launcher.js") for path in launchers]
-    npm = [root / package / "dist" / "cli.js" for root in cli_paths.npm_roots("pi") for package in PACKAGES]
-    scripts = cli_paths.files([*managed, *(folder / "pi-launcher.js" for folder in bins), *npm])
-    return [*native, *([node[0], script] for script in scripts)]
+    return core.pi_binaries(not (host.LINUX or host.MACOS), PACKAGES)
 
 
 def find_cli():
     return next(iter(find_clis()), None)
 
 
-def model_id(model):
-    return f"{model['provider']}/{model['id']}" if model and model.get("provider") and model.get("id") else None
-
-
-def content_blocks(content):
-    return [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
+model_id = core.pi_model_id
+content_blocks = core.pi_blocks
 
 
 def session_path(directory, target):
@@ -93,23 +76,7 @@ def read_overview(path, project):
             header = json.loads(stream.readline(8192))
             if header.get("type") != "session" or not same_project(header.get("cwd"), project):
                 return None
-            title = ""
-            for _ in range(32):
-                line = stream.readline(64 * 1024)
-                if not line.endswith(b"\n"):
-                    break
-                row = json.loads(line)
-                message = row.get("message", {})
-                if row.get("type") == "message" and message.get("role") == "user":
-                    title = "".join(acp.text_of(block) for block in content_blocks(message.get("content")))[:200]
-                    break
-            stream.seek(0)
-            for line in stream:
-                if b'"session_info"' not in line or not line.endswith(b"\n"):
-                    continue
-                entry = json.loads(line)
-                if entry.get("type") == "session_info" and isinstance(entry.get("name"), str):
-                    title = entry["name"][:200]
+            title = core.pi_title(stream)
         return {"sessionId": path.name, "cwd": header["cwd"], "title": title,
                 "createdAt": header.get("timestamp"), "updatedAt": path.stat().st_mtime_ns}
     except (OSError, ValueError, AttributeError, TypeError):
@@ -117,31 +84,9 @@ def read_overview(path, project):
 
 
 def history_updates(data):
-    entries = {entry["id"]: entry for entry in data.get("entries", [])}
-    branch, current = [], data.get("leafId")
-    while current in entries:
-        entry = entries.pop(current)
-        branch.append(entry)
-        current = entry.get("parentId")
-    for entry in reversed(branch):
-        message = entry.get("message", {})
-        role = message.get("role")
-        if role in ("user", "assistant"):
-            for block in content_blocks(message.get("content")):
-                kind = block.get("type")
-                if role == "user" and kind in ("text", "image"):
-                    yield {"sessionUpdate": "user_message_chunk", "messageId": f"msg_{entry['id']}", "content": block}
-                elif role == "assistant" and kind == "text":
-                    yield {"sessionUpdate": "agent_message_chunk", "content": block}
-                elif role == "assistant" and kind == "thinking":
-                    yield {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": block.get("thinking", "")}}
-                elif role == "assistant" and kind == "toolCall":
-                    yield {"sessionUpdate": "tool_call", "toolCallId": block.get("id"), "title": block.get("name", "Tool"),
-                           "rawInput": block.get("arguments", {})}
-        elif role == "toolResult":
-            yield {"sessionUpdate": "tool_call_update", "toolCallId": message.get("toolCallId"),
-                   "status": "failed" if message.get("isError") else "completed",
-                   "content": [{"type": "content", "content": block} for block in content_blocks(message.get("content"))]}
+    # Обход начинается в рабочем потоке normalize. Не храним все кадры поверх дерева.
+    for entry in core.pi_branch(data):
+        yield from core.pi_updates(entry)
 
 
 class Client(acp.Client):
@@ -188,12 +133,7 @@ class Client(acp.Client):
             state = await self.call("get_state")
         models = (await self.call("get_available_models"))["models"]
         levels = (await self.call("get_available_thinking_levels"))["levels"]
-        return {"configOptions": [
-            {"id": "model", "currentValue": model_id(state.get("model")), "options": [
-                {"value": model_id(model), "name": model.get("name") or model["id"]} for model in models if model_id(model)]},
-            {"id": "effort", "currentValue": state.get("thinkingLevel"),
-             "options": [{"value": level, "name": level} for level in levels]},
-        ]}
+        return core.pi_settings(state, models, levels)
 
     async def new(self):
         if self.target is not None and (await self.call("new_session")).get("cancelled"):
@@ -243,10 +183,7 @@ class Client(acp.Client):
 
     async def _context(self):
         stats = await self.call("get_session_stats")
-        current = stats.get("contextUsage") or {}
-        cost = stats.get("cost")
-        self._notify({"sessionUpdate": "usage_update", "used": current.get("tokens"),
-                      "size": current.get("contextWindow"), "cost": {"amount": cost, "currency": "USD"}})
+        self._notify(core.pi_usage(stats))
 
     async def fork(self, message_id):
         if message_id is None:
@@ -281,10 +218,8 @@ class Client(acp.Client):
         self.spent = {}
         self.finished = asyncio.get_running_loop().create_future()
         try:
-            prompt = params["prompt"]
             delivery = {"delivered": delivered} if delivered is not None else {}
-            response = await self.call("prompt", **delivery, message="\n".join(acp.text_of(b) for b in prompt if b["type"] == "text"),
-                                       images=[b for b in prompt if b["type"] == "image"])
+            response = await self.call("prompt", **delivery, **core.pi_prompt(params["prompt"]))
             if response.get("disposition") == "handled":
                 return {"stopReason": "end_turn"}
             result = await self.finished
@@ -302,15 +237,7 @@ class Client(acp.Client):
                 await self.call("clear_queue")
             await self.call("abort")
         elif method := self.dialogs.pop(frame.get("id"), None):
-            result = frame.get("result", {})
-            response = {"type": "extension_ui_response", "id": frame["id"]}
-            if method == "confirm" and result.get("outcome", {}).get("outcome") == "selected":
-                response["confirmed"] = result["outcome"].get("optionId") == "yes"
-            elif result.get("action") == "accept":
-                response["value"] = result.get("content", {}).get("value", "")
-            else:
-                response["cancelled"] = True
-            await self._write(response)
+            await self._write(core.pi_response(frame, method))
 
     async def _dialog(self, frame):
         key, method = frame.get("id"), frame["method"]
@@ -318,56 +245,18 @@ class Client(acp.Client):
                 or not isinstance(key, str) or len(self.dialogs) >= 20):
             await self._write({"type": "extension_ui_response", "id": key, "cancelled": True})
             return
-        title = str(frame.get("title") or "Pi Coding Agent")[:200]
-        if method == "confirm":
-            rpc_method = "session/request_permission"
-            params = {"toolCall": {"title": title, "rawInput": {"message": frame.get("message", "")}},
-                      "options": [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}]}
-        else:
-            rpc_method = "elicitation/create"
-            schema = {"type": "string", "title": title}
-            if method == "select":
-                schema["enum"] = [option for option in (frame.get("options") or [])[:40] if isinstance(option, str)]
-            elif method == "editor":
-                schema.update({"x-studio-editor": True, "default": str(frame.get("prefill") or "")[:2000]})
-            params = {"mode": "form", "requestedSchema": {"properties": {"value": schema}}}
+        request = core.pi_dialog(frame, self.target)
         self.dialogs[key] = method
-        self.inbox.put_nowait({"id": key, "method": rpc_method,
-                               "params": {"sessionId": self.target, **params}})
+        self.inbox.put_nowait(request)
 
     def _event(self, frame):
-        kind = frame.get("type")
-        if kind == "message_update":
-            event = frame.get("assistantMessageEvent", {})
-            chunk = {"text_delta": "agent_message_chunk", "thinking_delta": "agent_thought_chunk"}.get(event.get("type"))
-            if chunk:
-                return {"sessionUpdate": chunk, "content": {"type": "text", "text": event.get("delta", "")}}
-        if kind == "tool_execution_start":
-            return {"sessionUpdate": "tool_call", "toolCallId": frame.get("toolCallId"),
-                    "title": frame.get("toolName", "Tool"), "rawInput": frame.get("args", {})}
-        if kind == "tool_execution_end":
-            return {"sessionUpdate": "tool_call_update",
-                    "toolCallId": frame.get("toolCallId"), "title": frame.get("toolName", "Tool"),
-                    "status": "failed" if frame.get("isError") else "completed",
-                    "content": [{"type": "content", "content": block}
-                                for block in content_blocks((frame.get("result") or {}).get("content"))]}
-        if kind == "message_end" and frame.get("message", {}).get("role") == "assistant":
-            self.stop_reason = frame["message"].get("stopReason")
-            raw = frame["message"].get("usage") or {}
-            for key, source in (("inputTokens", "input"), ("outputTokens", "output"),
-                                ("cachedInputTokens", "cacheRead"), ("cache_creation_input_tokens", "cacheWrite"),
-                                ("totalTokens", "totalTokens")):
-                value = raw.get(source)
-                if type(value) is int and value >= 0:
-                    self.spent[key] = self.spent.get(key, 0) + value
-        if (kind == "agent_settled" or kind == "agent_end" and "willRetry" not in frame) and self.finished and not self.finished.done():
-            if frame.get("aborted") or self.stop_reason == "aborted":
-                self.finished.set_result({"stopReason": "cancelled"})
-            elif self.stop_reason == "error":
+        self.stop_reason, update, done = core.pi_event(frame, self.spent, self.stop_reason)
+        if done and self.finished and not self.finished.done():
+            if done == "error":
                 self.finished.set_exception(acp.RpcError(method="prompt"))
             else:
-                self.finished.set_result({"stopReason": "end_turn"})
-        return None
+                self.finished.set_result({"stopReason": done})
+        return update
 
     async def _read(self):
         try:
@@ -488,17 +377,7 @@ class PiRunner(acp.AcpRunner):
 
     async def chat_listing(self, project):
         rows, saved = await asyncio.gather(asyncio.to_thread(self._overviews, project), asyncio.to_thread(self.aliases.load))
-        lookup = {row["session"]: chat for chat, row in saved.items() if same_project(row.get("project"), project)}
-        items, added = [], {}
-        for row in rows[:limits.CHATS_MAX]:
-            target = row["sessionId"]
-            chat = lookup.get(target)
-            if chat is None:
-                chat = str(uuid.uuid5(self.NAMESPACE, f"{project}:{target}"))
-                added[chat] = {"project": str(project.resolve()), "session": target, "studio": False}
-            items.append({"chat": chat, "engine": self.ENGINE, "title": row["title"],
-                          "created": row["createdAt"], "modified": row["updatedAt"] / 1e9,
-                          "tag": "studio" if saved.get(chat, {}).get("studio") else None})
+        items, added = core.acp_listing(self, rows[:limits.CHATS_MAX], saved, project, same_project)
         if added:
             await asyncio.to_thread(self.aliases.merge, added)
         return items, True

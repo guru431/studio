@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 from . import host, jobs, limits, task_metrics
 from .errors import Refused
+from .native import core
 
 
 class Client:
@@ -92,11 +93,7 @@ async def owned(client, target, project):
     return session
 
 
-def _idle(row):
-    """Во время следующего ответа у сессии ещё есть idle и outcome предыдущего."""
-    times = row.get('time') or {}
-    idle, busy = task_metrics.number(times.get('idle')), task_metrics.number(times.get('busy'))
-    return idle if idle and idle >= (busy or 0) else None
+_idle = core.opencode_idle
 
 
 async def wait_for_parent(path, project, target, parents, sleep):
@@ -156,22 +153,7 @@ async def children_of(path, project, target):
                             or not same_project((row.get('location') or {}).get('directory'), project)):
                         continue
                     seen.add(sid)
-                    times, tokens = row.get('time') or {}, row.get('tokens') or {}
-                    counts = [task_metrics.number(tokens.get(key)) for key in ('input', 'output', 'reasoning')]
-                    total = sum(counts) if None not in counts else None
-                    created = task_metrics.number(times.get('created'))
-                    started = created / 1000 if created else None
-                    ended = _idle(row)
-                    outcome = row.get('outcome') if ended or not times.get('busy') else None
-                    status = {'succeeded': 'completed', 'failed': 'failed', 'interrupted': 'stopped'}.get(outcome, 'unknown')
-                    item = {'id': sid, 'title': str(row.get('title') or 'Подзадача')[:200], 'status': status,
-                            'started_at': started, 'duration_ms': None, 'total_tokens': total}
-                    if ended and started is not None and ended >= created:
-                        item.update(ended_at=ended / 1000, duration_ms=ended - created)
-                    elif task_metrics.number(times.get('busy')) and (updated := task_metrics.number(times.get('updated'))):
-                        # После обрыва ACP поле busy остаётся и у давно не работающих детей.
-                        item['updated_at'] = updated / 1000
-                    items.append(item)
+                    items.append(core.opencode_summary(row))
                     if depth < 15:
                         pending.append((sid, depth + 1))
                     else:

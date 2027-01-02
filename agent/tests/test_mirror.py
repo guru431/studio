@@ -270,3 +270,47 @@ def test_posix_exclusions_accept_names_windows_forbids(monkeypatch):
 ])
 def test_exclusions_are_exact_relative_paths_outside_git(value, ok):
     assert mirror.valid_exclude(value) is ok
+
+
+def test_patterns_skip_a_whole_subtree_and_prevent_writes_into_it(tmp_path):
+    dest = tmp_path / "demo"
+    (dest / "src" / "cache").mkdir(parents=True)
+    (dest / "src" / "cache" / "file").write_bytes(b"old")
+    (dest / ".git").mkdir()
+    (dest / ".git" / "cache").write_bytes(b"git")
+    patterns = ["**/ca?he"]
+    assert mirror.valid_patterns(patterns)
+    for bad in ["../*", "**/**/cache", "src/[a]", "src/a:b", "a\ud800"]:
+        assert not mirror.valid_patterns([bad])
+    before = mirror.scan(dest, patterns=patterns)["entries"]
+    assert before["src/cache"] == mirror.SKIPPED and "src/cache/file" not in before
+    assert before[".git/cache"][0] == "file"
+    transfer = mirror.Transfer(dest, "test", "ticket")
+    try:
+        with pytest.raises(Refused, match="invalid"):
+            transfer.apply(mirror.fingerprint(before), {"src/cache/new": mirror.DIRECTORY}, [], patterns=patterns)
+        assert not (dest / "src" / "cache" / "new").exists()
+    finally:
+        transfer.close()
+
+
+def test_mirror_read_checks_whole_byte_budget_and_rejects_boolean_offsets(tmp_path, monkeypatch):
+    monkeypatch.setattr(mirror, "CHUNK", 3)
+    (tmp_path / "part").write_bytes(b"abcd")
+    assert mirror.read(tmp_path, [["part", 1, 3]]) == {"chunks": [["part", 1, "YmNk"]]}
+    for reads in [[["part", False, 2]], [["part", 0, 2], ["part", 2, 2]], [["part", 0, True]]]:
+        with pytest.raises(Refused, match="invalid"):
+            mirror.read(tmp_path, reads)
+
+
+def test_received_packet_is_validated_before_the_first_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(mirror, "CHUNK", 3)
+    transfer = mirror.Transfer(tmp_path / "dest", "test", "ticket")
+    try:
+        with pytest.raises(Refused, match="too_large"):
+            transfer.write([["a", 0, "YWJj"], ["b", 0, "ZA=="]])
+        assert not list(transfer.incoming.iterdir())
+        transfer.write([["a", 0, "YQ=="], ["a", 1, "YmM="]])
+        assert (transfer.incoming / mirror.files.version(b"a")).read_bytes() == b"abc"
+    finally:
+        transfer.close()

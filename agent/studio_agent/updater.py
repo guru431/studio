@@ -6,7 +6,6 @@ import logging
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import urllib.parse
@@ -18,10 +17,9 @@ from . import VERSION, host, macos_signed, store, update_helper
 
 if not host.MACOS and not host.LINUX:
     from . import winacl
-from .errors import Refused
+from .native import core
 
 log = logging.getLogger(__name__)
-VERSION_RE = re.compile(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}')
 PACKAGE_MAX = 16 * 1024 * 1024
 UNPACKED_MAX = 64 * 1024 * 1024
 PIP_INSTALL_SEC = 1800
@@ -91,44 +89,20 @@ def package_url(url: str) -> str:
 def unpack(archive: Path, target: Path, version: str) -> None:
     """До записи проверяем все пути, ссылки, дубликаты и общий распакованный размер."""
     with zipfile.ZipFile(archive) as source:
-        infos = source.infolist()
-        if len(infos) > 3000 or sum(info.file_size for info in infos) > UNPACKED_MAX:
-            raise ValueError('size')
-        prefix = 'studio-agent/' if 'studio-agent/studio_agent/__init__.py' in source.namelist() else ''
-        seen = set()
+        init_name, entries = core.bridge_members(source.infolist(), UNPACKED_MAX)
         members = []
-        for info in infos:
-            if prefix and info.filename == prefix and info.is_dir():
-                continue
-            if not info.filename.startswith(prefix):
+        root = target.resolve()
+        for info, relative in entries:
+            destination = target / relative
+            if not destination.resolve().is_relative_to(root):
                 raise ValueError('path')
-            relative = info.filename[len(prefix):]
-            parts = relative.rstrip('/').split('/')
-            name = relative.rstrip('/').casefold()
-            if (not parts or any(not p or p in ('.', '..') or '\\' in p or ':' in p
-                                 or p.endswith((' ', '.')) or any(ord(c) < 32 for c in p)
-                                 or p.split('.')[0].upper() in
-                                 {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)),
-                                  *(f'LPT{i}' for i in range(1, 10))} for p in parts)
-                    or name in seen or stat.S_ISLNK(info.external_attr >> 16)):
-                raise ValueError('path')
-            seen.add(name)
-            if not (target / relative).resolve().is_relative_to(target.resolve()):
-                raise ValueError('path')
-            members.append((info, target / relative))
-        required = {'studio_agent.pyw', 'studio_agent/__init__.py', 'requirements.txt'}
-        if not required <= seen:
-            raise ValueError('package')
-        init = source.getinfo(prefix + 'studio_agent/__init__.py')
+            members.append((info, destination))
+        init = source.getinfo(init_name)
         if init.file_size > 4096:
             raise ValueError('version')
         with source.open(init) as member:
             data = member.read(4097)
-        if len(data) > 4096:
-            raise ValueError('version')
-        match = re.search(rb'^VERSION = "([0-9.]+)"\r?$', data, re.MULTILINE)
-        if match is None or match[1].decode('ascii') != version:
-            raise ValueError('version')
+        core.check_bridge_version(data, version)
         remaining = UNPACKED_MAX
         for info, destination in members:
             if info.is_dir():
@@ -314,18 +288,14 @@ class Updater:
         return self.status()
 
     def start(self, release: dict) -> dict:
-        version, digest, size = (release.get(k) for k in ('version', 'sha256', 'size'))
-        if (not isinstance(version, str) or not VERSION_RE.fullmatch(version)
-                or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
-                or type(size) is not int or not 0 < size <= PACKAGE_MAX):
-            raise Refused('invalid')
+        plan = core.bridge_release(release, VERSION, PACKAGE_MAX)
         if self.busy:
             return self.status()
-        if tuple(map(int, version.split('.'))) <= tuple(map(int, VERSION.split('.'))):
+        if plan is None:
             return {'state': 'idle', 'version': VERSION}
-        self.state, self.version, self.reason = 'preparing', version, None
+        self.state, self.version, self.reason = 'preparing', plan['version'], None
         self._gen += 1
-        self.task = asyncio.create_task(self._run({'version': version, 'sha256': digest, 'size': size}, self._gen))
+        self.task = asyncio.create_task(self._run(plan, self._gen))
         return self.status()
 
     async def _run(self, release: dict, gen: int) -> None:

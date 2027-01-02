@@ -1,36 +1,27 @@
 """Чтение локальной памяти, дисков и адресов Linux для карточки компьютера."""
 import platform
-import re
 import shutil
 import subprocess
 from pathlib import Path
 
+from .native import core
+
 
 def memory_status():
     try:
-        fields = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+) kB$", Path("/proc/meminfo").read_text("ascii"), re.M))
-        total, available = (int(fields[name]) * 1024 for name in ("MemTotal", "MemAvailable"))
-        if 0 <= available <= total and total > 0:
-            return {"total": total, "available": available}
-    except (KeyError, OSError, ValueError):
-        pass
-    return None
+        return core.linux_memory(Path("/proc/meminfo").read_text("ascii"))
+    except (OSError, ValueError):
+        return None
 
 
 def local_disks():
-    paths = ["/"]
     try:
-        # mountinfo escapes whitespace/backslashes with octal sequences. Skip network and virtual mounts.
         table = Path("/proc/self/mountinfo").read_text(errors="surrogateescape")
-        for line in table.splitlines():
-            before, _, after = line.partition(" - ")
-            mount, device = before.split(), after.split()
-            if len(mount) >= 6 and len(device) >= 2 and device[1].startswith("/dev/") and mount[3] == "/":
-                paths.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), mount[4]))
+        paths = core.linux_mounts(table.encode("utf-8", "surrogateescape"))
     except OSError:
-        pass
+        paths = ["/"]
     disks = []
-    for path in dict.fromkeys(paths):
+    for path in paths:
         try:
             usage = shutil.disk_usage(path)
             disks.append({"path": path, "total": usage.total, "free": usage.free})

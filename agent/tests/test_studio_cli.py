@@ -229,3 +229,40 @@ def test_response_overflow_immediately_cancels_the_matching_request():
     relay.receive({"id": "example", "data": "sample"})
     assert frames == [{"t": "studio_api", "id": "example", "cancel": True}]
     assert queue.get_nowait() is None and not relay.pending
+
+
+async def test_forward_splits_binary_body_and_cancels_after_last_failed_part(monkeypatch):
+    frames = []
+
+    def send(frame):
+        frames.append(frame)
+        return frame.get("more")
+
+    monkeypatch.setattr(studio_cli, "PART", 4)
+    relay = studio_cli.Relay(send)
+    content = bytearray(b"01234567\xff")
+    with pytest.raises(OSError):
+        await relay.forward("turn", "/v1/messages", "", content, None, None)
+    assert [part["more"] for part in frames[:-1]] == [True, True, False]
+    assert b"".join(base64.b64decode(part["body"]) for part in frames[:-1]) == content
+    assert frames[-1] == {"t": "studio_api", "id": frames[0]["id"], "cancel": True}
+    assert not relay.pending
+
+
+def test_install_download_rejects_mismatched_hash_and_stops_before_writing(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from io import BytesIO
+    import threading
+
+    payload = b"x" * (1024 * 1024 + 1)
+    source = SimpleNamespace(open=lambda *args, **kwargs: BytesIO(payload))
+    monkeypatch.setattr(studio_install.urllib.request, "build_opener", lambda *args: source)
+    stop = threading.Event()
+    studio_install.download("", tmp_path / "ok", sha256(payload).hexdigest(), stop)
+    assert (tmp_path / "ok").read_bytes() == payload
+    with pytest.raises(ValueError, match="checksum"):
+        studio_install.download("", tmp_path / "wrong", "0" * 64, stop)
+    stop.set()
+    with pytest.raises(InterruptedError):
+        studio_install.download("", tmp_path / "stopped", "0" * 64, stop)
+    assert not (tmp_path / "stopped").stat().st_size

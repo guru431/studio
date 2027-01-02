@@ -149,6 +149,16 @@ def test_bad_step_metadata_does_not_hide_stopped_task_or_summary_times(cli):
         "ended_at": 105, "duration_ms": 5000}
 
 
+def test_oversized_protobuf_counters_never_wrap_or_expose_partial_totals(cli):
+    with sqlite3.connect(cli / "conversations" / (FINISHED + ".db")) as db:
+        db.execute("UPDATE steps SET metadata=? WHERE idx=1", (field(9, integer(2, 42)),))
+        for value in (2**64 - 1, 2**64 + 1):
+            db.execute("UPDATE steps SET metadata=? WHERE idx=2", (field(9, integer(3, value)),))
+            db.commit()
+            row = antigravity_tasks.listing(cli, PARENT)["items"][1]
+            assert row["status"] == "completed" and "total_tokens" not in row
+
+
 def test_linked_cli_root_keeps_tasks_but_links_inside_do_not_redirect_reads(cli, tmp_path):
     alias = tmp_path / "linked"
     create_directory_link(cli, alias)

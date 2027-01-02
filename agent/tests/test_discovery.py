@@ -97,6 +97,16 @@ async def test_search_cancel_propagates():
         await discovery.search("x", [{"chat": "one"}], history, monotonic=lambda: 10)
 
 
+async def test_search_caps_snippets_and_stops_nonadvancing_pages():
+    async def history(row, before):
+        size = 4 if row["chat"] == "many" else 1
+        return {"items": [{"role": "user", "text": "ß Ёж", "id": n} for n in range(size)], "start": 10}
+
+    result = await discovery.search("ss еж", [{"chat": "many"}, {"chat": "stuck"}], history, monotonic=lambda: 0)
+    assert [s["id"] for s in result["items"][0]["snippets"]] == ["3", "2", "1"]
+    assert result["complete"] is False and result["scanned"] == 6
+
+
 async def test_file_index_shares_a_scan_and_expires_without_real_clock(tmp_path, monkeypatch):
     import asyncio
 

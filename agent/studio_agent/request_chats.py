@@ -7,8 +7,9 @@ from . import (
 )
 from .errors import Refused
 from .request_fields import (
-    ID, NAMES, SESSION, STEER_RECEIPTS_MAX, STEER_RECEIPT_SEC, TURN_TEXT_MAX, UNSENT_MAX, VERSION,
+    NAMES, STEER_RECEIPTS_MAX, STEER_RECEIPT_SEC, TURN_TEXT_MAX, UNSENT_MAX,
 )
+from .native import core
 from .turns import TurnPolicy
 from pathlib import Path
 
@@ -402,20 +403,10 @@ class ChatRequests:
         receipt = frame.get("receipt")
         if receipt is None:
             return await self._steer(frame, self._link)
-        if not isinstance(receipt, str) or not VERSION.fullmatch(receipt):
-            raise Refused("invalid")
         now = self._now()
         saved = self._steer_receipts
-        for key, (at, task) in list(saved.items()):
-            if task.done() and now - at > STEER_RECEIPT_SEC:
-                del saved[key]
-        key = (frame.get("engine", "claude"), frame["project"], frame["chat"], receipt)
+        key = core.steer_key(frame, saved, now, STEER_RECEIPT_SEC, STEER_RECEIPTS_MAX)
         if key not in saved:
-            if len(saved) >= STEER_RECEIPTS_MAX:
-                oldest = next((name for name, (_, task) in saved.items() if task.done()), None)
-                if oldest is None:
-                    raise Refused("busy")
-                del saved[oldest]
             task = asyncio.create_task(self._steer(frame, self._link))
             saved[key] = (now, task)
 
@@ -435,10 +426,7 @@ class ChatRequests:
         await self._project(frame)
         if self._link != link:
             raise Refused("closed")
-        if frame.get("actor") is not None:
-            place = self._queue_place(frame)
-            if len(self._unsent) >= UNSENT_MAX or sum(key[:3] == place for key in self._unsent) >= 20:
-                raise Refused("busy", "Сначала восстановите оставшиеся уточнения из очереди")
+        self._unsent.check(frame, UNSENT_MAX)
         return await self._controller(frame).steer(frame["project"], frame["chat"], frame["text"], images,
                                                **({"attachments": items} if items else {}),
                                                **({"mode": frame["mode"]} if "mode" in frame else {}),
@@ -477,32 +465,15 @@ class ChatRequests:
         for event in frames[1:]:
             self._remember_done(event)
         after.extend(frames)
-        place = self._queue_place(frame)
-        unsent = [{"id": key[-1], **data} for key, data in self._unsent.items() if key[:3] == place]
-        return {"running": running, **({"unsent": unsent} if unsent else {})}
+        return self._unsent.watch(frame, running)
 
     async def _op_unsent_ack(self, frame, after):
-        items = frame.get("items")
-        if not isinstance(items, list) or not 1 <= len(items) <= UNSENT_MAX or any(
-                not isinstance(item, str) or not ID.fullmatch(item) for item in items):
-            raise Refused("invalid")
-        place = self._queue_place(frame)
-        for item in items:
-            key = (*place, item)
-            version = self._unsent.get(key, {}).get("version")
-            versions = frame.get("versions", {})
-            if version is None or (isinstance(versions, dict) and versions.get(item) == version):
-                self._unsent.pop(key, None)
+        self._unsent.acknowledge(frame, UNSENT_MAX)
         return {}
-
-    @staticmethod
-    def _queue_place(frame):
-        return frame["project"], frame["chat"], frame.get("actor")
 
     async def _op_answer(self, frame, after):
         watched = frame.get("watched")
-        if watched is not None and not (isinstance(watched, list) and len(watched) <= limits.WATCHED_MAX
-                                        and all(isinstance(w, str) and SESSION.fullmatch(w) for w in watched)):
+        if watched is not None and not core.watched_windows(watched, limits.WATCHED_MAX):
             raise Refused("invalid")
         runner = self._controller(frame)
         takeover = runner.check_owner(frame["project"], frame["chat"], frame.get("window"), watched) is True

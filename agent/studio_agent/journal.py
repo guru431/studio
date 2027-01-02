@@ -2,16 +2,15 @@
 
 import logging
 import logging.handlers
-import re
 import sys
 from pathlib import Path
 
 from .limits import LOG_LINE_MAX, LOG_TAIL, MIB
+from .native import core
 
 FORMAT = "%(asctime)s %(levelname)s %(message)s"
 # Журнал путей не пишет, но хвост для Студии всё равно маскирует похожее на путь: диск Windows, UNC, `~/`,
 # домашние и системные каталоги POSIX.
-PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\[^\\\s]|~[\\/]|/(?:home|Users|root|tmp|var|opt|mnt|media|srv|private|Volumes|etc|usr|run)/).*")
 MASK = "<path>"
 
 
@@ -27,7 +26,7 @@ def tail(h: Path, count: int = LOG_TAIL) -> list[str]:
         lines = data.decode("utf-8", "replace").splitlines()[-(count - len(lines)):] + lines
         if len(lines) >= count:
             break
-    return [PATH.sub(MASK, "".join(c for c in line if " " <= c != "\x7f" or c == "\t"))[:LOG_LINE_MAX] for line in lines[-count:]]
+    return core.log_tail(lines[-count:], MASK, LOG_LINE_MAX)
 
 
 def setup(h: Path, console: bool = False) -> logging.Logger:

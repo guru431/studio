@@ -1,12 +1,12 @@
 """Статус git проекта (протокол §4, `git`): `git status --porcelain=v2 --branch -z`."""
 
 import os
-import re
 import subprocess
 from pathlib import Path
 
 from . import files, limits
 from .errors import Refused
+from .native import core
 
 GIT_SEC = 25
 NO_GIT = "git не найден на компьютере"
@@ -15,44 +15,9 @@ GIT_FAILED = "git не смог прочитать репозиторий"
 COMPARE_SIZE = "для сравнения нужен текстовый файл до 2 МиБ"
 
 
-def _path(raw: bytes) -> str:
-    return raw.decode("utf-8", "replace")
-
-
 def parse(out: bytes, *, truncate: bool = True, originals: bool = False) -> dict:
     """Вывод porcelain v2 с `-z` → ветка, upstream, ahead/behind и файлы (`XY` без точек)."""
-    res = {"branch": None, "upstream": None, "ahead": 0, "behind": 0, "files": []}
-    records = out.split(b"\0")
-    i = 0
-    while i < len(records):
-        rec = records[i]
-        i += 1
-        if rec.startswith(b"# branch.head "):
-            head = _path(rec[len(b"# branch.head "):])
-            res["branch"] = None if head == "(detached)" else head
-        elif rec.startswith(b"# branch.upstream "):
-            res["upstream"] = _path(rec[len(b"# branch.upstream "):])
-        elif rec.startswith(b"# branch.ab "):
-            ahead, behind = rec[len(b"# branch.ab "):].split()
-            res["ahead"], res["behind"] = abs(int(ahead)), abs(int(behind))
-        elif rec.startswith(b"1 "):
-            fields = rec.split(b" ", 8)
-            res["files"].append({"path": _path(fields[8]), "status": fields[1].decode().replace(".", "")})
-        elif rec.startswith(b"2 "):
-            fields = rec.split(b" ", 9)
-            row = {"path": _path(fields[9]), "status": fields[1].decode().replace(".", "")}
-            if originals:
-                row["old_path"] = _path(records[i])
-            res["files"].append(row)
-            i += 1  # следом — прежний путь переименования
-        elif rec.startswith(b"u "):
-            res["files"].append({"path": _path(rec.split(b" ", 10)[10]), "status": "U"})
-        elif rec.startswith(b"? "):
-            res["files"].append({"path": _path(rec[2:]), "status": "??"})
-    if truncate and len(res["files"]) > limits.GIT_FILES_MAX:
-        res["truncated"] = True
-        del res["files"][limits.GIT_FILES_MAX:]
-    return res
+    return core.git_parse(out, originals, limits.GIT_FILES_MAX if truncate else None)
 
 
 # `.git/config` проекта — данные папки (скопированный каталог, архив с `.git`), а не настройки владельца, и мост
@@ -66,7 +31,6 @@ SAFE = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
 # список разрешённых протоколов (никакой транспорт не запускается).
 OFFLINE = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 FILTER_KEYS = r"^filter\..*\.(clean|smudge|process)$"
-UNTRUSTED = (b"local", b"worktree")  # конфиг самого репозитория, включая его include
 
 
 def _filters(base: list[str], env: dict, timeout: float) -> list[str] | None:
@@ -78,22 +42,7 @@ def _filters(base: list[str], env: dict, timeout: float) -> list[str] | None:
                        env=env, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode not in (0, 1):  # 1 — ключей нет
         return None
-    fields = r.stdout.split(b"\0")
-    names = set()
-    for scope, entry in zip(fields[0::2], fields[1::2]):
-        if scope not in UNTRUSTED:
-            continue
-        key = entry.split(b"\n", 1)[0]
-        try:
-            name = key[len(b"filter."):key.rindex(b".")].decode("utf-8")
-        except (ValueError, UnicodeDecodeError):
-            return None
-        if "=" in name:
-            return None
-        names.add(name)
-    return [arg for name in sorted(names)
-            for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false"))
-            for arg in ("-c", f"filter.{name}.{key}={value}")]
+    return core.git_filters(r.stdout)
 
 
 def run(project: Path, args: list[str], *, timeout: float = GIT_SEC) -> subprocess.CompletedProcess:
@@ -148,13 +97,12 @@ def _head_text(project: Path, path: str) -> str:
     tree = run(project, ["ls-tree", "-z", "HEAD", "--", ":(literal)" + path], timeout=3)
     if tree.returncode:
         raise Refused("git_unavailable", GIT_FAILED)
-    header, _, listed = tree.stdout.partition(b"\t")
-    if not header or _path(listed.removesuffix(b"\0")) != path:
+    try:
+        object_id = core.git_blob(tree.stdout, path)
+    except ValueError:
+        raise Refused("binary") from None
+    if object_id is None:
         return ""
-    mode, kind, oid = header.split()
-    if mode not in (b"100644", b"100755") or kind != b"blob" or not re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", oid):
-        raise Refused("binary")
-    object_id = oid.decode("ascii")
     size = run(project, ["cat-file", "-s", object_id], timeout=3)
     if size.returncode or not size.stdout.strip().isdigit():
         raise Refused("git_unavailable", GIT_FAILED)

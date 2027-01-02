@@ -10,7 +10,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -19,17 +18,15 @@ from functools import partial
 from pathlib import Path
 
 from . import deepseek_settings, deepseek_usage, host, limits
+from .native import core
 
 log = logging.getLogger(__name__)
 
 ENGINES = ("claude", "codex", "opencode", "deepseek")
-VERSION = re.compile(r"\d{1,6}(?:\.\d{1,6}){1,3}")
 LOGIN_KEYS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 
-def _version(text) -> str | None:
-    match = VERSION.search(text) if isinstance(text, str) else None
-    return match.group(0) if match else None
+_version = core.check_version
 
 
 def git() -> dict:
@@ -83,21 +80,7 @@ def login(engine: str, environ=None, home=None) -> str:
 
 def helper(engine: str, agent) -> dict:
     """Помощник найден и отдал каталог моделей (последняя проверка моста) и признак входа."""
-    if engine == "claude":
-        ready, version, code = bool(agent.models), _version(agent.cc_version), "missing"
-    else:
-        backend = getattr(agent, engine)
-        catalog = getattr(backend, "catalog", None)
-        ready = catalog is not None
-        version = _version(catalog.get("version")) if ready else None
-        code = "node" if getattr(backend, "unavailable", None) == "node" else "missing"
-        if engine == "antigravity" and getattr(backend, "unavailable", None) == "login":
-            return {"state": "warn", "code": "login", "version": version, "login": "no"}
-    signed = "yes" if engine == "antigravity" and ready else login(engine)
-    item = {"version": version, "login": signed}
-    if not ready:
-        return {"state": "fail", "code": code, **item}
-    return {"state": "warn", "code": "login", **item} if signed == "no" else {"state": "ok", **item}
+    return core.check_helper(engine, agent, login)
 
 
 def projects(roots: list[str]) -> dict:
@@ -110,12 +93,7 @@ def projects(roots: list[str]) -> dict:
             readable += 1
         except OSError:
             pass
-    item = {"count": readable, "total": len(roots)}
-    if not roots:
-        return {"state": "fail", "code": "none", **item}
-    if readable == len(roots):
-        return {"state": "ok", **item}
-    return {"state": "fail" if readable == 0 else "warn", "code": "unreadable", **item}
+    return core.check_projects(readable, len(roots))
 
 
 def home(h: Path) -> dict:
@@ -129,8 +107,7 @@ def home(h: Path) -> dict:
     return {"state": "ok"}
 
 
-def link(state: str) -> dict:
-    return {"state": "ok"} if state == "online" else {"state": "fail", "code": re.sub(r"[^a-z_]", "", state)[:24] or "error"}
+link = core.check_link
 
 
 def desktop(screen) -> dict:

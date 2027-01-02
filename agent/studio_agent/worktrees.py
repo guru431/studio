@@ -7,6 +7,7 @@ import subprocess
 
 from . import files, gitinfo, projects
 from .errors import Refused
+from .native import core
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 
@@ -31,25 +32,13 @@ def _git(project, args):
 def list_worktrees(project, root):
     text = _git(project, ["worktree", "list", "--porcelain", "-z"])
     allowed = {os.path.normcase(os.path.realpath(path)): row for row, path in projects.catalog(root)}
-    rows, current = [], {}
-    for field in text.split("\0"):
-        if not field:
-            if current:
-                rows.append(current)
-                current = {}
-            continue
-        key, _, value = field.partition(" ")
-        if key in ("worktree", "branch", "HEAD"):
-            current[key] = value
-    if current:
-        rows.append(current)
+    current = os.path.normcase(os.path.realpath(project))
     items = []
-    for row in rows:
-        path = row.get("worktree", "")
-        known = allowed.get(os.path.normcase(os.path.realpath(path)))
+    for path, branch in core.git_worktrees(text):
+        key = os.path.normcase(os.path.realpath(path))
+        known = allowed.get(key)
         if known:
-            items.append({**known, "branch": row.get("branch", "").removeprefix("refs/heads/"),
-                          "current": os.path.normcase(os.path.realpath(project)) == os.path.normcase(os.path.realpath(path))})
+            items.append({**known, "branch": branch, "current": current == key})
     return {"items": items}
 
 

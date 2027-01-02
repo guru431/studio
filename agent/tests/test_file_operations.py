@@ -306,6 +306,24 @@ async def test_result_chunks_are_ordered_exclusive_and_bound_to_the_project(agen
     assert (root / "demo/movie.mp4").read_bytes() == b"abcd"
 
 
+async def test_bad_upload_header_keeps_the_original_transfer_and_capacity_limit(agent, root):
+    await opened(agent)
+    frame = req("file_upload", project=projects.pid("demo"), path="file.bin", data=_b64(b"x"),
+                transfer="a" * 32, offset=0, total=2, replace=False)
+    try:
+        for token in "abc":
+            response = await agent.handle(frame | {"transfer": token * 32})
+            assert response[0]["data"] == {"complete": False}
+        assert (await agent.handle(frame | {"transfer": "d" * 32}))[0]["code"] == "busy"
+        for bad in [{"offset": True}, {"total": 2 << 31}, {"replace": True}, {"transfer": "0"}]:
+            assert (await agent.handle(frame | bad))[0]["code"] == "invalid"
+        assert len(agent._incoming) == 3
+        assert (await agent.handle(frame | {"offset": 1}))[0]["data"] == {"complete": True}
+        assert (root / "demo" / "file.bin").read_bytes() == b"xx"
+    finally:
+        agent.close_session(frame["session"])
+
+
 async def test_upload_to_separate_volume_keeps_staging_private_and_renames_without_links(agent, root, monkeypatch):
     import errno
     project = root / "demo"

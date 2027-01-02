@@ -5,15 +5,13 @@
 """
 import asyncio
 import concurrent.futures
-import math
-import re
 import secrets
 import threading
 
 from .errors import Refused
 from . import host
+from .native import core
 
-CONTROL = re.compile(r"[0-9a-f]{32}")
 LEASE_SEC = 10
 OP_SEC = 5
 CLIPBOARD_MAX = 65536
@@ -22,56 +20,18 @@ EVENTS_MAX = 32
 RESOLUTIONS = (640, 800, 1024, 1280, 1600, 1920, 2560)
 
 
+def _keys():
+    if host.MACOS:
+        from .desktop_macos import KEYS
+    elif host.LINUX:
+        from .desktop_portal import KEYS
+    else:
+        from .desktop_native import KEYS
+    return KEYS
+
+
 def validate_events(events) -> list[dict]:
-    if not isinstance(events, list) or not 1 <= len(events) <= EVENTS_MAX:
-        raise Refused("invalid")
-    text_units = 0
-    for event in events:
-        if not isinstance(event, dict):
-            raise Refused("invalid")
-        kind = event.get("type")
-        if not isinstance(kind, str):
-            raise Refused("invalid")
-        fields = {"move": {"type", "monitor", "x", "y"}, "button": {"type", "button", "down"},
-                  "wheel": {"type", "dx", "dy"}, "key": {"type", "code", "down"},
-                  "text": {"type", "text"}}.get(kind)
-        if fields is None or set(event) != fields:
-            raise Refused("invalid")
-        if kind == "move":
-            if type(event["monitor"]) is not int or not 0 <= event["monitor"] < 32:
-                raise Refused("invalid")
-            if any(type(event[k]) not in (int, float) or not math.isfinite(event[k])
-                   or not 0 <= event[k] <= 1 for k in ("x", "y")):
-                raise Refused("invalid")
-        if kind in ("key", "button") and type(event["down"]) is not bool:
-            raise Refused("invalid")
-        if kind == "button" and event["button"] not in ("left", "right", "middle"):
-            raise Refused("invalid")
-        if kind == "key" and (not isinstance(event["code"], str)
-                              or not re.fullmatch(r"[A-Za-z0-9]{2,24}", event["code"])):
-            raise Refused("invalid")
-        if kind == "key":
-            if host.MACOS:
-                from .desktop_macos import KEYS
-            elif host.LINUX:
-                from .desktop_portal import KEYS
-            else:
-                from .desktop_native import KEYS
-            if event["code"] not in KEYS:
-                raise Refused("unsupported", "Эта клавиша не поддерживается")
-        if kind == "wheel" and any(type(event[k]) is not int or abs(event[k]) > 1200 for k in ("dx", "dy")):
-            raise Refused("invalid")
-        if kind == "text" and (not isinstance(event["text"], str) or not 1 <= len(event["text"]) <= TEXT_MAX
-                               or "\x00" in event["text"]):
-            raise Refused("invalid")
-        if kind == "text":
-            try:
-                text_units += len(event["text"].encode("utf-16-le")) // 2
-            except UnicodeError:
-                raise Refused("invalid") from None
-            if text_units > TEXT_MAX:
-                raise Refused("too_large", "Текст в пакете длиннее 4096 UTF-16 единиц")
-    return events
+    return core.desktop_events(events, EVENTS_MAX, TEXT_MAX, _keys)
 
 
 class Desktop:

@@ -272,6 +272,16 @@ def test_windows_destination_skips_links_and_names_windows_cannot_create():
     assert project_mirrors.WINDOWS_BAD == files.BAD_CHARS - {"\\"}
 
 
+def test_native_mirror_rejects_bad_chunks_with_the_imported_bridge_error(tmp_path):
+    """Машина ловит тот же класс отказа при импорте моста из серверной среды."""
+    transfer = mirror.Transfer(tmp_path / "copy", "session", "ticket")
+    try:
+        with pytest.raises(AgentRefused, match="invalid"):
+            transfer.write([])
+    finally:
+        transfer.close()
+
+
 def test_legacy_manifest_with_external_git_is_rejected():
     from fastapi import HTTPException
     from project_mirrors import _entries

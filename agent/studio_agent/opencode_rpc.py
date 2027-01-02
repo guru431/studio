@@ -5,8 +5,9 @@ import os
 import subprocess
 from pathlib import Path
 
-from . import acp, cli_paths, host
+from . import acp, host
 from .acp import RPC_SEC, RpcError  # noqa: F401
+from .native import core
 
 
 def is_desktop(path):
@@ -14,26 +15,7 @@ def is_desktop(path):
 
 
 def find_clis() -> list[Path]:
-    desktop = []
-    windows = not (host.MACOS or host.LINUX)
-    name = "opencode.exe" if windows else "opencode"
-    if host.MACOS:
-        desktop = [root / "OpenCode.app/Contents/Resources/opencode-cli"
-                   for root in (Path.home() / "Applications", Path("/Applications"))]
-    elif windows:
-        for root in (Path(os.environ.get("LOCALAPPDATA", "")), Path(os.environ.get("ProgramFiles", ""))):
-            desktop.extend(cli_paths.matches(root, "Programs/OpenCode*/resources/opencode-cli.exe",
-                                             "OpenCode*/resources/opencode-cli.exe", "OpenCode*/opencode-cli.exe"))
-        desktop.extend(cli_paths.matches(Path(os.environ.get("APPDATA", "")),
-                                         "ai.opencode.desktop/cli/*/opencode-cli.exe"))
-    else:
-        desktop = cli_paths.matches(Path.home() / ".local/share", "ai.opencode.desktop/cli/*/opencode-cli")
-        desktop.extend(cli_paths.matches(Path("/usr/lib"), "opencode*/resources/opencode-cli", "opencode*/opencode-cli"))
-    npm = [path for root in cli_paths.npm_roots("opencode") for path in cli_paths.matches(root,
-        f"@opencode/cli/bin/{name}", f"@opencode-ai/cli/bin/{name}", f"opencode-*/bin/{name}",
-        f"opencode-ai/node_modules/opencode-*/bin/{name}", f"@opencode/cli/node_modules/@opencode/*/bin/{name}")]
-    candidates = [*desktop, *npm, *cli_paths.on_path(name), Path.home() / ".opencode/bin" / name]
-    return cli_paths.files(path for path in candidates if windows or os.access(path, os.X_OK))
+    return core.opencode_binaries(not (host.MACOS or host.LINUX), host.MACOS)
 
 
 def find_cli() -> Path | None:

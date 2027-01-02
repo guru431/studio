@@ -2,7 +2,7 @@
 import asyncio
 from . import discovery, file_stats, files, limits, skills, visualizations
 from .errors import Refused
-from .request_fields import SESSION
+from .native import core
 
 
 class FileRequests:
@@ -46,27 +46,13 @@ class FileRequests:
         project = await self._project(frame)
         async with self._files_lock:
             if "transfer" in frame:
-                if frame["replace"] or frame.get("shared_projects") is not None:
-                    raise Refused("invalid")
                 return await self._upload_part(project, frame)
             return await asyncio.to_thread(files.upload, project, frame["path"], frame["data"], frame["replace"])
 
     async def _upload_part(self, project, frame):
         generation = self._link
-        token, offset, total = (frame.get(k) for k in ("transfer", "offset", "total"))
-        if (not isinstance(token, str) or not SESSION.fullmatch(token) or type(total) is not int
-                or type(offset) is not int or not 0 <= offset < total <= 2 << 30):
-            raise Refused("invalid")
-        key = (frame["session"], project, frame["path"], token)
-        entry = self._incoming.pop(key, None)
-        if entry:
-            incoming, timer = entry
-            timer.cancel()
-        elif offset:
-            raise Refused("invalid")
-        elif len(self._incoming) >= 3:
-            raise Refused("busy")
-        else:
+        key, incoming = core.upload_part(frame, project, self._incoming)
+        if incoming is None:
             acquire = asyncio.create_task(asyncio.to_thread(files.Incoming, project, frame["path"]))
             try:
                 incoming = await asyncio.shield(acquire)
@@ -85,7 +71,8 @@ class FileRequests:
             self._incoming.pop(key, None)
             incoming.close()
 
-        writing = asyncio.create_task(asyncio.to_thread(incoming.write, project, frame["path"], frame["data"], offset, total))
+        writing = asyncio.create_task(asyncio.to_thread(
+            incoming.write, project, frame["path"], frame["data"], frame["offset"], frame["total"]))
         keep = False
         try:
             done = await asyncio.shield(writing)

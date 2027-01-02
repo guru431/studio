@@ -9,7 +9,6 @@ import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlsplit
 
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
 
@@ -32,16 +31,7 @@ CLOSE_DISABLED = 4403  # учётка отключена в студии: не �
 
 def ws_url(url: str) -> str:
     """Адрес студии → адрес канала: `https://h` → `wss://h/api/agent/link`; `http` — только локальный."""
-    u = urlsplit(url)
-    host = u.hostname
-    if not host or "@" in u.netloc or u.path not in ("", "/") or u.query or u.fragment:
-        raise ValueError("адрес студии")
-    u.port  # неверный порт — ValueError
-    if u.scheme == "https":
-        return f"wss://{u.netloc}{PATH}"
-    if u.scheme == "http" and host in LOCAL:
-        return f"ws://{u.netloc}{PATH}"
-    raise ValueError("адрес студии")
+    return core.bridge_socket_url(url, PATH, LOCAL)
 
 
 def _dumps(frame: dict) -> str:

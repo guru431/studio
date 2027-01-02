@@ -3,7 +3,6 @@
 import hmac
 import json
 import os
-import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -13,7 +12,6 @@ from .native import core
 from .limits import OPEN_IDLE_SEC, PIN_TRIES
 from .store import write_atomic
 
-PIN_RE = re.compile(r"[0-9]{4,8}")
 FILE = "pin.bin"
 
 # Один на процесс: параллельные проверки иначе прочли бы один и тот же счёт и обошли предел.
@@ -58,7 +56,7 @@ class PinStore:
             if value is None:
                 self.path.unlink(missing_ok=True)
                 return
-            if not (isinstance(value, str) and value.isascii() and PIN_RE.fullmatch(value)):
+            if not core.valid_pin(value):
                 raise ValueError("PIN — от 4 до 8 цифр")
             salt = os.urandom(16)
             self._save({"hash": f"scrypt${salt.hex()}${_scrypt(value, salt).hex()}", "fails": 0})

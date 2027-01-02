@@ -13,6 +13,21 @@ from studio_agent.errors import Refused
 from test_agent import make, opened, req, CHAT
 
 
+def test_history_index_limits_bytes_without_losing_a_valid_older_snapshot():
+    index = metadata.HistoryIndex(maximum=3, budget=10)
+    for key in ("first", "second"):
+        index.put(key, 1, 1, [key[0]])
+    assert index.size == 10 and index.get("first", 1) == ["f"]
+    index.put("third", 1, 1, ["t"])
+    assert index.get("second", 1) is None
+    index.put("first", 2, 2, ["длинная строка"])
+    assert index.get("first", 1) == ["f"] and index.get("first", 2) is None
+    index.put("first", 3, 3, [])
+    assert index.size == 7
+    index.clear()
+    assert index.size == 0 and index.get("first", 3) is None
+
+
 async def test_shared_read_survives_one_cancel_and_invalidated_read_cannot_restore_snapshot():
     clock = [0]
     cache = metadata.Cache(now=lambda: clock[0])

@@ -4,7 +4,6 @@ import asyncio
 import json
 import os
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import acp, host
+from .native import core
 
 try:
     import winreg
@@ -75,68 +75,7 @@ def _node_version(node: Path) -> str:
     return result.stdout.decode("utf-8", "replace").strip() if result.returncode == 0 else ""
 
 
-def _triple(text: str) -> tuple[int, int, int] | None:
-    match = re.fullmatch(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+].*)?", text.strip())
-    return tuple(int(part or 0) for part in match.groups()) if match else None
-
-
-def _comparator(version: tuple[int, int, int], token: str) -> bool | None:
-    """Один операнд диапазона; `None` — запись не разобрана."""
-    match = re.fullmatch(r"(>=|<=|>|<|=|\^|~)?\s*(v?\d+(?:\.\d+){0,2})", token)
-    if not match:
-        return None
-    op, base = match.group(1) or "=", _triple(match.group(2))
-    major, minor, patch = base
-    precision = match.group(2).count(".") + 1
-    if precision < 3:
-        upper = (major + 1, 0, 0) if precision == 1 else (major, minor + 1, 0)
-        if op == "=":
-            return base <= version < upper
-        if op == ">":
-            return version >= upper
-        if op == "<=":
-            return version < upper
-    if op == ">=":
-        return version >= base
-    if op == ">":
-        return version > base
-    if op == "<=":
-        return version <= base
-    if op == "<":
-        return version < base
-    if op == "=":
-        return version == base
-    if precision == 1:
-        upper = (major + 1, 0, 0)
-    elif op == "~":
-        upper = (major, minor + 1, 0)
-    elif major:
-        upper = (major + 1, 0, 0)
-    elif minor or precision == 2:
-        upper = (0, minor + 1, 0)
-    else:
-        upper = (0, 0, patch + 1)
-    return base <= version < upper
-
-
-def node_ok(version: str, engines: str) -> bool:
-    """Версия Node (`v24.9.0`) удовлетворяет `engines.node`: `>=24.9.0`, `^24.22.3 || >=26.13.1`.
-
-    Версию не разобрали — нет; запись `engines` не разобрали — да (чужой формат не запирает рабочий DSH)."""
-    current = _triple(version)
-    if current is None:
-        return False
-    if not engines.strip():
-        return True
-    unknown = False
-    for alternative in engines.split("||"):
-        tokens = re.findall(r"(?:>=|<=|>|<|=|\^|~)?\s*v?[\w.*-]+", alternative.strip())
-        results = [_comparator(current, token.replace(" ", "")) for token in tokens]
-        if not results or None in results:
-            unknown = True
-        elif all(results):
-            return True
-    return unknown
+node_ok = core.software_node_ok
 
 
 def _read_json(path: Path) -> dict:
@@ -344,11 +283,7 @@ def find_installs(*, environ: Mapping[str, str] | None = None, home: Path | None
 
 def pick(installs: list[Install], source: str | None) -> Install | None:
     """Desktop первым; профиль-источник имеет приоритет для совместимости истории."""
-    order = ("desktop", "npm", "python")
-    ready = sorted((install for install in installs if install.reason is None), key=lambda i: order.index(i.kind))
-    if source is not None:
-        ready = [install for install in ready if install.profile == source]
-    return ready[0] if ready else None
+    return core.software_deepseek_pick(installs, source)
 
 
 def choose(installs: list[Install], source: str | None) -> Install | None:
@@ -363,8 +298,7 @@ def version(install: Install) -> str:
                                 env={**os.environ, **install.env})
     except (OSError, subprocess.SubprocessError):
         return FALLBACK
-    from . import software  # лениво: software импортирует этот модуль
-    found = software.version(result.stdout.decode("utf-8", "replace").strip()[:128]) if result.returncode == 0 else None
+    found = core.software_version(result.stdout.decode("utf-8", "replace").strip()[:128]) if result.returncode == 0 else None
     return found or FALLBACK  # в студию — только номер версии, не произвольный вывод
 
 

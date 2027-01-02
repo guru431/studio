@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import dpapi, host, limits
 from .atomic import write_atomic
-from .errors import Refused
+from .native import core
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ def read_code_sizes() -> dict[str, int]:
     try:
         with (home() / CODE_SIZES).open("rb") as stream:
             raw = json.load(stream)
-        return {k: v for k, v in raw.items() if type(v) is int and v >= 0} if isinstance(raw, dict) else {}
+        return core.code_sizes(raw)
     except (OSError, ValueError, RecursionError):
         return {}
 
@@ -36,12 +36,8 @@ def read_code_sizes() -> dict[str, int]:
 def remember_code_size(key: str, size: int) -> None:
     with _CODE_SIZES_LOCK:
         sizes = read_code_sizes()
-        if sizes.get(key) == size:
+        if not core.remember_size(sizes, key, size):
             return
-        sizes.pop(key, None)
-        sizes[key] = size
-        while len(sizes) > 2048:
-            del sizes[next(iter(sizes))]
         try:
             write_atomic(home() / CODE_SIZES, json.dumps(sizes).encode("ascii"))
         except OSError:
@@ -78,13 +74,7 @@ class Config:
         Хранится настоящий путь (`realpath`): junction, symlink, `subst` и подключённый сетевой диск (`\\\\сервер\\…`)
         не расходятся между проверками и не зависят от буквы диска в сеансе моста. id проектов не меняются:
         они считаются от настоящего пути и прежде."""
-        unique, seen = [], set()
-        for root in roots:
-            path = os.path.realpath(os.path.normpath(root.strip())) if root.strip() else ""
-            key = os.path.normcase(path) if path else ""
-            if key and key not in seen:
-                seen.add(key)
-                unique.append(path)
+        unique = core.project_roots(roots)
         if not self.projects_legacy_root and unique:
             self.projects_legacy_root = unique[0]
         self.projects_roots = unique
@@ -113,15 +103,12 @@ def load_config(h: Path) -> Config:
     («не настроен», окно настройки) со строкой в журнале; файл не перезаписывается, пока владелец не сохранит."""
     try:
         raw = json.loads((h / CONFIG).read_text("utf-8"))
-        if not (isinstance(raw, dict) and all(_KINDS[k](v) for k, v in raw.items() if k in _KINDS)):
-            raise ValueError("поля")
+        values = core.bridge_config(raw)
     except FileNotFoundError:
         return Config()
     except (OSError, ValueError) as e:  # и без прав на чтение: окно настройки, а не молчаливый незапуск
         log.warning("config.json не читается: %s", type(e).__name__)
         return Config()
-    values = {k: v for k, v in raw.items() if k in _KINDS}
-    values.setdefault("max_turns_revision", 0)
     return Config(**values)
 
 
@@ -133,20 +120,6 @@ def migrate_config(h: Path) -> Config:
         cfg.max_turns_revision = 1
         save_config(h, cfg)
     return cfg
-
-
-_KINDS = {"url": lambda v: isinstance(v, str), "name": lambda v: isinstance(v, str),
-          "projects_root": lambda v: isinstance(v, str), "autostart": lambda v: isinstance(v, bool),
-          "projects_roots": lambda v: isinstance(v, list) and all(isinstance(p, str) and p.strip() for p in v),
-          "projects_legacy_root": lambda v: isinstance(v, str),
-          "project_namespaces": lambda v: isinstance(v, dict) and all(
-              isinstance(k, str) and isinstance(s, str) for k, s in v.items()),
-          "login": lambda v: isinstance(v, str),
-          "theme": lambda v: isinstance(v, str) and v in ("auto", "light", "dark"),
-          "max_turns": lambda v: type(v) is int and v >= 1,
-          "max_turns_revision": lambda v: type(v) is int and v >= 0,
-          "desktop_enabled": lambda v: type(v) is bool,
-          "agent_id": lambda v: v is None or (type(v) is int)}
 
 
 def save_config(h: Path, cfg: Config) -> None:
@@ -199,7 +172,7 @@ class Choices:
 
     def details(self, chat: str) -> dict:
         with self._lock:
-            return dict(self._scoped(self._load(), chat))
+            return core.scoped_choice(self._load(), chat, *_CHOICE_PROJECT.get())
 
     def needs_binding(self, chat: str) -> bool:
         with self._lock:
@@ -215,27 +188,9 @@ class Choices:
                 item["project"] = project
                 write_atomic(self.path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
-    @staticmethod
-    def _scoped(data, chat):
-        project, shared = _CHOICE_PROJECT.get()
-        item = data.get(chat)
-        if not isinstance(item, dict):
-            return {}
-        if project is not None:
-            if item.get("project") not in (None, project):
-                raise Refused("not_found")
-            if shared and not item.get("project"):
-                raise Refused("closed")
-        return item
-
     def _update(self, data: dict, chat: str, values: dict) -> None:
         """Обновление уже прочитанного файла под замком."""
-        item = self._scoped(data, chat)
-        data.pop(chat, None)  # свежий — в конец
-        project, _ = _CHOICE_PROJECT.get()
-        data[chat] = {**item, **values, **({"project": project} if project else {})}
-        for old in list(data)[:max(0, len(data) - CHOICES_MAX)]:
-            del data[old]
+        core.update_choice(data, chat, values, CHOICES_MAX, *_CHOICE_PROJECT.get())
         write_atomic(self.path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
     def update(self, chat: str, **values) -> None:
@@ -249,9 +204,7 @@ class Choices:
         """Время хода: `turn_ms` — последний ход, `session_ms` — сумма ходов чата через Studio; возвращает сумму."""
         with self._lock:
             data = self._load(writing=True)
-            item = data.get(chat)
-            before = item.get("session_ms") if isinstance(item, dict) else None
-            session_ms = (before if type(before) is int and before >= 0 else 0) + turn_ms
+            session_ms = core.session_time(data, chat, turn_ms)
             self._update(data, chat, {"turn_ms": turn_ms, "session_ms": session_ms})
         return session_ms
 

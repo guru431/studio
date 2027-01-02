@@ -6,12 +6,12 @@ import functools
 import json
 import os
 import platform
-import re
 import subprocess
 import time
 from pathlib import Path
 
 from . import VERSION, chrome, cli_paths, host, jobs, limits
+from .native import core
 
 RPC_SEC = 25
 STORE_CLI_TTL = 300  # Поиск MSIX запускает PowerShell, остальные установки проверяются сразу.
@@ -19,9 +19,6 @@ STORE_CLI_TTL = 300  # Поиск MSIX запускает PowerShell, остал
 # base64 `data:` URL. Предел кадра канала (48 МиБ) к ней не относится; длиннее LINE_MAX — отказ одному запросу.
 LINE_MAX = 256 * limits.MIB
 CHUNK = limits.MIB
-_EDGE = 128  # байт начала и конца переполненной строки: по ним — id ответа
-_HEAD_ID = re.compile(rb'\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(-?\d+)\s*,\s*"(?:result|error)"')
-_TAIL_ID = re.compile(rb',\s*"id"\s*:\s*(-?\d+)\s*\}\s*$')
 
 
 @functools.lru_cache(maxsize=1)
@@ -43,63 +40,15 @@ def _store_cli(bucket):
     return []
 
 
-def is_desktop(path):
-    parts = str(path).lower().replace("\\", "/")
-    if "/programs/openai/codex/bin/" in parts:
-        return False
-    return any(marker in parts for marker in ("/openai.codex_", "/openai/codex/bin/",
-                                               "/codex.app/contents/resources/"))
-
-
-def _extension_version(path):
-    match = re.match(r"openai\.chatgpt-(\d+(?:\.\d+)*)", path.parents[2].name)
-    return tuple(map(int, match[1].split("."))) if match else ()
+is_desktop = core.codex_desktop
+_extension_version = core.codex_extension_version
 
 
 def find_clis() -> list[Path]:
     """Desktop → расширение VS Code → npm → остальные установки → устаревшая копия MSIX."""
-    home = Path.home()
-    local = Path(os.environ.get("LOCALAPPDATA", ""))
     windows = not (host.MACOS or host.LINUX)
-    name = "codex.exe" if windows else "codex"
-    path_clis = cli_paths.on_path(name)
-    desktop = [path for path in path_clis if is_desktop(path)]
-    os_name, _, arch = host.vscode_platform().partition("-")
-    arch = {"arm64": "aarch64", "x64": "x86_64"}.get(arch, arch)
-    targets = [(f"{os_name}-{arch}", f"{arch}-{'pc-windows-msvc' if windows else 'apple-darwin' if host.MACOS else 'unknown-linux-musl'}")]
-    legacy_msix = None
-    if windows:
-        targets = [("windows-x86_64", "x86_64-pc-windows-msvc")]
-        if platform.machine().lower() in ("arm64", "aarch64"):
-            targets.insert(0, ("windows-arm64", "aarch64-pc-windows-msvc"))
-        desktop.extend(_store_cli(int(time.monotonic() // STORE_CLI_TTL)))
-        msix_cache = "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local"
-        legacy_msix = local / msix_cache / f"OpenAI/Codex/bin/{name}"
-        desktop.extend(cli_paths.matches(local, *(f"{root}/OpenAI/Codex/bin/{layout}{name}"
-            for root in (".", msix_cache)
-            for layout in ("", "[0-9a-f]*/"))))  # без .staging-*
-    elif host.MACOS:
-        desktop.extend(root / f"Codex.app/Contents/Resources/{binary}"
-                       for root in (home / "Applications", Path("/Applications"))
-                       for binary in ("codex", "codex-cli"))
-
-    extensions = [path for platform_id, _ in targets for path in sorted(cli_paths.matches(home, *(
-        f"{root}/extensions/openai.chatgpt-*/bin/{platform_id}/{name}" for root in (".vscode", ".vscode-insiders"))),
-        key=_extension_version, reverse=True)]
-    packages = ("@openai/codex*/vendor", "@openai/codex/node_modules/@openai/codex-*/vendor")
-    npm = []
-    for root in cli_paths.npm_roots("codex"):
-        for _, target in targets:
-            npm.extend(cli_paths.matches(root, *(f"{package}/{target}/bin/{name}" for package in packages)))
-        npm.extend(cli_paths.matches(root, *(f"{package}/*/codex/{name}" for package in packages)))
-    current = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "packages/standalone/current"
-    standalone = [Path(os.environ.get("CODEX_INSTALL_DIR", "")) / name, current / "bin" / name, current / name]
-    if windows:
-        standalone += [local / "Programs/OpenAI/Codex/bin/codex.exe", local / "Microsoft/WinGet/Links/codex.exe",
-                       Path(os.environ.get("ProgramFiles", "")) / "WinGet/Links/codex.exe"]
-    candidates = cli_paths.files([*desktop, *extensions, *npm, *path_clis, *standalone])
-    # Старый бинарник в кэше запускается, но может отвергнуть актуальную конфигурацию Codex.
-    return sorted(candidates, key=lambda path: path == legacy_msix)
+    store = _store_cli(int(time.monotonic() // STORE_CLI_TTL)) if windows else []
+    return core.codex_binaries(windows, host.MACOS, host.vscode_platform(), platform.machine(), store)
 
 
 @functools.lru_cache(maxsize=32)
@@ -144,41 +93,18 @@ class RpcError(Exception):
         self.too_large = too_large
 
 
-class _Oversize:
-    """Строка длиннее `LINE_MAX`: от неё остаются только начало и конец."""
-
-    def __init__(self, head, tail):
-        self.head, self.tail = head, tail
-
-    def rid(self):
-        match = _HEAD_ID.match(self.head) or _TAIL_ID.search(self.tail)
-        return int(match.group(1)) if match else None
+_Oversize = core.CodexOversize
 
 
 async def lines(stream):
     """Строки потока без предела `readline`: чтение кусками, строка длиннее `LINE_MAX` — `_Oversize`
     (её середина не копится в памяти). Последняя строка без перевода — как у `readline` при EOF."""
-    line, head, tail = bytearray(), None, b""
+    decoder = core.CodexLines(LINE_MAX)
     while chunk := await stream.read(CHUNK):
-        start = 0
-        while True:
-            end = chunk.find(b"\n", start)
-            piece = chunk[start:] if end < 0 else chunk[start:end]
-            if head is None:
-                line += piece
-                if len(line) > LINE_MAX:
-                    head, tail, line = bytes(line[:_EDGE]), bytes(line[-_EDGE:]), bytearray()
-            else:
-                tail = (tail + piece)[-_EDGE:]
-            if end < 0:
-                break
-            yield line if head is None else _Oversize(head, tail)
-            line, head, tail = bytearray(), None, b""
-            start = end + 1
-    if head is not None:
-        yield _Oversize(head, tail)
-    elif line:
-        yield line
+        for line in decoder.feed(chunk):
+            yield line
+    if (last := decoder.finish()) is not None:
+        yield last
 
 
 class Client:
@@ -251,26 +177,11 @@ class Client:
                     continue
                 if not isinstance(frame, dict):
                     continue
-                if "method" in frame:
-                    self.inbox.put_nowait(frame)
-                elif type(frame.get("id")) is int and (future := self.pending.get(frame["id"])) is not None and not future.done():
-                    if "error" in frame:
-                        error = frame["error"] if isinstance(frame["error"], dict) else {}
-                        message = str(error.get("message", "")).lower()
-                        future.set_exception(RpcError(not_found="thread not found" in message
-                                                       or "thread not loaded" in message
-                                                       or "no rollout found" in message,
-                            writer_active="already has an active writer" in message,
-                            method=self.methods.get(frame["id"]), code=error.get("code")))
-                    else:
-                        future.set_result(frame.get("result", {}))
+                core.rpc_dispatch(self, frame, RpcError, True)
         except (ValueError, OSError, RpcError):
             pass
         finally:
-            for rid, future in list(self.pending.items()):
-                if not future.done():
-                    future.set_exception(RpcError(method=self.methods.get(rid), transport=True))
-            self.inbox.put_nowait(None)
+            core.rpc_eof(self, RpcError)
 
     async def disconnect(self):
         if self.process is not None:

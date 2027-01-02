@@ -2,7 +2,6 @@
 import asyncio
 import contextlib
 import functools
-import hashlib
 import http.client
 import json
 import logging
@@ -17,6 +16,7 @@ from pathlib import Path
 
 from . import cli, cli_paths, codex_rpc, deepseek_rpc, deepseek_settings, host, jobs, limits, opencode_rpc, pi_agent
 from .errors import Refused
+from .native import core
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +45,8 @@ HOMEBREW = {'codex': ('codex',), 'claude': ('claude-code', 'claude-code@latest')
             'vscode-insiders': ('visual-studio-code@insiders',)}
 CLAUDE_RELEASES = f"https://{limits.HOSTS['claude_releases']}/claude-code-releases"
 NPM = f"https://{limits.HOSTS['npm']}"
-VERSION = re.compile(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}')
-INSTALLED_VERSION = re.compile(VERSION.pattern + r'(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,48})?')
+VERSION = re.compile(core.SOFTWARE_VERSION_PATTERN)
+INSTALLED_VERSION = re.compile(core.INSTALLED_VERSION_PATTERN)
 APP_VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}')
 INSTALLATION = re.compile(r'[0-9a-f]{24}')
 UPDATE_SEC = 300
@@ -69,30 +69,9 @@ def _failure(code, fallback):
     return UpdateError(reason, code)
 
 
-def version(value):
-    if not isinstance(value, str) or len(value) > 128:
-        return None
-    match = re.search(r'(?<![\w.])v?(' + INSTALLED_VERSION.pattern + r')(?![\w.+-])', value)
-    return match[1] if match else None
-
-
-def newer(left, right):
-    if not left or not right:
-        return False
-    def key(value):
-        # Предварительные выпуски (`0.2.2-rc.5` < `0.2.2-rc.6` < `0.2.2`) сравниваются по полям, как в semver.
-        core, _, pre = value.partition('-')
-        fields = tuple((0, int(part), '') if part.isdigit() else (1, 0, part) for part in pre.split('.')) if pre else ()
-        return (tuple(map(int, core.split('.'))), not bool(pre), fields)
-    return key(left) > key(right)
-
-
-def _python_version(value):
-    if not isinstance(value, str):
-        return None
-    # PyPI нормализует предварительные версии: 0.2.2-rc.7 → 0.2.2rc7.
-    normalized = re.sub(r'^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$', r'\1-\2.\3', value)
-    return normalized if INSTALLED_VERSION.fullmatch(normalized) else None
+version = core.software_version
+newer = core.software_newer
+_python_version = core.software_python_version
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -137,12 +116,7 @@ def latest(tool, source, package=None):
             data=json.dumps(body).encode(), headers={'Content-Type': 'application/json',
                 'Accept': 'application/json;api-version=7.2-preview.1'})
         releases = _json(request)['results'][0]['extensions'][0]['versions']
-        candidates = [v['version'] for v in releases
-            if v.get('targetPlatform', 'universal') in ('universal', host.vscode_platform())
-            and VERSION.fullmatch(v.get('version', ''))
-            and not any(p.get('key') == 'Microsoft.VisualStudio.Code.PreRelease' and p.get('value') == 'true'
-                        for p in v.get('properties', []))]
-        return max(candidates, key=lambda v: tuple(map(int, v.split('.')))) if candidates else None
+        return core.software_extension_version(releases, host.vscode_platform())
     package = package or TOOLS[tool]
     if package not in PACKAGES[tool]:
         raise ValueError('package')
@@ -161,12 +135,7 @@ def _manifest(path):
         return {}
 
 
-def _extension_id(tool, package):
-    if tool == 'opencode' and package in OPENCODE_EXTENSIONS:
-        return package
-    if tool in EXTENSIONS:
-        return EXTENSIONS[tool]
-    raise ValueError('extension')
+_extension_id = core.software_extension
 
 
 def _vscode(insiders=False):
@@ -429,10 +398,7 @@ def _inspect_pi():
         yield item, index == 0
 
 
-def _installation_id(item):
-    anchor = item.get('_anchor') or item.get('_prefix') or item['_path']
-    key = f"{item['id']}:{item['source']}:{item.get('_package')}:{os.path.normcase(str(anchor))}"
-    return hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:24]
+_installation_id = core.software_installation
 
 
 def _opencode_extensions():
@@ -455,98 +421,38 @@ def _opencode_extensions():
                        'reason': None if manager else 'manager', '_path': path, '_anchor': root, '_package': package}
 
 
-def inspect(tool):
-    """Инвентарь использует те же пути и порядок выбора, что и ходы."""
-    rows = {}
+def _variants(tool):
+    """Местная установка, приоритет для хода и доступность запуска."""
     if tool in EDITORS:
         item = _editor(tool)
         if item['installed']:
-            rows[_installation_id(item)] = item
-        selected = None
+            yield item, False, True
     elif tool == 'deepseek':
         found = deepseek_rpc.find_installs()
         chosen = deepseek_rpc.choose(found, deepseek_settings.source(deepseek_settings.dsh_home()))
-        selected = None
         for install in found:
-            item = _inspect_deepseek_install(install)
-            key = _installation_id(item)
-            rows.setdefault(key, item)
-            if install == chosen:
-                selected = key
+            yield _inspect_deepseek_install(install), install == chosen, True
     elif tool == 'pi':
-        selected = None
         for item, used in _inspect_pi():
-            key = _installation_id(item)
-            rows.setdefault(key, item)
-            if used:
-                selected = key
+            yield item, used, True
     else:
         module = {'claude': cli, 'codex': codex_rpc, 'opencode': opencode_rpc}[tool]
-        paths = module.find_clis()
-        selected = None
-        for path in paths:
-            item = _inspect_cli(tool, path)
-            key = _installation_id(item)
-            usable = tool != 'codex' or codex_rpc.usable(path)
-            if key not in rows or usable and rows[key].get('reason') == 'unusable':
-                rows[key] = item if usable else {**item, 'reason': item['reason'] or 'unusable'}
-            if selected is None and usable:
-                selected = key
+        for path in module.find_clis():
+            yield _inspect_cli(tool, path), True, tool != 'codex' or codex_rpc.usable(path)
         if tool == 'opencode':
             for item in _opencode_extensions():
-                rows[_installation_id(item)] = item
-    primary = rows.get(selected) or next((item for item in rows.values() if item.get('_package') not in OPENCODE_EXTENSIONS),
-                                        _missing(tool))
-    return {**primary, '_installations': {key: {**item, 'used': key == selected} for key, item in rows.items()}}
+                yield item, False, True
+
+
+def inspect(tool):
+    """Инвентарь использует те же пути и порядок выбора, что и ходы."""
+    return core.software_catalog(_variants(tool), _missing(tool), OPENCODE_EXTENSIONS)
 
 
 def command(item, target):
     """Ни shell, ни полученных с сервера адресов, пакетов или аргументов."""
-    tool = item['id']
-    env = dict(os.environ)
-    if item['source'] in ('winget', 'store') and tool in WINGET and item.get('_manager') == (exe := _winget()) and exe:
-        package, source = WINGET[tool]
-        scope = ['--scope', item['_scope']] if tool in EDITORS and item.get('_scope') in ('user', 'machine') else []
-        return [str(exe), 'upgrade', '--id', package, '--exact', '--source', source, *scope,
-                '--disable-interactivity', '--silent'], env
-    if tool not in PROGRAMS or not isinstance(target, str) or not (
-            INSTALLED_VERSION if tool == 'deepseek' else VERSION).fullmatch(target):
-        raise ValueError('target')
-    if item['source'] == 'homebrew':
-        package = item.get('_package')
-        brew = item.get('_brew')
-        if package not in HOMEBREW.get(tool, ()) or brew not in (
-                Path('/opt/homebrew/bin/brew'), Path('/usr/local/bin/brew')):
-            raise ValueError('manager')
-        env['HOMEBREW_NO_INSTALL_CLEANUP'] = '1'
-        return [str(brew), 'upgrade', '--cask', package], env
-    if item['source'] == 'native' and tool in ('claude', 'codex', 'pi') and item.get('reason') is None:
-        if not item.get('_self_update'):
-            raise ValueError('manager')
-        if tool == 'pi':
-            return [*map(str, item['_launch']), 'update', '--self', '--no-approve'], env
-        return [str(item['_path']), 'update'], env
-    if item['source'] == 'native' and tool == 'opencode':
-        return [str(item['_path']), 'upgrade', target], env
-    editor = _vscode(True) if item['source'] == 'vscode_insiders' else _vscode() if item['source'] == 'vscode' else None
-    if editor:
-        env['ELECTRON_RUN_AS_NODE'] = '1'
-        extensions = ['--extensions-dir', str(item['_anchor'])] if item.get('_anchor') else []
-        return [*editor, *extensions, '--install-extension', _extension_id(tool, item.get('_package')) + '@' + target,
-                '--force'], env
-    if item['source'] == 'npm' and item['_prefix'] is not None and (launcher := _npm()):
-        package = item.get('_package', TOOLS[tool])
-        if package not in PACKAGES[tool]:
-            raise ValueError('package')
-        flags = ['--ignore-scripts'] if tool == 'pi' else []
-        return [*launcher, 'install', '--global', '--prefix', str(item['_prefix']),
-                package + '@' + target, '--registry=' + NPM, '--no-audit', '--no-fund', *flags], env
-    if tool == 'deepseek' and item['source'] == 'python' and item.get('_package') in PYTHON_PACKAGES:
-        python = item.get('_manager')
-        if python and python.is_file() and (python.parent.parent / 'pyvenv.cfg').is_file():
-            return [str(python), '-m', 'pip', '--isolated', 'install', '--upgrade', '--index-url',
-                    f"https://{limits.HOSTS['pypi']}/simple", item['_package'] + '==' + target], env
-    raise ValueError('manager')
+    args, env = core.software_command(item, target)
+    return args, {**os.environ, **env}
 
 
 async def install(item, target):
@@ -611,12 +517,7 @@ class Software:
 
     async def _check_latest(self, item, refresh):
         tool, source = item['id'], item['source']
-        if source in ('winget', 'store'):
-            item.update(latest=None, update_available=False,
-                        can_update=bool(item.get('_manager') and item['version'] and item['reason'] in (None, 'unusable')))
-            return item
-        if item['reason'] in ('not_installed', 'manual', 'unusable'):
-            item.update(latest=None, update_available=False, can_update=False)
+        if not core.software_needs_release(item):
             return item
         key = (tool, source, item.get('_package', TOOLS.get(tool)))
         saved = self.cache.get(key)
@@ -634,18 +535,7 @@ class Software:
         return item
 
     def snapshot(self, *, local=False):
-        def public(item):
-            data = {k: v for k, v in item.items() if not k.startswith('_')}
-            if local and item.get('_path'):
-                data['path'] = str(item['_path'])
-            return data
-        return {'items': [{**public(item), **({'installations': [dict(public(variant), installation=key)
-                    for key, variant in item['_installations'].items()]} if item.get('_installations') else {})}
-                    for item in self.items.values()],
-                'update': {'tool': self.tool, 'state': self.state,
-                           **({'installation': self.installation} if self.installation else {}),
-                           **({'details': list(self.details)} if self.details else {}),
-                           **({'results': dict(self.results)} if self.results is not None else {})}}
+        return core.software_snapshot(self, local)
 
     async def read(self, refresh=False):
         async with self.lock:
@@ -666,21 +556,7 @@ class Software:
         if installation is not None and (tool == 'all' or not isinstance(installation, str)
                                          or not INSTALLATION.fullmatch(installation)):
             raise Refused('invalid')
-        candidates = []
-        for name in TOOLS if tool == 'all' else (tool,):
-            item = self.items.get(name, {})
-            variants = item.get('_installations', {})
-            if tool == 'all' and variants:
-                selected = variants.items()
-            elif installation:
-                selected = [(installation, variants.get(installation, {}))]
-            else:
-                key = _installation_id(item) if variants else None
-                selected = [(key, item)]
-            for key, candidate in selected:
-                if candidate.get('can_update'):
-                    candidates.append((name, candidate['latest'], candidate['source'],
-                                       candidate.get('_package', TOOLS.get(name)), key))
+        candidates = core.software_candidates(self.items, TOOLS, tool, installation)
         if not candidates:
             raise Refused('unsupported', 'Сначала проверьте доступные обновления программ')
         self.tool, self.state = tool, 'waiting'
@@ -732,10 +608,7 @@ class Software:
         item = await asyncio.to_thread(inspect, tool)
         if installation:
             item = item.get('_installations', {}).get(installation, _missing(tool))
-        unusable_store = source == 'store' and item['reason'] == 'unusable'
-        if (not item['installed'] or item['reason'] and not unusable_store or item['source'] != source
-                or item.get('_package', TOOLS.get(tool)) != package or item['version'] is None):
-            reason = item['reason'] if item['reason'] in ('license', 'manager') else 'installation'
+        if reason := core.software_preflight(item, source, package, TOOLS.get(tool)):
             raise UpdateError(reason)
         # Автообновление вне моста может опередить очередь.
         previous = item['version']

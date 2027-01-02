@@ -1,6 +1,8 @@
 """Источники версий, очередь обновлений, проверка результата и граница команд установщиков."""
 import asyncio
+import hashlib
 import json
+import os
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +27,23 @@ def manager(**kwargs):
                             backends=dict.fromkeys(('claude', *software.TOOLS), backend),
                             local_exit_pending=False, _software_requests=0)
     return software.Software(agent, **kwargs)
+
+
+def test_installation_key_and_private_paths_survive_native_roundtrip(tmp_path):
+    """Ключ очереди стабилен и для имён Windows с одиночным суррогатом."""
+    data = item(_anchor=tmp_path / "name\ud800", _package="@openai/codex")
+    key = software._installation_id(data)
+    original = "codex:npm:@openai/codex:" + os.path.normcase(str(data["_anchor"]))
+    assert key == hashlib.sha256(original.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    state = manager()
+    state.items = {"codex": {**data, "_installations": {key: data}}}
+    public = state.snapshot()["items"][0]
+    installed = public["installations"][0]
+    assert installed["installation"] == key
+    for row in (public, installed):
+        assert "path" not in row and not any(name.startswith("_") for name in row)
+    local = state.snapshot(local=True)["items"][0]
+    assert local["path"] == local["installations"][0]["path"] == str(data["_path"])
 
 
 def deepseek_install(tmp_path, kind='npm', version='0.2.2-rc.5', **values):
@@ -160,6 +179,7 @@ def test_latest_uses_fixed_registry_and_filters_platform_and_prerelease(monkeypa
     assert software.latest('codex', 'npm') == '1.2.10'
     assert software.latest('claude', 'vscode') == '2.1.10'
     assert software.version('codex-cli 1.2.3') == '1.2.3'
+    assert software.version('codex-cli 1.2.3\ud800') == '1.2.3'
     assert software.version('1.2.3-alpha.1') == '1.2.3-alpha.1'
     assert software.newer('1.2.3', '1.2.3-alpha.1')
     assert not software.newer('1.2.2', '1.2.3-alpha.1')

@@ -4,18 +4,17 @@ import base64
 import hashlib
 import json
 import os
-import re
 import stat
 import subprocess
 import threading
 import time
 import unicodedata
 from pathlib import Path
-from fnmatch import fnmatchcase
 from urllib.parse import unquote, urlsplit
 
 from . import files, gitinfo, host, projects
 from .errors import Refused
+from .native import core
 
 CHUNK = 4 * 1024 * 1024
 MANIFEST_MAX = 20 * 1024 * 1024  # вместе два манифеста могут поместиться в кадр
@@ -27,11 +26,9 @@ SKIPPED = ["skip", "", 0, 0]
 SQLITE = "sqlite"
 SQLITE_JOURNAL = "sqlite-journal"
 SQLITE_MAGIC = b"SQLite format 3\x00"
-SQLITE_SUFFIXES = ("-wal", "-shm", "-journal")
 REMOTE_KEY = r"^remote\.(origin|github)\.url$"
 DISCOVERY_SEC = 20
 DISCOVERY_MAX = 100
-REPOSITORY_ID = re.compile(r"[0-9a-f]{64}")
 
 
 def serial(value) -> bytes:
@@ -39,34 +36,20 @@ def serial(value) -> bytes:
 
 
 def fingerprint(entries) -> str:
-    return hashlib.sha256(serial(entries)).hexdigest()
+    return files.version(serial(entries))
 
 
 def _repository_id(url: str) -> str | None:
     """Идентичность сетевого remote без имени пользователя, пароля, параметров и транспорта."""
-    if not 0 < len(url) <= 4096 or any(c.isspace() or ord(c) < 32 or c == "\\" for c in url):
+    normalized = core.mirror_url(url)
+    if normalized is None:
         return None
-    if "://" not in url:
-        scp = re.fullmatch(r"(?:[^@/:]+@)?([A-Za-z0-9.-]{2,}):([^/].*)", url)
-        if scp is None:
-            return None
-        url = f"ssh://{scp[1]}/{scp[2]}"
     try:
-        parsed = urlsplit(url)
-        default_port = {"http": 80, "https": 443, "ssh": 22, "git": 9418}.get(parsed.scheme)
-        hostname = parsed.hostname
-        if not default_port or not hostname:
-            return None
-        port = parsed.port
-        path = unquote(parsed.path, errors="strict").strip("/").removesuffix(".git")
+        parsed = urlsplit(normalized)
+        key = core.mirror_identity(parsed.scheme, parsed.hostname, parsed.port, unquote(parsed.path, errors="strict"))
     except ValueError:
         return None
-    if any(not part or part in (".", "..") for part in path.split("/")) or any(ord(c) < 32 for c in path):
-        return None
-    hostname = hostname.rstrip(".")
-    if hostname == "github.com":
-        path = path.casefold()
-    return fingerprint([hostname, None if port in (None, default_port) else port, path])
+    return fingerprint(key) if key else None
 
 
 def _repositories(project: Path) -> set[str]:
@@ -82,14 +65,7 @@ def _repositories(project: Path) -> set[str]:
         return set()
     if result.returncode != 0:
         return set()
-    repositories = set()
-    for row in result.stdout.split(b"\0"):
-        key, sep, value = row.partition(b"\n")
-        if sep and key in (b"remote.origin.url", b"remote.github.url"):
-            ident = _repository_id(value.decode("utf-8", "replace"))
-            if ident:
-                repositories.add(ident)
-    return repositories
+    return {ident for url in core.mirror_urls(result.stdout) if (ident := _repository_id(url))}
 
 
 def identity(config, project: Path) -> dict:
@@ -104,8 +80,7 @@ def identity(config, project: Path) -> dict:
 
 
 def valid_repositories(value) -> bool:
-    return (isinstance(value, list) and len(value) <= 16
-            and all(isinstance(item, str) and REPOSITORY_ID.fullmatch(item) for item in value))
+    return core.mirror_repositories(value)
 
 
 def candidates(config, name: str, repositories: list[str], *, now=time.monotonic) -> dict:
@@ -231,7 +206,7 @@ def _revision(stream, info):
                 ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno())), 0, ctypes.byref(times), ctypes.sizeof(times)):
             return None
         changed = times.changed
-    return hashlib.sha256(serial([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed])).hexdigest()[:32]
+    return fingerprint([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed])[:32]
 
 
 def _entry(root, path, info, *, revisions=False):
@@ -263,45 +238,11 @@ def _entry(root, path, info, *, revisions=False):
 
 def valid_exclude(value) -> bool:
     """Постоянные исключения зеркала: точные относительные пути, без шаблонов; `.git` целиком переносится всегда."""
-    if not isinstance(value, list) or len(value) > EXCLUDE_MAX:
-        return False
-    for path in value:
-        try:
-            parts = files._parts(path)
-        except Refused:
-            return False
-        if not parts or parts[0] == ".git":
-            return False
-    return True
+    return core.mirror_exclusions(value, False, EXCLUDE_MAX, files.WINDOWS, files.limits.PATH_MAX, files._upload_folders)
 
 
 def valid_patterns(value) -> bool:
-    if not isinstance(value, list) or len(value) > EXCLUDE_MAX:
-        return False
-    for pattern in value:
-        if not isinstance(pattern, str) or not pattern or any(char in pattern for char in "[]:"):
-            return False
-        plain = pattern.removeprefix("**/")
-        try:
-            if not files._parts(plain.replace("*", "x").replace("?", "x")):
-                return False
-        except Refused:
-            return False
-        if "**" in plain or len(pattern) > files.limits.PATH_MAX:
-            return False
-    return True
-
-
-def _match_pattern(relative, pattern):
-    if relative.split("/", 1)[0].casefold() == ".git":
-        return False
-    if os.name == "nt":
-        relative, pattern = relative.casefold(), pattern.casefold()
-    parts = relative.split("/")
-    anywhere = pattern.startswith("**/")
-    expected = pattern.removeprefix("**/").split("/")
-    return ((len(parts) >= len(expected) if anywhere else len(parts) == len(expected))
-            and all(fnmatchcase(part, wanted) for part, wanted in zip(parts[-len(expected):], expected)))
+    return core.mirror_exclusions(value, True, EXCLUDE_MAX, files.WINDOWS, files.limits.PATH_MAX, files._upload_folders)
 
 
 def _plain(path):
@@ -331,14 +272,11 @@ def _size(path) -> int:
 def _sqlite_skips(folder, names):
     """Служебные файлы базы SQLite — всегда пропуск; сама база — если её `-wal` или `-journal` непуст."""
     skips = {}
-    for name in names:
-        for suffix in SQLITE_SUFFIXES:
-            base = name[:-len(suffix)]
-            if (name.endswith(suffix) and base and base in names and _plain(folder / name) is not None
-                    and _is_sqlite(folder / base)):
-                skips[name] = SQLITE_JOURNAL
-                if suffix != "-shm" and _size(folder / name) > 0:
-                    skips[base] = SQLITE
+    for name, base, journal in core.sqlite_journals(names):
+        if _plain(folder / name) is not None and _is_sqlite(folder / base):
+            skips[name] = SQLITE_JOURNAL
+            if journal and _size(folder / name) > 0:
+                skips[base] = SQLITE
     return skips
 
 
@@ -346,7 +284,7 @@ def scan(root: Path, exclude=(), reasons: bool = False, *, patterns=(), revision
     """Все доступные обычные файлы и пустые папки, в том числе .git и gitignored. Исключённый путь — запись
     «пропущен» без чтения и обхода: план его не переносит и в копии не удаляет. Открытая база SQLite и её
     служебные файлы — тоже пропуск; с `reasons` причина названа (`SQLITE`, `SQLITE_JOURNAL`)."""
-    exclude = set(exclude or ())
+    rules = core.MirrorRules(set(exclude or ()), patterns, os.name == "nt")
     try:
         info = _stat(root)
         if info is None:
@@ -368,7 +306,7 @@ def scan(root: Path, exclude=(), reasons: bool = False, *, patterns=(), revision
                 relative = path.relative_to(root).as_posix()
                 try:
                     files._parts(relative)
-                    skip = relative in exclude or any(_match_pattern(relative, pattern) for pattern in patterns)
+                    skip = rules.excluded(relative)
                 except Refused:
                     if len(relative) > files.limits.PATH_MAX:
                         raise
@@ -394,14 +332,12 @@ def scan(root: Path, exclude=(), reasons: bool = False, *, patterns=(), revision
 
 
 def read(root, reads):
-    if not isinstance(reads, list) or len(reads) > 128:
+    if not core.mirror_reads(reads, CHUNK):
         raise Refused("invalid")
-    payload, total = [], 0
+    payload = []
     try:
         _standalone_git(root)
         for path, offset, count in reads:
-            if type(offset) is not int or offset < 0 or type(count) is not int or not 0 <= count <= CHUNK - total:
-                raise Refused("invalid")
             full = files._mutation_path(root, path)
             info = full.lstat()
             if _reparse(info) or not stat.S_ISREG(info.st_mode):
@@ -414,7 +350,6 @@ def read(root, reads):
             if len(data) != count:
                 raise Refused("conflict", "размер файла изменился во время передачи")
             payload.append([path, offset, base64.b64encode(data).decode("ascii")])
-            total += count
     except (ValueError, TypeError):
         raise Refused("invalid") from None
     except OSError:
@@ -439,20 +374,9 @@ class Transfer:
             files._delete(self.temp.parent, temp)
 
     def write(self, chunks):
-        total = 0
-        if not isinstance(chunks, list) or not 1 <= len(chunks) <= 128:
-            raise Refused("invalid")
-        for path, offset, data in chunks:
-            parts = files._parts(path)
-            if not parts or type(offset) is not int or offset < 0 or not isinstance(data, str):
-                raise Refused("invalid")
-            raw = base64.b64decode(data, validate=True)
-            total += len(raw)
-            if total > CHUNK:
-                raise Refused("too_large")
-            # Имена файлов хранилища независимы от путей проекта и регистра ФС.
-            staged = self.incoming / hashlib.sha256(path.encode()).hexdigest()
-            mode = "xb" if offset == 0 else "r+b"
+        # До первой записи проверен весь пакет. Имена хранилища не зависят от регистра ФС.
+        for key, mode, offset, raw in core.mirror_chunks(chunks, CHUNK, files._parts, base64.b64decode):
+            staged = self.incoming / key
             with open(staged, mode, opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
                 if output.seek(0, os.SEEK_END) != offset:
                     raise Refused("conflict")
@@ -466,32 +390,21 @@ class Transfer:
         new_project = before is None
         root_info = None if new_project else dest.lstat()
         before = before or {}
+        rules = core.MirrorRules(set(exclude), patterns, os.name == "nt")
+        plan = rules.plan(before, updates, remove, files._parts, DIRECTORY, SKIPPED)
         staged = {}
-        for path, entry in updates.items():
-            parts = files._parts(path)
-            if not parts or before.get(path) == SKIPPED or any(
-                    "/".join(parts[:end]) in exclude or before.get("/".join(parts[:end])) == SKIPPED
-                    or any(_match_pattern("/".join(parts[:end]), pat) for pat in patterns)
-                    for end in range(1, len(parts) + 1)):
-                raise Refused("invalid")
-            if entry[0] == "file":
-                candidate = self.incoming / hashlib.sha256(path.encode()).hexdigest()
-                with candidate.open("rb") as stream:
-                    if os.fstat(stream.fileno()).st_size != entry[2] or (
-                            hashlib.file_digest(stream, "sha256").hexdigest() != entry[1]):
-                        raise Refused("conflict", "содержимое файла изменилось во время передачи")
-                if os.name != "nt" and entry[3]:
-                    mode = 0o700
-                    if path in before and before[path][0] == "file" and before[path][3]:
-                        old = files._mutation_path(dest, path)
-                        mode = old.lstat().st_mode & 0o777
-                    candidate.chmod(mode)
-                staged[path] = candidate
-            elif entry[0] != "link" and entry != DIRECTORY:
-                raise Refused("invalid")
-        for path in remove:
-            if not files._parts(path) or path not in before or before[path] == SKIPPED:
-                raise Refused("invalid")
+        for path, key, mode in plan["files"]:
+            entry = updates[path]
+            candidate = self.incoming / key
+            with candidate.open("rb") as stream:
+                if os.fstat(stream.fileno()).st_size != entry[2] or (
+                        hashlib.file_digest(stream, "sha256").hexdigest() != entry[1]):
+                    raise Refused("conflict", "содержимое файла изменилось во время передачи")
+            if mode == "inherit":
+                candidate.chmod(files._mutation_path(dest, path).lstat().st_mode & 0o777)
+            elif mode == "create":
+                candidate.chmod(0o700)
+            staged[path] = candidate
         backup = self.temp / "previous"
         backup.mkdir()
         undo = []
@@ -502,16 +415,17 @@ class Transfer:
                 undo.append((dest, None, root_info))
             if not stat.S_ISDIR(root_info.st_mode) or _reparse(root_info):
                 raise Refused("outside")
-            for path in sorted(remove, key=lambda p: p.count("/"), reverse=True):
+            for path in plan["removals"]:
                 self._same_root(dest, root_info)
                 self._save(dest, backup, before, path, undo)
-            for path, entry in sorted(updates.items(), key=lambda item: (item[1] != DIRECTORY, item[0].count("/"))):
+            for path, save_old in plan["writes"]:
+                entry = updates[path]
                 self._same_root(dest, root_info)
                 full = dest.joinpath(*files._parts(path))
                 parent = full.parent
                 if parent.resolve(strict=True) != parent or not parent.is_dir():
                     raise Refused("outside")
-                if path in before and path not in remove:
+                if save_old:
                     self._save(dest, backup, before, path, undo)
                 if _stat(full) is not None:
                     raise Refused("conflict", "в зеркале появился новый файл — обновите сравнение")
@@ -526,8 +440,7 @@ class Transfer:
                 else:
                     os.link(staged[path], full)  # Создаёт имя атомарно и отказывает при существующем пути.
                 undo.append((full, None, full.lstat()))
-            final = {path: entry for path, entry in before.items() if path not in remove}
-            _verify_links(dest, final | updates)
+            _verify_links(dest, plan["links"])
         except BaseException:
             recovery = {}
             for full, saved, created in reversed(undo):

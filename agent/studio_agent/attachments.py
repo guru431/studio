@@ -1,53 +1,25 @@
 """Вложения хода: проверка байтов, локальные файлы на время работы CLI."""
 
-import base64
 import json
-import re
 import shutil
 from pathlib import Path
 
 from . import host, image_input, limits, store
-from .errors import Refused
+from .native import core
 
 FOLDER = "attachments"  # в каталоге моста: после падения посреди хода `sweep` при старте знает, что убрать
 PREFIX = "studio-attachments-"
 
 
-def name(value):
-    if not isinstance(value, str) or not value or len(value) > 200:
-        raise Refused("invalid", "нужно имя вложения до 200 знаков")
-    value = value.replace("\\", "/").rsplit("/", 1)[-1]
-    value = "".join(c for c in value if c.isprintable()).strip(" .")
-    if not value:
-        raise Refused("invalid", "нужно имя вложения")
-    return value
+name = core.attachment_name
 
 
 def validate(items, images=()):
     if isinstance(images, tuple):
         images = list(images)
     total = image_input.validate(images)
-    decoded = []
-    if not isinstance(items, list) or len(items) + len(images) > limits.ATTACHMENT_COUNT:
-        raise Refused("invalid", f"можно прикрепить до {limits.ATTACHMENT_COUNT} файлов")
-    for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("data"), str):
-            raise Refused("invalid", "вложение не читается")
-        name(item.get("name"))
-        mime = item.get("mime")
-        if not isinstance(mime, str) or not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+", mime):
-            raise Refused("invalid", "нужен тип вложения")
-        if len(mime) > 200 or len(item["data"]) > (limits.IMAGE_MAX + 2) // 3 * 4:
-            raise Refused("too_large", "вложение больше 10 МиБ")
-        try:
-            raw = base64.b64decode(item["data"], validate=True)
-        except ValueError:
-            raise Refused("invalid", "вложение не читается") from None
-        total += len(raw)
-        if len(raw) > limits.IMAGE_MAX or total > limits.IMAGES_MAX:
-            raise Refused("too_large", "вложения больше предела: 10 МиБ на файл, 30 МиБ всего")
-        decoded.append(raw)
-    return decoded
+    return core.validate_attachments(items, len(images), total, limits.ATTACHMENT_COUNT,
+                                     limits.IMAGE_MAX, limits.IMAGES_MAX)
 
 
 class Files:
@@ -69,8 +41,7 @@ class Files:
         metadata = []
         for item, raw in zip(items, decoded):
             original = name(item["name"])
-            suffix = Path(original).suffix
-            suffix = suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", suffix) else ".bin"
+            suffix = core.attachment_suffix(original)
             self._count += 1
             target = Path(self._directory.name) / f"file-{self._count}{suffix}"
             with target.open("xb") as stream:

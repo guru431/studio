@@ -31,7 +31,12 @@ studio). Команды ниже — из `agent/`, с отдельной сре
 После смены версии запустите из `agent/` сборку и проверку паритета в новых процессах.
 
     .venv/Scripts/python rust/build.py
-    .venv/Scripts/python -m pytest -q tests/test_native.py
+    .venv/Scripts/python -m pytest -q tests/test_native.py tests/test_native_turns.py
+
+Второй файл проверяет одиночные суррогаты Windows, позиции UTF-16 при сокращении истории,
+восстановление неотправленного ввода и отказы MCP. На Windows закройте тестовые процессы,
+загрузившие старый модуль, перед следующей сборкой. Загруженный файл `studio_core.pyd` занят до выхода процесса.
+Не завершайте запущенный мост из его собственного задания.
 
 Для проверки установщика Windows задайте `STUDIO_TEST_WINDOWS_PAYLOAD` путём к подготовленной папке
 `desktop` и выполните `.venv/Scripts/python -m pytest -q -m integration tests/test_windows_setup.py`.

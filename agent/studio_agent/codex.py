@@ -9,10 +9,10 @@ import secrets
 import threading
 import time
 import uuid
-from datetime import datetime
 from pathlib import Path
 
-from . import codex_progress, codex_rpc, diffs, events, history_images, host, limits, mcp, metadata, permissions, sessions, store, task_metrics, timeline
+from . import codex_progress, codex_rpc, events, history_images, host, limits, mcp, metadata, permissions, sessions, store, task_metrics
+from .native import core
 from .errors import Refused
 from .turns import Runner, _Ask
 
@@ -57,41 +57,7 @@ def last_context(path, home=None):
             source.seek(0, 2)
             source.seek(max(0, source.tell() - 512 * 1024))
             lines = source.read().splitlines()
-        result, updated_at, model, collecting = None, None, None, True
-        for line in reversed(lines):
-            try:
-                row = json.loads(line)
-                payload = row.get("payload", {})
-                if payload.get("type") == "token_count":
-                    info = payload.get("info") or {}
-                    current = permissions.context((info.get("last_token_usage") or {}).get("total_tokens"),
-                                                  info.get("model_context_window"),
-                                                  permissions.token_usage(info.get("total_token_usage")))
-                    if current and collecting:
-                        if result is not None and current != result:
-                            if model is not None:
-                                break
-                            collecting = False
-                            continue
-                        result = current
-                        # CLI повторяет счётчики при обновлении лимитов. Они не продлевают кэш:
-                        # берём первую запись последнего изменения, а не последний timestamp.
-                        updated_at, model = None, None
-                        stamp = row.get("timestamp")
-                        if isinstance(stamp, str):
-                            parsed = datetime.fromisoformat(stamp)
-                            if parsed.tzinfo is not None:
-                                updated_at = parsed.timestamp()
-                elif row.get("type") == "turn_context" and result is not None and model is None:
-                    model = payload.get("model")
-                    if not collecting:
-                        break
-            except (ValueError, AttributeError):
-                continue
-        if result is not None:
-            if updated_at is not None and updated_at > 0 and isinstance(model, str):
-                result["cache"] = {"updated_at": updated_at, "model": model}
-            return result
+        return core.codex_rollout(lines)
     except OSError:
         pass
     return None
@@ -131,146 +97,11 @@ class Aliases:
             store.write_atomic(self.path, json.dumps(data, ensure_ascii=True).encode())
 
 
-def web_search(item):
-    action = item.get("action")
-    action = action if isinstance(action, dict) else {}
-    query = item.get("query")
-    if not isinstance(query, str) or not query:
-        query = action.get("query")
-    fields = {"query": query, "url": action.get("url"), "pattern": action.get("pattern"), "action": action.get("type")}
-    data = {key: value for key, value in fields.items() if isinstance(value, str) and value}
-    if isinstance(queries := action.get("queries"), list):
-        data["queries"] = [query for query in queries[:20] if isinstance(query, str)]
-    if not data:
-        data["query"] = ""
-    results = item.get("results")
-    if not isinstance(results, list):
-        return data, ""
-    rows = []
-    for result in results[:20]:
-        if not isinstance(result, dict):
-            continue
-        lines = [events.clip(value, size) for key, size in (("title", 300), ("url", 2048), ("snippet", 500))
-                 if isinstance(value := result.get(key), str) and value]
-        if lines:
-            rows.append("\n".join(lines))
-    return data, "\n\n".join(rows)
-
-
-def step_of(item):
-    kind = item.get("type")
-    if kind == "commandExecution":
-        tool, data = "Shell", {"command": item.get("command"), "cwd": item.get("cwd")}
-        output = item.get("aggregatedOutput")
-        text = output if isinstance(output, str) else ""
-    elif kind == "fileChange":
-        tool, data, text = "Edit", {"changes": item.get("changes", [])}, ""
-    elif kind in ("mcpToolCall", "dynamicToolCall"):
-        tool, data = item.get("tool", kind), item.get("arguments", {})
-        text = json.dumps(item.get("result") or item.get("contentItems") or item.get("error") or "", ensure_ascii=False)
-    elif kind == "webSearch":
-        tool = "WebSearch"
-        data, text = web_search(item)
-    elif kind == "collabAgentToolCall":
-        tool, data, text = item.get("tool", "Agent"), {"prompt": item.get("prompt", "")}, ""
-    else:
-        return None
-    step = {"id": item["id"], "tool": tool, "input": events.clip(data),
-            "text": events.clip(text), "error": item.get("status") in ("failed", "declined")}
-    status = item.get("status")
-    if status in ("inProgress", "completed", "failed", "declined"):
-        step["status"] = {"inProgress": "running", "declined": "failed"}.get(status, status)
-    for source, key in (("durationMs", "duration_ms"), ("exitCode", "exit_code")):
-        if type(item.get(source)) is int:
-            step[key] = item[source]
-    if kind == "commandExecution":
-        if len(text) > limits.CLIP:
-            step["output_truncated"] = True
-        if isinstance(item.get("processId"), str):
-            step["process_id"] = item["processId"][:200]
-        if item.get("exitCode") not in (None, 0):
-            step.update(error=True, status="failed")
-    elif kind == "collabAgentToolCall":
-        step["agents"] = codex_progress.children([item])
-    if (kind == "dynamicToolCall" and item.get("success") is False
-            or kind == "mcpToolCall" and item.get("error") is not None):
-        step.update(error=True, status="failed")
-    if kind == "fileChange" and item.get("status") == "completed":
-        if changes := diffs.codex(item.get("changes")):
-            step["changes"] = changes
-    return events.bound(step)
-
-
-def spawned(thread):
-    """`thread/started` субагента: (родительский поток, имя). Thread v2 несёт `parentThreadId` и
-    `agentNickname`/`agentRole`; источник `subAgent.thread_spawn` — запасной путь того же смысла."""
-    source = thread.get("source")
-    sub = source.get("subAgent") if isinstance(source, dict) else None
-    spawn = sub.get("thread_spawn") or sub.get("threadSpawn") if isinstance(sub, dict) else None
-    spawn = spawn if isinstance(spawn, dict) else {}
-    parent = thread.get("parentThreadId") or spawn.get("parent_thread_id") or spawn.get("parentThreadId")
-    name = next((value.strip()[:200] for value in (thread.get("agentNickname"), spawn.get("agent_nickname"),
-                 thread.get("agentRole"), spawn.get("agent_role"), spawn.get("agent_path"))
-                 if isinstance(value, str) and value.strip()), None)
-    return parent, name
-
-
-def _seconds(value, scale=1):
-    return value / scale if type(value) is int and 0 < value <= 8_640_000_000_000 * scale else None
-
-
-def normalize(turns):
-    out = []
-    for turn in turns:
-        answer = None
-        started = _seconds(turn.get("startedAt"))
-        completed = _seconds(turn.get("completedAt"))
-        for item_index, item in enumerate(turn.get("items", [])):
-            if item.get("type") == "userMessage":
-                item_time = _seconds(item.get("startedAtMs"), 1000) or _seconds(item.get("completedAtMs"), 1000)
-                content = item.get("content", [])
-                text = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
-                images = history_images.references(content)
-                out.append({"id": item["id"], "role": "user", "text": text, "steps": [],
-                            "time": item_time or (started if item_index == 0 else None),
-                            **({"images": images} if images else {}),
-                            **({"forkable": False} if item_index else {})})
-                answer = None
-                continue
-            step = step_of(item)
-            text = item.get("text", "") if item.get("type") == "agentMessage" else ""
-            if not step and not text:
-                continue
-            if answer is None:
-                answer = {"id": item["id"], "role": "assistant", "text": "", "steps": [], "time": None}
-                out.append(answer)
-            if stamp := _seconds(item.get("completedAtMs"), 1000):
-                answer["time"] = max(answer["time"] or 0, stamp)
-            if step:
-                timeline.append_step(answer, step)
-            if text:
-                timeline.append_text(answer, ("\n\n" if answer["text"] else "") + text,
-                                     block=item.get("id"), phase=item.get("phase"))
-        if answer is not None:
-            answer["time"] = completed or answer["time"]
-            agents = codex_progress.children(turn.get("items", []))
-            if agents:
-                answer["progress"] = {"agents": agents}
-    return [timeline.compact(message) for message in out]
-
-
-def editable_prompt(thread):
-    """Один пользовательский запрос последнего завершённого хода, без отправленных уточнений."""
-    turns = thread.get("turns") or []
-    if not turns or thread.get("historyMode") not in (None, "paginated"):
-        return None
-    turn = turns[-1]
-    if turn.get("status") not in ("completed", "failed", "interrupted") or not turn.get("id"):
-        return None
-    users = [item for item in turn.get("items", []) if item.get("type") == "userMessage"]
-    if len(users) == 1 and users[0].get("id") and users[0] is turn["items"][0]:
-        return turn["id"], users[0]["id"]
-    return None
+web_search = core.codex_search
+step_of = core.codex_step
+spawned = core.codex_spawned
+normalize = core.codex_history
+editable_prompt = core.codex_editable_prompt
 
 
 class _TurnClient:
@@ -347,9 +178,7 @@ class CodexRunner(Runner):
             await rpc.disconnect()
 
     async def _steer_input(self, t, text, images, message_id):
-        content = [{"type": "image", "url": f"data:{i['mime']};base64,{i['data']}"} for i in images]
-        if text.strip():
-            content.append({"type": "text", "text": text})
+        content = core.codex_input(text, images)
         try:
             await t.client.rpc.request("turn/steer", {"threadId": t.client.thread,
                 "expectedTurnId": t.client.turn, "input": content})
@@ -438,41 +267,15 @@ class CodexRunner(Runner):
             rpc = self.rpc_factory(path, Path(root))
             await rpc.connect()
             data = await rpc.request("model/list", {"limit": 50})
-            entries = data.get("data")
-            if not isinstance(entries, list):
+            result = core.codex_catalogue(data, self.version, EFFORTS)
+            if result is None:
                 return False
-            rows = [row for row in entries if isinstance(row, dict)]
-            models = []
-            defaults = {}
-            for m in rows:
-                value = m.get("model")
-                if not isinstance(value, str):
-                    continue
-                defaults[value] = m.get("defaultReasoningEffort")
-                if m.get("hidden") or not limits.MODEL_ID.fullmatch(value):
-                    continue
-                options = m.get("supportedReasoningEfforts")
-                efforts = set()
-                if isinstance(options, list):
-                    for option in options:
-                        if isinstance(option, dict) and (effort := option.get("reasoningEffort")) in EFFORTS:
-                            efforts.add(effort)
-                models.append({"id": value, "label": str(m.get("displayName") or value)[:100],
-                               "efforts": [e for e in EFFORTS if e in efforts]})
-            if not models:
-                return False
-            self.models = models[:50]
-            self.default_efforts = defaults
-            self.efforts = [e for e in EFFORTS if any(e in m["efforts"] for m in self.models)]
-            # Старая Studio разрывает канал при неизвестном усилии в общем списке hello.
-            # Новая читает persistent из списка конкретной модели.
-            self.catalog = {"version": self.version, "models": self.models,
-                            "efforts": [e for e in self.efforts if e != "persistent"]}
+            self.catalog, self.default_efforts, self.efforts, default = result
+            self.models = self.catalog["models"]
             try:
                 cfg = (await rpc.request("config/read", {"cwd": str(root), "includeLayers": False}))["config"]
-                default = next((m for m in rows if m.get("isDefault")), {})
                 native = await rpc.request("thread/start", {"cwd": str(root), "ephemeral": True})
-                model = native.get("model") or cfg.get("model") or default.get("model")
+                model = native.get("model") or cfg.get("model") or default
                 level = native.get("reasoningEffort") or cfg.get("model_reasoning_effort")
                 _, effort = self._effort(model, None, None, level)
                 self.catalog["defaults"] = {"model": model, "effort": effort,
@@ -560,17 +363,7 @@ class CodexRunner(Runner):
             rows = sorted(rows + extra, reverse=True, key=lambda row: row.get("updatedAt")
                           if type(row.get("updatedAt")) in (int, float) else 0)
         aliases = await asyncio.to_thread(self.aliases.load)
-        reverse = {v["thread"]: k for k, v in aliases.items() if isinstance(v, dict)
-                   and same_project(v.get("project"), project) and isinstance(v.get("thread"), str)}
-        live, items = self.live(), []
-        for thread in rows[:limits.CHATS_MAX]:
-            tid = thread["id"]
-            chat = reverse.get(tid, tid)
-            items.append({"chat": chat, "engine": "codex", "title": (thread.get("name") or thread.get("preview") or "")[:200],
-                          "created": thread.get("createdAt"), "modified": thread.get("updatedAt"),
-                          "tag": "studio" if tid in reverse else None, "running": chat in live,
-                          "asking": bool(live.get(chat))})
-        return items, complete
+        return core.codex_listing(rows[:limits.CHATS_MAX], aliases, project, self.live(), same_project), complete
 
     async def _own_thread(self, project, chat):
         """Thread чата (с учётом alias студии), если он этого проекта; нет — `not_found`."""
@@ -627,18 +420,11 @@ class CodexRunner(Runner):
         source = (await rpc.request("thread/read", params)).get("thread", {})
         if source.get("id") != target or not same_project(source.get("cwd"), project):
             raise Refused("not_found")
-        point = editable_prompt(source)
-        if point is None or point[1] != message_id:
-            raise Refused("conflict", "Выбранное сообщение больше не является последним отдельным заданием")
-        expected = [turn["id"] for turn in source["turns"][:-1]]
+        method, request, expected = core.codex_revert(source, target, message_id)
         try:
-            if source.get("historyMode") == "paginated":
-                await rpc.request("thread/revert", {"threadId": target, "beforeTurnId": point[0]})
-            else:
-                await rpc.request("thread/rollback", {"threadId": target, "numTurns": 1})
+            await rpc.request(method, request)
             result = (await rpc.request("thread/read", params)).get("thread", {})
-            actual = result.get("turns")
-            if result.get("id") != target or not isinstance(actual, list) or [turn.get("id") for turn in actual] != expected:
+            if result.get("id") != target or not core.codex_turns_match(result, expected):
                 raise Refused("conflict", "Codex не подтвердил историю после изменения. Обновите чат")
         except codex_rpc.RpcError as error:
             if error.code == -32601:
@@ -667,26 +453,12 @@ class CodexRunner(Runner):
         previous = await asyncio.to_thread(revision, path)
         cached = self._histories.get(key, previous)
         if cached is not None:
-            total = len(cached)
-            end = min(before, total) if before is not None else total
-            page = await asyncio.to_thread(sessions.fit, cached[max(0, end - limit):end], budget=512 * 1024)
-            return {"items": page, "start": end - len(page), "total": total, "engine": "codex"}
+            return await asyncio.to_thread(core.provider_page, cached, before, limit, "codex")
         started = time.time_ns()
-        try:
-            data = await self._metadata(project, "thread/read", {"threadId": target, "includeTurns": True})
-        except codex_rpc.RpcError as e:
-            if e.not_found:
-                raise Refused("not_found", "нет такого чата") from None
-            raise
-        thread = data.get("thread", {})
+        thread = await self._read_turns(project, target)
         if not same_project(thread.get("cwd"), project):
             raise Refused("not_found")
-        items = await asyncio.to_thread(normalize, thread.get("turns", []))
-        if point := editable_prompt(thread):
-            for item in reversed(items):
-                if item["role"] == "user" and item["id"] == point[1]:
-                    item["editable"] = True
-                    break
+        items = await asyncio.to_thread(core.codex_dialog, thread)
         path = thread.get("path")
         current = await asyncio.to_thread(revision, path)
         self._history_paths[key] = path
@@ -695,10 +467,7 @@ class CodexRunner(Runner):
         if previous is None and current and current[0] <= started:
             previous = current
         self._histories.put(key, previous, current, items)
-        total = len(items)
-        end = min(before, total) if before is not None else total
-        page = await asyncio.to_thread(sessions.fit, items[max(0, end - limit):end], budget=512 * 1024)
-        return {"items": page, "start": end - len(page), "total": total, "engine": "codex"}
+        return await asyncio.to_thread(core.provider_page, items, before, limit, "codex")
 
     async def _read_turns(self, project, thread):
         try:
@@ -714,45 +483,27 @@ class CodexRunner(Runner):
         source = await self._read_turns(project, target)
         if not same_project(source.get("cwd"), project):
             raise Refused("not_found")
-        for turn in source.get("turns", []):
-            for message in turn.get("items", []):
-                if message.get("type") == "userMessage" and message.get("id") == message_id:
-                    return await asyncio.to_thread(history_images.payload, message.get("content"), index, "codex", project)
-        raise Refused("not_found", "Сообщение отсутствует в этом чате")
+        content = core.codex_image_content(source, message_id)
+        return await asyncio.to_thread(history_images.payload, content, index, "codex", project)
 
     async def fork_chat(self, project, chat, before=None):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         source = await self._read_turns(project, target)
         if not same_project(source.get("cwd"), project):
             raise Refused("not_found")
-        turns = source.get("turns", [])
-        if any(turn.get("status") == "inProgress" for turn in turns):
-            raise Refused("running", "Дождитесь завершения исходной сессии")
-        draft, last_turn = "", None
-        if before is not None:
-            selected = next(((index, item_index, item) for index, turn in enumerate(turns)
-                             for item_index, item in enumerate(turn.get("items", []))
-                             if item.get("type") == "userMessage" and item.get("id") == before), None)
-            if selected is None:
-                raise Refused("invalid", "Точка ветвления отсутствует в истории")
-            index, item_index, item = selected
-            if item_index:
-                raise Refused("unsupported", "Codex поддерживает ветвление по началу хода; выберите его первое сообщение")
-            draft = "\n".join(block.get("text", "") for block in item.get("content", []) if block.get("type") == "text")[:100_000]
-            if index == 0:
-                return {"chat": str(uuid.uuid4()), "draft": draft}
-            last_turn = turns[index - 1]["id"]
-        result = await self._metadata(project, "thread/fork", {"threadId": target, "cwd": str(project), "excludeTurns": True,
-                                      **({"lastTurnId": last_turn} if last_turn is not None else {})})
+        draft, params, expected = core.codex_fork(source, target, project, before)
+        if params is None:
+            return {"chat": str(uuid.uuid4()), "draft": draft}
+        result = await self._metadata(project, "thread/fork", params)
         fork = result.get("thread", {})
         tid = fork.get("id")
         try:
             if not isinstance(tid, str) or not limits.CHAT_ID.fullmatch(tid) or tid == target or not same_project(fork.get("cwd"), project):
                 raise Refused("unsupported", "Codex не создал независимую ветку")
             # Старый CLI может проигнорировать неизвестный lastTurnId: проверяем реальный результат.
-            if last_turn is not None:
+            if expected is not None:
                 copied = await self._read_turns(project, tid)
-                if [turn.get("id") for turn in copied.get("turns", [])] != [turn.get("id") for turn in turns[:index]]:
+                if not core.codex_turns_match(copied, expected):
                     raise Refused("unsupported", "Обновите Codex: ветвление до выбранного сообщения не поддерживается")
             chat_id = str(uuid.uuid4())
             await asyncio.to_thread(self.aliases.put, project, chat_id, tid)
@@ -788,18 +539,7 @@ class CodexRunner(Runner):
                             child = (await self._metadata(project, "thread/read", {"threadId": row["id"]})).get("thread", {})
                             if not same_project(child.get("cwd"), project):
                                 return
-                            state = child.get("status") or {}
-                            state = state.get("type") if isinstance(state, dict) else state
-                            if state == "active":
-                                row["status"] = "running"
-                            elif state == "idle" and row.get("status") in (*task_metrics.ACTIVE, "unknown"):
-                                row["status"] = "completed"
-                            started = task_metrics.timestamp(child.get("createdAt"))
-                            ended = task_metrics.timestamp(child.get("updatedAt"))
-                            if started is not None:
-                                row["started_at"] = started
-                            if row.get("status") in task_metrics.TERMINAL and ended is not None:
-                                task_metrics.update(row, now=self.now(), ended=True, patch={"end_time": ended})
+                            core.codex_child_metrics(row, child, self.now)
                             usage = await asyncio.to_thread(last_context, child.get("path"))
                             total = ((usage or {}).get("usage") or {}).get("total")
                             if task_metrics.number(total) is not None:
@@ -814,12 +554,7 @@ class CodexRunner(Runner):
                     self._children_cache.pop(next(iter(self._children_cache)))
             else:
                 children = cached[1]
-        rows = {row["id"]: dict(row) for row in children}
-        current = self._turns.get(chat)
-        if current is not None and current.project == project:
-            for row in current.progress.get("agents", []):
-                rows[row["id"]] = {**rows.get(row["id"], {}), **row}
-        return {"items": [row for row in rows.values() if row["id"] != target]}
+        return core.codex_children_view(children, self._turns.get(chat), project, target)
 
     async def subagent_history(self, project, chat, child):
         if child not in {row["id"] for row in (await self.subagents(project, chat))["items"]}:
@@ -833,17 +568,10 @@ class CodexRunner(Runner):
 
     def _effort(self, model, requested, saved, native):
         """Выбор чата для сохранения и фактическое усилие модели."""
-        levels = next((m.get("efforts") for m in self.models if m["id"] == model), None)
-        if levels is not None:
-            if requested and requested not in levels:
-                raise Refused("invalid", "Выбранная модель Codex не поддерживает это усилие")
-            if saved not in levels:
-                saved = None
-            # app-server может вернуть глобальный persistent даже у несовместимой модели.
-            if native == "persistent" and native not in levels:
-                native = None
-        choice = requested or saved
-        return choice, choice or native or self.default_efforts.get(model)
+        result = core.codex_effort(self.models, self.default_efforts, model, requested, saved, native)
+        if result is None:
+            raise Refused("invalid", "Выбранная модель Codex не поддерживает это усилие")
+        return result
 
     async def state(self, project, chat, model=None, effort=None, access=None):
         saved = await asyncio.to_thread(self.choices.details, chat)
@@ -857,10 +585,7 @@ class CodexRunner(Runner):
             if not e.not_found:
                 raise
             thread = None
-        params = {"cwd": str(project), "ephemeral": True}
-        if model:
-            params["model"] = model
-        params.update(permissions.codex_start(access))
+        params = core.codex_launch(project, model, access, None, True)
         data = None
         if thread is not None:
             if not same_project(thread.get("cwd"), project):
@@ -876,23 +601,18 @@ class CodexRunner(Runner):
                 # Настройки узнаём из пустой временной сессии, контекст — по-прежнему из исходной.
         if data is None:
             data = await self._metadata(project, "thread/start", params)
-        temporary = data.get("thread")
-        tid = temporary.get("id") if isinstance(temporary, dict) else None
-        if not isinstance(tid, str) or tid == target or temporary.get("ephemeral") is not True:
-            raise Refused("unsupported", "обновите Codex: недоступно безопасное чтение состояния чата")
+        tid = core.codex_temporary(data, target)
         try:
-            actual_model = data.get("model") or model
-            _, actual_effort = self._effort(actual_model, effort, saved.get("effort"), data.get("reasoningEffort"))
+            _, settings = core.codex_settings(self, data, model, effort, saved.get("effort"), access)
+            actual_model = settings["model"]
             default_effort = self.default_efforts.get(actual_model)
             if default_effort is None:
                 default_effort = next((m.get("defaultReasoningEffort") for m in
                     (await self._metadata(project, "model/list", {"limit": 50})).get("data", [])
                     if m.get("model") == actual_model), None)
             context = await asyncio.to_thread(last_context, (thread or {}).get("path"))
-            return {"settings": {"model": actual_model,
-                        "effort": actual_effort or default_effort,
-                        "access": permissions.codex_value(data.get("sandbox")) or access,
-                        "approval": data.get("approvalPolicy")}, "context": context or saved.get("context")}
+            settings["effort"] = settings["effort"] or default_effort
+            return {"settings": settings, "context": context or saved.get("context")}
         finally:
             with contextlib.suppress(codex_rpc.RpcError):
                 await self._metadata(project, "thread/unsubscribe", {"threadId": tid})
@@ -918,12 +638,8 @@ class CodexRunner(Runner):
             await rpc.connect()
             if t.stopped or t.closing:
                 return
-            params = {"cwd": str(t.project), **permissions.codex_start(t.access)}
             config = await asyncio.to_thread(lambda: mcp.codex(mcp.load(store.home(), t.project, "codex")))
-            if config:
-                params["config"] = config
-            if model is not None:
-                params["model"] = model
+            params = core.codex_launch(t.project, model, t.access, config, False)
             # Новая сессия студии не существует в Codex. Для внешней сессии ошибка чтения не создаёт новый чат.
             data = None
             known = target != t.chat or t.chat in await asyncio.to_thread(self.aliases.load)
@@ -947,13 +663,7 @@ class CodexRunner(Runner):
             if not limits.CHAT_ID.fullmatch(target) or not same_project(thread.get("cwd"), t.project):
                 raise Refused("not_found")
             client.thread = target
-            actual_model = data.get("model") or model
-            native_effort = data.get("reasoningEffort")
-            effort, actual_effort = self._effort(actual_model, effort, saved_effort, native_effort)
-            t.settings = {"model": actual_model,
-                          "effort": actual_effort,
-                          "access": permissions.codex_value(data.get("sandbox")) or t.access,
-                          "approval": data.get("approvalPolicy")}
+            effort, t.settings = core.codex_settings(self, data, model, effort, saved_effort, t.access)
             self._send(t, {"k": "settings", **t.settings})
             if not known:
                 await asyncio.to_thread(self.aliases.put, t.project, t.chat, target)
@@ -962,14 +672,8 @@ class CodexRunner(Runner):
             await asyncio.to_thread(self.choices.put, t.chat, model, effort)
             if t.access is not None:
                 await asyncio.to_thread(self.choices.update, t.chat, access=t.access)
-            content = [{"type": "image", "url": f"data:{i['mime']};base64,{i['data']}"} for i in images]
-            if text.strip():
-                content.append({"type": "text", "text": text})
-            params = {"threadId": target, "input": content, **permissions.codex_turn(t.access)}
-            if model is not None:
-                params["model"] = model
-            if effort is not None or (native_effort and actual_effort and native_effort != actual_effort):
-                params["effort"] = actual_effort
+            content = core.codex_input(text, images)
+            params = core.codex_turn(t, target, model, effort, data.get("reasoningEffort"), content)
             if t.replace_message_id is not None:
                 await self._revert_prompt(rpc, t.project, target, t.replace_message_id)
                 if t.stopped or t.closing:
@@ -998,18 +702,10 @@ class CodexRunner(Runner):
                     if p.get("turn", {}).get("id") != client.turn:
                         continue
                     async with self._next_queue_input(t, wait=p.get("turn", {}).get("status") == "completed"):
-                        result = p.get("turn", {})
-                        status = result.get("status")
-                        if status == "interrupted":
-                            t.stopped = True
-                        elif status == "failed":
-                            failure = "Codex: " + events.clip((result.get("error") or {}).get("message", "ошибка хода"), 280)
-                        elif status != "completed":
-                            failure = "Codex: неизвестное состояние завершения хода"
-                        if t.queued and result.get("status") == "completed" and not (t.stopped or t.closing or t.queue_expired):
+                        failure, send_next = core.codex_completion(t, p.get("turn", {}))
+                        if send_next:
                             message_id, extra_text, extra_images = t.queued[0]
-                            content = [{"type": "text", "text": extra_text}] if extra_text.strip() else []
-                            content += [{"type": "image", "url": f"data:{i['mime']};base64,{i['data']}"} for i in extra_images]
+                            content = core.codex_input(extra_text, extra_images, queued=True)
                             client.turn = None
                             try:
                                 next_turn = await rpc.request("turn/start", {**params, "input": content})
@@ -1047,114 +743,7 @@ class CodexRunner(Runner):
             raise asyncio.CancelledError
 
     def _notification(self, t, method, p):
-        if method == "thread/tokenUsage/updated":
-            usage = p.get("tokenUsage") or {}
-            total = permissions.token_usage(usage.get("total"))
-            client = t.client
-            if client is not None and client.turn and p.get("turnId") == client.turn:
-                # `total` — за поток; первая сводка текущего хода содержит приращение в `last`.
-                # Повторные и запоздалые сводки не увеличивают расход.
-                latest = permissions.token_usage(usage.get("last")) or {}
-                increment = {}
-                for key in ("total", "output"):
-                    cumulative = (total or {}).get(key)
-                    if cumulative is None:
-                        continue
-                    previous = client.accounted_tokens.get(key)
-                    if previous is None and key in latest and latest[key] <= cumulative:
-                        previous = cumulative - latest[key]
-                    if previous is not None and cumulative >= previous:
-                        client.accounted_tokens[key] = cumulative
-                        increment[key] = cumulative - previous
-                self._add_turn_tokens(t, increment)
-            current = permissions.context((usage.get("last") or {}).get("totalTokens"), usage.get("modelContextWindow"),
-                                          total)
-            if current:
-                previous = {key: value for key, value in (t.context or {}).items() if key != "cache"}
-                if current != previous:
-                    current["cache"] = {"updated_at": self.now(), "model": (t.settings or {}).get("model")}
-                elif t.context.get("cache"):
-                    current["cache"] = t.context["cache"]
-                t.context = current
-                self._send(t, {"k": "context", **t.context})
-            elif total:
-                t.context = {**(t.context or {}), "usage": total}
-                self._send(t, {"k": "context", **t.context})
-        elif method == "item/agentMessage/delta":
-            delta = p.get("delta", "")
-            self._activity(t, "responding")
-            t.feed.text += delta
-            self._send(t, {"k": "text", "text": delta, **({"block": p["itemId"]} if p.get("itemId") else {}),
-                           **({"phase": t.message_phase} if getattr(t, "message_phase", None) else {})})
-        elif method in ("turn/diff/updated", "turn/plan/updated"):
-            if method == "turn/diff/updated" and isinstance(p.get("diff"), str):
-                update = {"changes": codex_progress.patch_summary(p["diff"])}
-            elif method == "turn/plan/updated" and isinstance(p.get("plan"), list):
-                update = {"plan": codex_progress.plan(p["plan"])}
-            else:
-                return
-            t.progress.update(update)
-            self._send(t, {"k": "progress", **update})
-        elif method in ("item/commandExecution/outputDelta", "item/mcpToolCall/progress",
-                        "item/commandExecution/terminalInteraction"):
-            step = next((s for s in t.feed.steps if s["id"] == p.get("itemId")), None)
-            if step is None:
-                return
-            if method.endswith("outputDelta") and isinstance(p.get("delta"), str):
-                output = step["text"] + p["delta"]
-                step["text"] = output[-limits.CLIP:]
-                step["output_truncated"] = len(output) > limits.CLIP or step.get("output_truncated", False)
-                self._step_output(t, step)
-            elif method.endswith("terminalInteraction"):
-                step["process_id"] = str(p.get("processId", ""))[:200]
-                self._send(t, {"k": "step_update", "id": step["id"], "process_id": step["process_id"]})
-            elif isinstance(p.get("message"), str):
-                step["progress_message"] = p["message"][:500]
-                self._send(t, {"k": "step_update", "id": step["id"], "progress_message": step["progress_message"]})
-        elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
-            self._activity(t, "thinking")
-        elif method in ("item/started", "item/completed"):
-            item = p.get("item", {})
-            if item.get("type") in ("collabAgentToolCall", "subAgentActivity"):
-                t.progress["agents"] = codex_progress.children([item], t.progress.get("agents", []))
-                self._send(t, {"k": "progress", "agents": t.progress["agents"]})
-            if item.get("type") == "reasoning":
-                self._activity(t, "thinking")
-                return
-            if item.get("type") == "agentMessage":
-                if method == "item/started":
-                    t.message_phase = item.get("phase")
-                    self._activity(t, "responding")
-                if method == "item/started" and t.feed.text and not t.feed.text.endswith("\n"):
-                    t.feed.text += "\n\n"
-                    self._send(t, {"k": "text", "text": "\n\n", "block": item.get("id"),
-                                   **({"phase": item["phase"]} if item.get("phase") else {})})
-                return
-            step = step_of(item)
-            if step is None:
-                return
-            old = next((s for s in t.feed.steps if s["id"] == step["id"]), None)
-            if old is not None and item.get("type") == "commandExecution" and item.get("aggregatedOutput") is None:
-                step["text"] = old["text"]
-                if old.get("output_truncated"):
-                    step["output_truncated"] = True
-            if old is None:
-                t.feed.steps.append(step)
-                self._send(t, {"k": "step", **{k: v for k, v in step.items() if k not in ("text", "error")}})
-            else:
-                old.update(step)
-            if method == "item/completed":
-                if old is not None:
-                    old.pop("progress_message", None)
-                self._output_done(t, step["id"])  # итог несёт весь вывод: отложенный `step_update` не нужен
-                self._send(t, {"k": "result", **step})
-                self._activity(t, "thinking")
-            else:
-                self._activity(t, "tool", step["tool"])
-        elif method == "serverRequest/resolved":
-            for rid, ask in list(t.asks.items()):
-                if ask.data["frame"]["id"] == p.get("requestId"):
-                    self._settle(t, rid, None)
+        core.codex_notification(self, t, method, p)
 
     def _step_output(self, t, step):
         """`step_update` вывода шага: сразу, если прошлый ушёл не позже `STEP_UPDATE_SEC` назад; иначе одна
@@ -1198,58 +787,10 @@ class CodexRunner(Runner):
         """Субагенты этого хода: потоки, порождённые им (`collabAgentToolCall.receiverThreadIds` от потока
         хода или уже известного субагента, `thread/started` с `parentThreadId` из них же). Их запросы
         получают карточку; события самих субагентов — только статусом в сводке. True — событие субагента."""
-        family = {t.client.thread, *t.subtasks} - {None}
-        if method == "thread/started":
-            thread = p.get("thread")
-            if isinstance(thread, dict):
-                parent, name = spawned(thread)
-                if parent in family:
-                    self._adopt(t, thread.get("id"), name)
-            return False
-        sender = p.get("threadId")
-        if sender not in family:
-            return False
-        item = p.get("item") if isinstance(p.get("item"), dict) else {}
-        if method in ("item/started", "item/completed") and item.get("type") == "collabAgentToolCall":
-            for child in item.get("receiverThreadIds") or []:
-                self._adopt(t, child, None)
-        if sender == t.client.thread:
-            return False
-        rows = t.progress.get("agents", [])
-        if method in ("item/started", "item/completed") and item.get("type") == "collabAgentToolCall":
-            rows = codex_progress.children([item], rows)
-        elif method in ("turn/started", "turn/completed"):
-            status = "running" if method == "turn/started" else {
-                "completed": "completed", "interrupted": "interrupted", "failed": "errored"}.get(
-                (p.get("turn") or {}).get("status"), "unknown")
-            rows = [task_metrics.update({**row, "status": status}, now=self.now(), started=method == "turn/started",
-                                       ended=method == "turn/completed") if row["id"] == sender else row for row in rows]
-        elif method == "thread/tokenUsage/updated":
-            usage = p.get("tokenUsage") or {}
-            total = permissions.token_usage(usage.get("total")) or {}
-            if "total" in total:
-                rows = [{**row, "total_tokens": total["total"]} if row["id"] == sender else row for row in rows]
-        elif method == "serverRequest/resolved":
-            self._notification(t, method, p)
-        if rows != t.progress.get("agents", []):
-            t.progress["agents"] = rows
-            self._send(t, {"k": "progress", "agents": rows})
-        return True
+        return core.codex_family(self, t, method, p)
 
     def _adopt(self, t, child, name):
-        if (not isinstance(child, str) or not limits.CHAT_ID.fullmatch(child) or child == t.client.thread
-                or child not in t.subtasks and len(t.subtasks) >= codex_progress.AGENTS_MAX):
-            return
-        t.subtasks[child] = name or t.subtasks.get(child)
-        rows = t.progress.get("agents", [])
-        if not any(row["id"] == child for row in rows):
-            rows = [*rows, {"id": child, "title": name or f"Агент {child[:8]}", "status": "running",
-                           "started_at": self.now()}][:codex_progress.AGENTS_MAX]
-        elif name:
-            rows = [{**row, "title": name} if row["id"] == child else row for row in rows]
-        if rows != t.progress.get("agents", []):
-            t.progress["agents"] = rows
-            self._send(t, {"k": "progress", "agents": rows})
+        core.codex_adopt(self, t, child, name)
 
     @staticmethod
     def _subtask_name(t, child):
@@ -1278,30 +819,15 @@ class CodexRunner(Runner):
         subtask = self._subtask_name(t, thread) if thread != t.client.thread else None
         rid = secrets.token_hex(8)
         if method == "item/tool/requestUserInput":
-            rows = p.get("questions")
-            if not isinstance(rows, list) or not rows or any(
-                    not isinstance(q, dict) or not isinstance(q.get("id"), str) or not 0 < len(q["id"]) <= 200
-                    or not isinstance(q.get("question"), str) or not q["question"] for q in rows) or \
-                    len({q["id"] for q in rows}) != len(rows):
+            questions = core.codex_questions(p)
+            if not questions:
                 await t.client.rpc.send({"id": frame["id"],
                     "error": {"code": -32602, "message": "Invalid questions"}})
                 return
-            questions = [{"id": q["id"], "question": q["question"], "header": q.get("header"), "multi": False,
-                          "options": q.get("options") or []} for q in rows]
             event = events.bound({"k": "ask", "request_id": rid, "kind": "question", "questions": questions})
-        elif method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval",
-                        "item/permissions/requestApproval"):
-            data = {k: v for k, v in p.items() if k not in ("threadId", "turnId", "itemId")}
-            if method == "item/fileChange/requestApproval":
-                step = next((s for s in t.feed.steps if s["id"] == p.get("itemId")), None)
-                if step:
-                    data.update(step["input"])
-            allowed = p.get("availableDecisions")
-            always = method != "item/permissions/requestApproval" and (allowed is None or "acceptForSession" in allowed)
-            event = events.ask_event(rid, {"item/commandExecution/requestApproval": "Shell",
-                                          "item/fileChange/requestApproval": "Edit",
-                                          "item/permissions/requestApproval": "Permissions"}[method], data, always)
         else:
+            event = core.codex_approval(method, p, t.feed.steps, rid)
+        if event is None:
             await t.client.rpc.send({"id": frame["id"], "error": {"code": -32601, "message": "Unsupported request"}})
             return
         if subtask:
@@ -1328,26 +854,7 @@ class CodexRunner(Runner):
         ask = t.asks.get(request_id) if t is not None else None
         if ask is None:
             raise Refused("gone")
-        frame = ask.data["frame"]
-        if ask.event["kind"] == "question":
-            if decision != "allow" or not isinstance(answers, dict):
-                raise Refused("invalid")
-            result = {}
-            questions = frame["params"]["questions"]
-            for q in questions:
-                value = answers.get(q["id"])
-                if value is None and sum(row["question"] == q["question"] for row in questions) == 1:
-                    value = answers.get(q["question"])  # страницы прежней версии
-                if not isinstance(value, str) or not value or len(value) > 2000:
-                    raise Refused("invalid")
-                result[q["id"]] = {"answers": [value]}
-            result = {"answers": result}
-        elif answers is not None or (decision == "always" and not ask.event.get("always")):
-            raise Refused("invalid")
-        elif frame["method"] == "item/permissions/requestApproval":
-            result = {"permissions": frame["params"]["permissions"] if decision == "allow" else {}, "scope": "turn"}
-        else:
-            result = {"decision": {"allow": "accept", "always": "acceptForSession", "deny": "decline"}[decision]}
+        result = core.codex_answer(ask.data["frame"], ask.event, decision, answers)
         self._settle(t, request_id, result)
 
     def _deny_all(self, t):

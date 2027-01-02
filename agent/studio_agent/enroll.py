@@ -12,6 +12,7 @@ import urllib.request
 
 from . import VERSION, link
 from .i18n import tr
+from .native import core
 
 PATH = "/api/agent/enroll"
 ROTATE_PATH = "/api/agent/rotate"
@@ -85,15 +86,10 @@ def enroll(url: str, login: str, password: str, name: str, *, timeout: float = 3
         status, raw = _send(request, timeout)
     except urllib.error.HTTPError as e:
         raise _refusal(e) from None
-    try:
-        data = json.loads(raw)
-        agent_id, key = data["agent_id"], data["device_key"]
-        answered = data.get("login")
-    except (ValueError, TypeError, KeyError, AttributeError):
-        agent_id = key = answered = None
-    if status != 201 or type(agent_id) is not int or not (isinstance(key, str) and key):
+    result = core.enrolled_device(status, raw, login)
+    if result is None:
         raise EnrollError("unavailable", tr(UNAVAILABLE, tr("неверный ответ")))
-    return agent_id, key, answered if isinstance(answered, str) and answered else login.strip().lower()
+    return result
 
 
 def unenroll(url: str, key: str, *, timeout: float = 15) -> tuple[int, bool]:
@@ -155,22 +151,12 @@ def _code(e: urllib.error.HTTPError) -> str | None:
 
 def _refusal(e: urllib.error.HTTPError) -> EnrollError:
     """Отказ студии `{"detail": {"code", "message"}}` → слова окна."""
-    code = _code(e)
-    if e.code == 428 and code == "email_code":
-        return EnrollError("email_code", tr(EMAIL_CODE_REQUIRED))
-    # код приложения — тем же полем окна и консоли: отказ с кодом `email_code` открывает поле кода
-    if e.code == 428 and code == "totp_code":
-        return EnrollError("email_code", tr(TOTP_CODE_REQUIRED))
-    if e.code == 400 and code == "wrong_code":
-        return EnrollError("email_code", tr(TOTP_CODE_INVALID))
-    if e.code == 428 and code == "email_required":
-        return EnrollError("email_required", tr("Сначала подтвердите почту в браузере Студии"))
-    if e.code == 400 and code == "expired":
-        return EnrollError("email_code", tr(EMAIL_CODE_INVALID))
-    if e.code == 401:
-        return EnrollError("login", tr(LOGIN))
-    if e.code == 429:
-        return EnrollError("locked", tr(LOCKED))
-    if e.code == 422 and code == "name":
-        return EnrollError("name", tr(NAME))
-    return EnrollError("unavailable", tr(UNAVAILABLE, f"HTTP {e.code}"))
+    code, message = core.enrollment_error(e.code, _code(e))
+    if code == "unavailable":
+        return EnrollError(code, tr(UNAVAILABLE, f"HTTP {e.code}"))
+    if code == "email_required":
+        return EnrollError(code, tr("Сначала подтвердите почту в браузере Студии"))
+    words = {"LOGIN": LOGIN, "LOCKED": LOCKED, "NAME": NAME,
+             "EMAIL_CODE_REQUIRED": EMAIL_CODE_REQUIRED, "EMAIL_CODE_INVALID": EMAIL_CODE_INVALID,
+             "TOTP_CODE_REQUIRED": TOTP_CODE_REQUIRED, "TOTP_CODE_INVALID": TOTP_CODE_INVALID}
+    return EnrollError(code, tr(words[message]))

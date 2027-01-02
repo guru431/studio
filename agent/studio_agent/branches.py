@@ -6,23 +6,18 @@ import claude_agent_sdk
 
 from . import sessions
 from .errors import Refused
+from .native import core
 
 
 def claude(project, chat, before=None):
-    messages = [message for message in sessions.get_session_messages(chat, directory=str(project))
-                if message.parent_tool_use_id is None]
-    if not messages:
+    point = core.claude_fork_point(sessions.get_session_messages(chat, directory=str(project)), before)
+    if point is None:
         raise Refused("not_found", "У чата ещё нет истории для ветвления")
-    cutoff, draft = None, ""
-    if before is not None:
-        index = next((i for i, message in enumerate(messages) if message.uuid == before
-                      and message.type == "user" and sessions.text_of(message.message.get("content"))), None)
-        if index is None:
-            raise Refused("invalid", "Точка ветвления отсутствует в истории")
-        draft = sessions.text_of(messages[index].message.get("content"))[:100_000]
-        if index == 0:
-            return {"chat": str(uuid.uuid4()), "draft": draft}
-        cutoff = messages[index - 1].uuid
+    if not point:
+        raise Refused("invalid", "Точка ветвления отсутствует в истории")
+    cutoff, draft = point["cutoff"], point["draft"]
+    if before is not None and cutoff is None:
+        return {"chat": str(uuid.uuid4()), "draft": draft}
     try:
         result = claude_agent_sdk.fork_session(chat, directory=str(project), up_to_message_id=cutoff)
     except FileNotFoundError:

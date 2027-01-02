@@ -159,6 +159,17 @@ def test_history_preserves_text_tool_order_and_agent_phase_without_reasoning():
     assert "private reasoning" not in str(answer)
 
 
+def test_history_and_patch_keep_unpaired_windows_characters():
+    name = "тест-\udc88.py"
+    diff = f"diff --git a/{name} b/{name}\n@@ -1 +1 @@\n-old\n+new\n"
+    [message] = codex.normalize([{"items": [
+        {"id": "a", "type": "agentMessage", "text": "😀\udc88"},
+        {"id": "b", "type": "fileChange", "status": "completed", "changes": [{"path": name, "diff": diff}]}]}])
+    assert message["text"] == "😀\udc88" and message["timeline"][0]["end"] == 3
+    assert message["steps"][0]["changes"][0]["path"] == name
+    assert codex_progress.patch_summary(diff)["files"] == [{"path": name, "added": 1, "removed": 1}]
+
+
 async def test_output_deltas_of_a_step_are_coalesced_and_result_is_immediate(runner):
     """`step_update` вывода шага — не чаще `codex.STEP_UPDATE_SEC`: первая дельта сразу, остальные — одним
     последним состоянием; итог шага снимает отложенное, конец хода досылает его до `done`."""

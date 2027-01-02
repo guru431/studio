@@ -3,7 +3,6 @@
 import base64
 import ctypes
 import errno
-import hashlib
 import logging
 import os
 import re
@@ -15,6 +14,7 @@ from pathlib import Path
 
 from . import host, limits, store
 from .errors import Refused
+from .native import core
 
 log = logging.getLogger(__name__)
 
@@ -22,11 +22,8 @@ log = logging.getLogger(__name__)
 # и macOS `aux.c`, `What?.md` и `2026-11-20T10:11:12.log` — обычные файлы. `\` запрещён везде, как и сервером
 # (`claude_code.check_path`): разделитель частей протокола — только `/`.
 WINDOWS = os.name == "nt"
-# Имена устройств Windows — по части пути, с любым расширением. Сверх брифа: CONIN$, CONOUT$, COM¹²³ и
-# LPT¹²³ и пробелы перед точкой («NUL .txt») — Win32 считает их устройствами так же.
-DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\..*)?", re.IGNORECASE)
-# Знаки, которых не бывает в имени Windows: разделитель, поток (ADS), подстановки, кавычка, труба.
-BAD_CHARS = set('\\:*?"<>|')
+DEVICE = re.compile(core.WINDOWS_DEVICE, re.IGNORECASE)
+BAD_CHARS = set("\\" + core.WINDOWS_BAD)
 _upload_folders = set()
 
 TOO_BIG_TEXT = "файл больше 2 МиБ"
@@ -45,19 +42,9 @@ KEEP_ATTRIBUTES = (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM | sta
 
 def _parts(path: str) -> list[str]:
     """Части пути через `/`; вид неверный — `invalid`. К диску не обращается."""
-    if not isinstance(path, str) or len(path) > limits.PATH_MAX:
+    parts = core.project_parts(path, WINDOWS, limits.PATH_MAX, _upload_folders)
+    if parts is None:
         raise Refused("invalid")
-    if path == "":
-        return []
-    bad = BAD_CHARS if WINDOWS else "\\"
-    for c in path:
-        n = ord(c)
-        if n < 32 or n == 127 or 0xD800 <= n <= 0xDFFF or c in bad:
-            raise Refused("invalid")
-    parts = path.split("/")
-    for p in parts:
-        if p in ("", ".", "..") or p.casefold() in _upload_folders or WINDOWS and (p[-1] in ". " or DEVICE.fullmatch(p)):
-            raise Refused("invalid")
     return parts
 
 
@@ -77,8 +64,7 @@ def resolve(project: Path, path: str) -> Path:
     return Path(real)
 
 
-def version(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+version = core.project_hash
 
 
 def _mutation_path(project: Path, path: str) -> Path:
@@ -202,13 +188,8 @@ def list_dir(project: Path, path: str) -> dict:
                 continue
             is_dir = stat.S_ISDIR(st.st_mode)
             created = getattr(st, "st_birthtime", st.st_ctime if os.name == "nt" else None)
-            items.append({"name": e.name, "dir": is_dir, "size": 0 if is_dir else st.st_size,
-                          "created": int(created) if created is not None else None,
-                          "modified": int(st.st_mtime)})
-    items.sort(key=lambda i: (not i["dir"], i["name"].casefold(), i["name"]))
-    if len(items) > limits.FILES_MAX:
-        return {"items": items[:limits.FILES_MAX], "truncated": True}
-    return {"items": items}
+            items.append((e.name, is_dir, st.st_size, int(created) if created is not None else None, int(st.st_mtime)))
+    return core.directory_rows(items, limits.FILES_MAX)
 
 
 def _read(project: Path, path: str, limit: int, words: str) -> tuple[Path, bytes]:
@@ -238,12 +219,10 @@ def _read(project: Path, path: str, limit: int, words: str) -> tuple[Path, bytes
 
 def _text(data: bytes) -> str:
     """UTF-8 без NUL, BOM остаётся в тексте; иначе `binary`."""
-    if b"\0" in data:
+    text = core.project_text(data)
+    if text is None:
         raise Refused("binary")
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise Refused("binary") from None
+    return text
 
 
 def read_text(project: Path, path: str) -> dict:
@@ -378,14 +357,9 @@ class Incoming:
             part = base64.b64decode(data, validate=True)
         except (TypeError, ValueError):
             raise Refused("invalid") from None
-        if (not part or len(part) > limits.RAW_MAX or self.stream.tell() != offset
-                or offset + len(part) > total or self.total not in (0, total)):
-            raise Refused("invalid")
+        done = core.upload_data(self.stream, part, offset, total, self.total, limits.RAW_MAX)
         self.total = total
-        self.stream.write(part)
-        if self.stream.tell() < total:
-            return False
-        return True
+        return done
 
     def publish(self, project, path):
         self.stream.close()

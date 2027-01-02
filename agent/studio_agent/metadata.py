@@ -1,13 +1,11 @@
 """Общие процессы чтения метаданных и ограниченные снимки в памяти моста."""
 import asyncio
-import json
 import logging
-import threading
 import time
-from collections import OrderedDict
 from contextlib import asynccontextmanager
 
 from . import limits
+from .native import core
 
 log = logging.getLogger(__name__)
 RPC_IDLE_SEC = 120
@@ -15,32 +13,15 @@ RPC_IDLE_SEC = 120
 
 async def project_sessions(page, *, rows_key, id_key, pattern, belongs):
     """Каталоги ACP и Codex могут вернуть общую страницу. Готовый список содержит до CHATS_MAX чатов проекта."""
-    rows, cursors, cursor = {}, set(), None
-
-    def collect(batch):
-        for row in batch:
-            target = row.get(id_key) if isinstance(row, dict) else None
-            if not isinstance(target, str) or not pattern.fullmatch(target) or target in rows:
-                continue
-            if not belongs(row):
-                continue
-            rows[target] = row
-            if len(rows) == limits.CHATS_MAX:
-                break
-
+    listing = core.ProjectSessions(id_key, limits.CHATS_MAX)
+    cursor = None
     for _ in range(100):
         data = await page(cursor)
-        batch = data.get(rows_key)
-        if not isinstance(batch, list):
-            break
-        await asyncio.to_thread(collect, batch)
         cursor = data.get("nextCursor")
-        if len(rows) == limits.CHATS_MAX or not cursor:
-            return list(rows.values()), True
-        if not isinstance(cursor, str) or cursor in cursors:
-            break
-        cursors.add(cursor)
-    return list(rows.values()), False
+        complete = await asyncio.to_thread(listing.collect, data.get(rows_key), cursor, pattern, belongs)
+        if complete is not None:
+            return listing.items(), complete
+    return listing.items(), False
 
 
 class SharedRpc:
@@ -95,16 +76,12 @@ class SharedRpc:
 
 class Cache:
     def __init__(self, *, now=time.monotonic, maximum=128):
-        self.now, self.maximum = now, maximum
-        self.values = OrderedDict()
+        self.now = now
+        self.snapshots = core.MetadataCache(maximum)
         self.pending = {}
 
     def peek(self, key):
-        entry = self.values.get(key)
-        if entry is None or entry[0] <= self.now():
-            return None
-        self.values.move_to_end(key)
-        return entry[1]
+        return self.snapshots.peek(key, self.now)
 
     def start(self, key, load, *, ttl):
         if key in self.pending:
@@ -114,10 +91,7 @@ class Cache:
             try:
                 value = await load()
                 if self.pending.get(key) is task:
-                    self.values[key] = (self.now() + ttl, value)
-                    self.values.move_to_end(key)
-                    while len(self.values) > self.maximum:
-                        self.values.popitem(last=False)
+                    self.snapshots.store(key, self.now() + ttl, value)
                 return value
             finally:
                 if self.pending.get(key) is task:
@@ -135,47 +109,8 @@ class Cache:
         return await asyncio.shield(self.start(key, load, ttl=ttl))
 
     def invalidate(self, project=None):
-        for key in set(self.values) | set(self.pending):
-            if project is None or key[0] == project:
-                self.values.pop(key, None)
-                # Завершение уже начатого чтения не воскресит устаревший снимок.
-                self.pending.pop(key, None)
+        # Завершение уже начатого чтения не воскресит устаревший снимок.
+        self.snapshots.invalidate(project, self.pending)
 
 
-class HistoryIndex:
-    """Нормализованные истории только с проверенной ревизией источника и бюджетом памяти."""
-    def __init__(self, maximum=12, budget=8 * 1024 * 1024):
-        self.maximum, self.budget = maximum, budget
-        self.values = OrderedDict()
-        self.lock = threading.Lock()
-        self.size = 0
-
-    def get(self, key, revision):
-        if revision is None:
-            return None
-        with self.lock:
-            value = self.values.get(key)
-            if value is None or value[0] != revision:
-                return None
-            self.values.move_to_end(key)
-            return value[1]
-
-    def put(self, key, before, after, items):
-        if before is None or before != after:
-            return
-        size = len(json.dumps(items, ensure_ascii=True))
-        if size > self.budget:
-            return
-        with self.lock:
-            old = self.values.pop(key, None)
-            self.size -= old[2] if old else 0
-            self.values[key] = (after, items, size)
-            self.size += size
-            while len(self.values) > self.maximum or self.size > self.budget:
-                _, value = self.values.popitem(last=False)
-                self.size -= value[2]
-
-    def clear(self):
-        with self.lock:
-            self.values.clear()
-            self.size = 0
+HistoryIndex = core.HistoryIndex

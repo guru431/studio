@@ -10,8 +10,8 @@ import urllib.request
 from pathlib import Path
 
 from . import limits, subscription
+from .native import core
 
-JSONC = re.compile(r'("(?:\\.|[^"\\])*")|//[^\r\n]*|/\*[\s\S]*?\*/|,(?=\s*[}\]])')
 REFERENCE = re.compile(r"\{(env|file):([^{}]+)\}")
 GATEWAY_PATH = "/subscriptions/opencode-go/usage"
 OFFICIAL = f"https://{limits.HOSTS['opencode']}/zen/go/v1/usage"
@@ -22,12 +22,7 @@ def _json(path):
         raw = stream.read(512 * 1024 + 1)
     if len(raw) > 512 * 1024:
         raise ValueError()
-    text = raw.decode("utf-8-sig")
-    # Строки защищены первой альтернативой: URL и содержимое ключа не меняются.
-    text = JSONC.sub(lambda match: match.group(1) or "", text)
-    # После удаления комментария запятая может оказаться перед закрывающей скобкой.
-    text = JSONC.sub(lambda match: match.group(1) or "", text)
-    value = json.loads(text)
+    value = json.loads(core.opencode_jsonc(raw.decode("utf-8-sig")))
     return value if isinstance(value, dict) else {}
 
 
@@ -59,22 +54,11 @@ def connection(*, model=None, home=None, environ=None):
     paths = [folder / "opencode.json", folder / "opencode.jsonc"]
     if env.get("OPENCODE_CONFIG"):
         paths.append(Path(env["OPENCODE_CONFIG"]).expanduser())
-    config, providers = {}, {}
-    for path in paths:
-        if not path.is_file():
-            continue
-        raw = _json(path)
-        config.update({k: v for k, v in raw.items() if k not in ("provider", "providers")})
-        for key in ("provider", "providers"):
-            for name, provider in raw.get(key, {}).items():
-                if isinstance(provider, dict):
-                    providers[name] = (provider, path.parent)
-    model = model or config.get("model")
-    if not isinstance(model, str) or "/" not in model:
+    documents = ((_json(path), path.parent) for path in paths if path.is_file())
+    selected = core.opencode_selection(documents, model, folder)
+    if selected is None:
         return None
-    provider_id = model.split("/", 1)[0]
-    provider, parent = providers.get(provider_id, ({}, folder))
-    settings = provider.get("settings") or provider.get("options") or {}
+    provider_id, settings, parent = selected
     base = _expand(settings.get("baseURL"), parent, env).rstrip("/")
     key = _expand(settings.get("apiKey"), parent, env)
     if provider_id == "gateway" and base:
@@ -132,13 +116,7 @@ def read(now, *, model=None, home=None, environ=None, request=_request):
         usage = raw.get("usage")
         if not isinstance(usage, dict):
             raise ValueError()
-        windows = []
-        for name, (wid, label, minutes) in zip(("rolling", "weekly", "monthly"), subscription.WINDOWS):
-            item = usage.get(name)
-            if isinstance(item, dict):
-                windows.append(subscription.window(wid, label, minutes, item.get("percent"), item.get("resetsAt")))
-        data["statistics"]["reason"] = "API Go сообщает окна подписки; статистика токенов подписки недоступна"
-        return subscription._complete(data, windows)
+        return core.provider_quota(data, usage)
     except urllib.error.HTTPError as error:
         data["message"] = ("Ключ или права чтения лимитов OpenCode недействительны" if error.code in (401, 403)
                            else "Сервис OpenCode временно не сообщает лимиты; повторите позже")

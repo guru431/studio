@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from . import gitinfo
+from .native import core
 
 GIT_SEC = 3
 BUDGET_SEC = 5
@@ -43,11 +44,7 @@ def read(project: Path, branch: str | None, head: str | None, *, now=time.monoto
             count = run(["rev-list", "--left-right", "--count", f"{ref}...{head}", "--"])
             if count.returncode != 0:
                 continue
-            behind, ahead = map(int, count.stdout.split())
-            if min(ahead, behind) < 0:
-                continue
-            state = "diverged" if ahead and behind else "behind" if behind else "ahead" if ahead else "current"
-            item.update(state=state, behind=behind, ahead=ahead)
+            item.update(core.git_counts(count.stdout, False))
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
     return items

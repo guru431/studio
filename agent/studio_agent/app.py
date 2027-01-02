@@ -7,7 +7,6 @@ import concurrent.futures
 import contextlib
 import dataclasses
 import logging
-import re
 import threading
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from .opencode import OpenCodeRunner
 from .agent import Agent, read_has_pin
 from .link import Link
 from .i18n import tr
+from .native import core
 from .pin import PinStore
 from .turns import Runner
 from .studio_install import Installation
@@ -55,19 +55,10 @@ class WaitNotice:
 
     def __init__(self, now):
         self._now = now
-        self._since: float | None = None
-        self._sent = False
+        self._state = core.WaitNotice()
 
     def check(self, waiting: int) -> bool:
-        if not waiting:
-            self._since, self._sent = None, False
-            return False
-        if self._since is None:
-            self._since = self._now()
-        if self._sent or self._now() - self._since < limits.WAIT_NOTICE_SEC:
-            return False
-        self._sent = True
-        return True
+        return self._state.check(waiting, self._now(), limits.WAIT_NOTICE_SEC)
 
 
 def _configured(cfg: store.Config, key: str | None) -> bool:
@@ -613,13 +604,7 @@ class Controller:
         меняет «Заменить компьютер» в Студии: ключ этого моста перешёл к прежнему компьютеру)."""
         if gen != self._gen:
             return
-        version = frame.get("studio_version")
-        self.studio_version = version if isinstance(version, str) and re.fullmatch(
-            r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version) else None
-        login, name, agent_id = frame.get("login"), frame.get("name"), frame.get("agent_id")
-        login = login if isinstance(login, str) and login else None
-        name = name.strip() if isinstance(name, str) and setup.name_ok(name) else None
-        agent_id = agent_id if type(agent_id) is int and agent_id > 0 else None
+        self.studio_version, login, name, agent_id = core.bridge_welcome(frame, setup.name_ok)
         if login is None and name is None and agent_id is None:
             return
         task = asyncio.create_task(asyncio.to_thread(self._remember, gen, login, name, agent_id, key=key))
@@ -750,19 +735,11 @@ class Controller:
         log.info("мост: выход")
 
     def _update_active(self) -> bool:
-        return (self._antigravity_task is not None
-                or self.agent is not None and (self.agent.desktop.status()["active"] or self.agent.software.busy
-                                            or self.studio is not None and self.studio.state == "installing"
-                                            or self.agent.mirror_active or self.agent.restart_blocking_requests > 0)
-                or any(backend is not None and backend.live() for backend in self._runners()))
+        return core.update_active(self._runners(), self.agent, self.studio, self._antigravity_task is not None)
 
     def _update_holds(self) -> dict:
         """Что держит ожидание обновления (`_update_active`) — только числа и признак, для Студии."""
-        live = [waiting for backend in self._runners() if backend is not None
-                for waiting in backend.live().values()]
-        return {"tasks": len(live), "asking": sum(bool(waiting) for waiting in live),
-                "desktop": bool(self.agent is not None and self.agent.desktop.status()["active"]),
-                "requests": self.agent.restart_blocking_requests if self.agent is not None else 0}
+        return core.update_holds(self._runners(), self.agent)
 
     def cancel_update(self) -> None:
         """Пункт трея «Отменить обновление»: то же, что кнопка Студии; из любого потока."""
@@ -775,18 +752,7 @@ class Controller:
             self._loop.call_soon_threadsafe(cancel)
 
     def _refresh_activity(self):
-        live = [waiting for backend in self._runners() if backend is not None
-                for waiting in backend.live().values()]
-        active = self.agent is not None and self.agent.desktop.status()["active"]
-        update = getattr(self.agent, "updater", None)
-        value = {"tasks": len(live), "waiting": sum(bool(waiting) for waiting in live),
-                 "desktop_active": bool(active), "quit_when_idle": self._quit_when_idle,
-                 "updating": update is not None and update.state in ("preparing", "waiting")}
-        turns = [t for runner in self._runners() for t in getattr(runner, "_turns", {}).values()]
-        counts = {"queued": sum(len(getattr(t, "queued", ())) for t in turns), "paused": sum(getattr(t, "queue_paused", False) for t in turns),
-                  "unsent": len(getattr(self.agent, "_unsent", {}))}
-        if any(counts.values()):
-            value.update(counts)
+        value = core.bridge_activity(self._runners(), self.agent, self._quit_when_idle)
         if self._wait_notice.check(value["waiting"]) and self.on_waiting is not None:
             try:
                 self.on_waiting()

@@ -243,3 +243,17 @@ def test_transfer_keeps_extra_root_identity_and_previews_without_writes(machines
     assert transfer._read(new / "opencode/choices.json")["one"]["additional_directories"] == [str(new / "personal/demo")]
     assert projects.project_id(store.load_config(new), new / "work", "demo") == projects.project_id(
         store.load_config(old), old / "work", "demo")
+
+
+def test_transfer_keeps_local_choices_and_newest_fitting_entries(machines, tmp_path, monkeypatch):
+    old, new, *_ = machines
+    write(new / store.CHOICES, {"local": {"model": "mine"}})
+    write(old / store.CHOICES, {"local": {"model": "old"}, "first": {}, "last": {},
+                                "bad": {"additional_directories": ["../outside"]}})
+    archive = tmp_path / "move.zip"
+    transfer.export(old, archive)
+    monkeypatch.setattr(store, "CHOICES_MAX", 2)
+    report = {}
+    assert transfer.import_(new, archive, report=report) == 1
+    assert transfer._read(new / store.CHOICES) == {"last": {}, "local": {"model": "mine"}}
+    assert report["claude"] == {"kept": 1, "new": 1, "skipped": 2, "available": 0, "unknown": 0, "missing": 0}
